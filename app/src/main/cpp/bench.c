@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -14,7 +15,10 @@ int main(int argc, char **argv) {
     ((volatile char *)tls_pad)[0] = 2;
     if (argc < 2) { puts("usage: bench FILE"); return 2; }
     const char *p = argv[1];
-    int n = 100000;
+    int n = argc > 2 ? atoi(argv[2]) : 100000;
+    if (n < 1) n = 1;
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* stdout is a pipe: without this nothing shows until exit */
+    printf("iterations: %d\n", n);
     struct stat st;
     if (stat(p, &st) != 0) { printf("setup error: cannot stat %s\n", p); return 1; }
     long t = now_ns();
