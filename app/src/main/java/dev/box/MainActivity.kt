@@ -63,7 +63,14 @@ class MainActivity : Activity() {
                 when {
                     e.isDirectory -> f.mkdirs()
                     e.isSymbolicLink -> { f.parentFile?.mkdirs(); f.delete(); Files.createSymbolicLink(f.toPath(), File(e.linkName).toPath()) }
-                    e.isLink -> {}
+                    e.isLink -> {
+                        // Hard link: Android app storage may refuse link(2), so copy the already-extracted target.
+                        val src = File(rootfs, e.linkName.removePrefix("./").trimStart('/'))
+                        if (src.isFile) {
+                            f.parentFile?.mkdirs(); f.delete(); src.copyTo(f, overwrite = true)
+                            if (src.canExecute()) f.setExecutable(true, false)
+                        }
+                    }
                     e.isFile -> { f.parentFile?.mkdirs(); FileOutputStream(f).use { tar.copyTo(it) }
                         if (e.mode and 73 != 0) f.setExecutable(true, false) }
                 }
@@ -71,7 +78,17 @@ class MainActivity : Activity() {
                 if (++n % 2000 == 0) say("  $n entries")
             }
         }
+        writeNetConfig()
         say("Installed $n entries.")
+    }
+
+    /** Guest needs working DNS; many rootfs images ship resolv.conf as a dangling symlink. */
+    private fun writeNetConfig() {
+        File(rootfs, "etc").mkdirs()
+        val rc = File(rootfs, "etc/resolv.conf"); rc.delete()
+        rc.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+        val h = File(rootfs, "etc/hosts")
+        if (!h.exists()) h.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost\n")
     }
 
     private fun run(c: String, quiet: Boolean = false) {
