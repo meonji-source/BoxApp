@@ -41,15 +41,18 @@ class MainActivity : Activity() {
             addView(btn("1c. Benchmark proot syscalls") { bg { bench() } })
             addView(btn("1e. Benchmark native vs proot (C)") { bg { bench3() } })
             addView(btn("2. Download + install image") { bg { install(url.text.toString().trim()) } })
+            addView(btn("2b. Install add-on tarball (URL above)") { bg { install(url.text.toString().trim(), wipe = false) } })
             addView(btn("3. Run command") { bg { run(cmd.text.toString()) } })
             addView(ScrollView(this@MainActivity).apply { addView(log) }, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         setContentView(col)
     }
 
-    private fun install(u: String) {
+    /** wipe=true: fresh rootfs. wipe=false: unpack an add-on tarball (e.g. GPU driver) over the existing rootfs. */
+    private fun install(u: String, wipe: Boolean = true) {
         say("Downloading $u")
-        rootfs.deleteRecursively(); rootfs.mkdirs()
+        if (wipe) rootfs.deleteRecursively()
+        rootfs.mkdirs()
         val raw = BufferedInputStream(URL(u).openStream())
         val dec: InputStream = if (u.endsWith("xz")) XZCompressorInputStream(raw) else GzipCompressorInputStream(raw)
         var n = 0
@@ -78,7 +81,7 @@ class MainActivity : Activity() {
                 if (++n % 2000 == 0) say("  $n entries")
             }
         }
-        writeNetConfig()
+        if (wipe) writeNetConfig()
         say("Installed $n entries.")
     }
 
@@ -87,6 +90,8 @@ class MainActivity : Activity() {
         File(rootfs, "etc").mkdirs()
         val rc = File(rootfs, "etc/resolv.conf"); rc.delete()
         rc.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+        val aptd = File(rootfs, "etc/apt/apt.conf.d")
+        if (aptd.isDirectory) File(aptd, "99box").writeText("APT::Sandbox::User \"root\";\n")
         val h = File(rootfs, "etc/hosts")
         if (!h.exists()) h.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost\n")
     }
@@ -96,10 +101,12 @@ class MainActivity : Activity() {
         if (!proot.exists()) { say("libproot.so missing from APK"); return }
         if (!File(rootfs, "bin").exists() && !File(rootfs, "usr").exists()) { say("Install an image first"); return }
         val tmp = File(cacheDir, "proot").apply { mkdirs() }
+        val icd = File(rootfs, "opt/turnip/icd.json")
+        val gpuEnv = if (icd.exists()) arrayOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyArray<String>()
         val pb = ProcessBuilder(proot.path, "--link2symlink", "-0", "-r", rootfs.path, "-w", "/root",
             "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${applicationInfo.nativeLibraryDir}:/nb",
             "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "/bin/sh", "-c", c).redirectErrorStream(true)
+            *gpuEnv, "/bin/sh", "-c", c).redirectErrorStream(true)
         pb.environment()["PROOT_TMP_DIR"] = tmp.path
         val p = pb.start()
         p.inputStream.bufferedReader().forEachLine { if (!quiet) say(it) }
@@ -137,10 +144,10 @@ class MainActivity : Activity() {
         val f = File(rootfs, "tmp/benchfile")
         f.parentFile?.mkdirs(); f.writeText("x")
         say("--- native (same file, no proot) ---")
-        val p = ProcessBuilder(bin.path, f.path).redirectErrorStream(true).start()
+        val p = ProcessBuilder(bin.path, f.path, "20000").redirectErrorStream(true).start()
         p.inputStream.bufferedReader().forEachLine { say(it) }
         p.waitFor()
         say("--- inside proot ---")
-        run("/nb/libbench.so /tmp/benchfile")
+        run("/nb/libbench.so /tmp/benchfile 20000")
     }
 }
