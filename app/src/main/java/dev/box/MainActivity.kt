@@ -10,6 +10,7 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import java.io.*
 import java.net.URL
 import java.nio.file.Files
+import java.nio.file.LinkOption
 
 class MainActivity : Activity() {
     external fun probe(): String
@@ -49,13 +50,29 @@ class MainActivity : Activity() {
             addView(ScrollView(this@MainActivity).apply { addView(log) }, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         setContentView(col)
+        bg { RootfsDirs.recover(rootfs) }
     }
 
-    /** wipe=true: fresh rootfs. wipe=false: unpack an add-on tarball (e.g. GPU driver) over the existing rootfs. */
+    /** wipe=true: fresh rootfs, swapped in only after it unpacks fully. wipe=false: unpack an add-on tarball (e.g. GPU driver) over the existing rootfs. */
     private fun install(u: String, wipe: Boolean = true) {
         say("Downloading $u")
-        if (wipe) rootfs.deleteRecursively()
-        rootfs.mkdirs()
+        var n = 0
+        if (wipe) {
+            RootfsDirs.replace(rootfs) { dir ->
+                n = unpack(u, dir)
+                // Guards against e.g. an add-on URL left in the box, which would replace the whole system.
+                if (listOf("bin", "usr").none { Files.exists(File(dir, it).toPath(), LinkOption.NOFOLLOW_LINKS) })
+                    throw IOException("Not a rootfs image (no bin/ or usr/). Existing install kept.")
+                writeNetConfig(dir)
+            }
+        } else {
+            rootfs.mkdirs()
+            n = unpack(u, rootfs)
+        }
+        say("Installed $n entries.")
+    }
+
+    private fun unpack(u: String, root: File): Int {
         val raw = BufferedInputStream(URL(u).openStream())
         val dec: InputStream = if (u.endsWith("xz")) XZCompressorInputStream(raw) else GzipCompressorInputStream(raw)
         var n = 0
@@ -64,14 +81,14 @@ class MainActivity : Activity() {
                 val e = tar.nextTarEntry ?: break
                 val name = e.name.removePrefix("./").trimStart('/')
                 if (name.isEmpty()) continue
-                val f = File(rootfs, name)
-                if (!f.canonicalPath.startsWith(rootfs.canonicalPath)) continue
+                val f = File(root, name)
+                if (!f.canonicalPath.startsWith(root.canonicalPath)) continue
                 when {
                     e.isDirectory -> f.mkdirs()
                     e.isSymbolicLink -> { f.parentFile?.mkdirs(); f.delete(); Files.createSymbolicLink(f.toPath(), File(e.linkName).toPath()) }
                     e.isLink -> {
                         // Hard link: Android app storage may refuse link(2), so copy the already-extracted target.
-                        val src = File(rootfs, e.linkName.removePrefix("./").trimStart('/'))
+                        val src = File(root, e.linkName.removePrefix("./").trimStart('/'))
                         if (src.isFile) {
                             f.parentFile?.mkdirs(); f.delete(); src.copyTo(f, overwrite = true)
                             if (src.canExecute()) f.setExecutable(true, false)
@@ -84,18 +101,17 @@ class MainActivity : Activity() {
                 if (++n % 2000 == 0) say("  $n entries")
             }
         }
-        if (wipe) writeNetConfig()
-        say("Installed $n entries.")
+        return n
     }
 
     /** Guest needs working DNS; many rootfs images ship resolv.conf as a dangling symlink. */
-    private fun writeNetConfig() {
-        File(rootfs, "etc").mkdirs()
-        val rc = File(rootfs, "etc/resolv.conf"); rc.delete()
+    private fun writeNetConfig(root: File) {
+        File(root, "etc").mkdirs()
+        val rc = File(root, "etc/resolv.conf"); rc.delete()
         rc.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
-        val aptd = File(rootfs, "etc/apt/apt.conf.d")
+        val aptd = File(root, "etc/apt/apt.conf.d")
         if (aptd.isDirectory) File(aptd, "99box").writeText("APT::Sandbox::User \"root\";\n")
-        val h = File(rootfs, "etc/hosts")
+        val h = File(root, "etc/hosts")
         if (!h.exists()) h.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost\n")
     }
 
@@ -113,6 +129,7 @@ class MainActivity : Activity() {
             *gpuEnv, "/bin/sh", "-c", c).redirectErrorStream(true)
         pb.environment()["PROOT_TMP_DIR"] = tmp.path
         val p = pb.start()
+        p.outputStream.close() // no terminal to type into: commands reading stdin get EOF instead of hanging
         p.inputStream.bufferedReader().forEachLine { if (!quiet) say(it) }
         val code = p.waitFor()
         if (!quiet) say("exit $code")

@@ -2,7 +2,7 @@
 Self-contained Linux userland for the Xiaomi Pad 8 (unrooted, proot-based).
 
 ## Build the app
-Actions -> **build-apk** -> Run workflow -> download artifact `Box-apk` -> install `app-debug.apk`.
+Actions -> **build-apk** -> Run workflow -> download artifact `Box.apk` (a plain APK, no unzipping) -> install it.
 
 ## Run a rootfs
 Paste a URL, tap **2. Download + install image**, then **3. Run command**.
