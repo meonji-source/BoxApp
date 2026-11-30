@@ -13,6 +13,7 @@ import java.nio.file.Files
 
 class MainActivity : Activity() {
     external fun probe(): String
+    external fun probe2(): String
     companion object { init { System.loadLibrary("probe") } }
 
     private lateinit var log: TextView
@@ -30,6 +31,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 24)
             addView(url); addView(cmd)
             addView(btn("1. Probe device") { bg { say(probe()) } })
+            addView(btn("1b. Probe v2: seccomp trap speed") { bg { say(probe2()) } })
+            addView(btn("1c. Benchmark proot syscalls") { bg { run("s=$(date +%s%N); dd if=/dev/zero of=/dev/null bs=1 count=200000 2>/dev/null; e=$(date +%s%N); echo proot: $(( (e-s)/400000 )) ns per syscall") } })
             addView(btn("2. Download + install image") { bg { install(url.text.toString().trim()) } })
             addView(btn("3. Run command") { bg { run(cmd.text.toString()) } })
             addView(ScrollView(this@MainActivity).apply { addView(log) }, LinearLayout.LayoutParams(-1, 0, 1f))
