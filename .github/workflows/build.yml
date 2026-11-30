@@ -2,34 +2,39 @@ name: build-apk
 on: [workflow_dispatch]
 
 jobs:
-  # Static aarch64 proot, taken from Alpine (musl, fully static, no talloc dependency).
-  # Runs on a native arm64 runner so the binary can be smoke-tested right here.
-  proot:
+  # Guest-side helper binaries (static proot, static bench) built on a native arm64 runner
+  # with Alpine/musl: fully static, run anywhere, and can be smoke-tested right here.
+  native:
     runs-on: ubuntu-24.04-arm
     steps:
-      - name: Get static proot from Alpine edge
+      - uses: actions/checkout@v4
+      - name: Build helpers in Alpine edge
         run: |
           mkdir -p out
-          docker run --rm -v "$PWD/out:/out" arm64v8/alpine:edge sh -eu -c '
-            apk add --no-cache proot-static
+          docker run --rm -v "$PWD:/w" -w /w arm64v8/alpine:edge sh -eu -c '
+            apk add --no-cache proot-static build-base
             F=$(apk info -L proot-static | grep -E "bin/" | head -1)
             echo "proot-static file: /$F"
-            cp "/$F" /out/libproot.so
-            chmod 755 /out/libproot.so
+            cp "/$F" out/libproot.so
+            gcc -static -O2 app/src/main/cpp/bench.c -o out/libbench.so
+            chmod 755 out/libproot.so out/libbench.so
           '
       - name: Smoke test
         run: |
-          file out/libproot.so || true
+          for f in out/libproot.so out/libbench.so; do
+            file "$f" || true
+            if readelf -d "$f" 2>/dev/null | grep -q NEEDED; then
+              echo "::error::$f is dynamically linked and will not run from the APK"; exit 1
+            fi
+          done
           out/libproot.so --version | head -5
-          # must be static: no dynamic section
-          if readelf -d out/libproot.so 2>/dev/null | grep -q NEEDED; then
-            echo "::error::proot is dynamically linked and will not run from the APK"; exit 1
-          fi
+          echo x > /tmp/benchfile
+          out/libbench.so /tmp/benchfile
       - uses: actions/upload-artifact@v4
-        with: { name: proot-aarch64, path: out/libproot.so }
+        with: { name: native-aarch64, path: out/ }
 
   build:
-    needs: proot
+    needs: native
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
@@ -46,20 +51,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
       - uses: actions/download-artifact@v4
-        with: { name: proot-aarch64, path: app/src/main/jniLibs/arm64-v8a }
-      - name: Verify proot is present (fatal)
+        with: { name: native-aarch64, path: app/src/main/jniLibs/arm64-v8a }
+      - name: Verify helpers are present (fatal)
         run: |
-          test -s app/src/main/jniLibs/arm64-v8a/libproot.so || { echo "::error::libproot.so missing"; exit 1; }
-          chmod +x app/src/main/jniLibs/arm64-v8a/libproot.so
-      - name: Build static bench binary
-        run: |
-          CC=$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
-          printf '%s\n' '__attribute__((used)) __thread char tls_pad_ci[64] __attribute__((aligned(64))) = {1};' > app/src/main/cpp/tlspad.c
-          $CC -static -O2 app/src/main/cpp/bench.c app/src/main/cpp/tlspad.c -o app/src/main/jniLibs/arm64-v8a/libbench.so
-          readelf -lW app/src/main/jniLibs/arm64-v8a/libbench.so | grep -E "TLS|Type" || true
-          A=$(readelf -lW app/src/main/jniLibs/arm64-v8a/libbench.so | awk '/TLS/{print $NF}')
-          echo "TLS alignment: '$A'"
-          [ $(( ${A:-0} )) -ge 64 ] || { echo "::error::TLS alignment is below 64, bench binary will not run"; exit 1; }
+          for f in libproot.so libbench.so; do
+            test -s app/src/main/jniLibs/arm64-v8a/$f || { echo "::error::$f missing"; exit 1; }
+            chmod +x app/src/main/jniLibs/arm64-v8a/$f
+          done
       - run: gradle :app:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with: { name: Box-apk, path: app/build/outputs/apk/debug/app-debug.apk }
