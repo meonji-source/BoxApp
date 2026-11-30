@@ -30,9 +30,14 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 24)
             addView(url); addView(cmd)
+            addView(btn("Copy output") {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("box", log.text))
+                Toast.makeText(this@MainActivity, "Copied", Toast.LENGTH_SHORT).show() })
+            addView(btn("Clear output") { log.text = "" })
             addView(btn("1. Probe device") { bg { say(probe()) } })
             addView(btn("1b. Probe v2: seccomp trap speed") { bg { say(probe2()) } })
-            addView(btn("1c. Benchmark proot syscalls") { bg { run("s=$(date +%s%N); dd if=/dev/zero of=/dev/null bs=1 count=200000 2>/dev/null; e=$(date +%s%N); echo proot: $(( (e-s)/400000 )) ns per syscall") } })
+            addView(btn("1c. Benchmark proot syscalls") { bg { bench() } })
             addView(btn("2. Download + install image") { bg { install(url.text.toString().trim()) } })
             addView(btn("3. Run command") { bg { run(cmd.text.toString()) } })
             addView(ScrollView(this@MainActivity).apply { addView(log) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -67,7 +72,7 @@ class MainActivity : Activity() {
         say("Installed $n entries.")
     }
 
-    private fun run(c: String) {
+    private fun run(c: String, quiet: Boolean = false) {
         val proot = File(applicationInfo.nativeLibraryDir, "libproot.so")
         if (!proot.exists()) { say("libproot.so missing from APK"); return }
         if (!File(rootfs, "bin").exists() && !File(rootfs, "usr").exists()) { say("Install an image first"); return }
@@ -78,7 +83,18 @@ class MainActivity : Activity() {
             "/bin/sh", "-c", c).redirectErrorStream(true)
         pb.environment()["PROOT_TMP_DIR"] = tmp.path
         val p = pb.start()
-        p.inputStream.bufferedReader().forEachLine { say(it) }
-        say("exit ${p.waitFor()}")
+        p.inputStream.bufferedReader().forEachLine { if (!quiet) say(it) }
+        val code = p.waitFor()
+        if (!quiet) say("exit $code")
+    }
+
+    private fun bench() {
+        val n = 200000
+        fun t(c: String): Long { val a = System.nanoTime(); run(c, true); return System.nanoTime() - a }
+        say("Benchmarking proot (takes a few seconds)...")
+        val base = t("dd if=/dev/zero of=/dev/null bs=1 count=1 2>/dev/null")
+        val big = t("dd if=/dev/zero of=/dev/null bs=1 count=$n 2>/dev/null")
+        val per = (big - base) / (2L * (n - 1))
+        say("proot: $per ns per syscall (startup ${base / 1000000} ms, total ${big / 1000000} ms)")
     }
 }
