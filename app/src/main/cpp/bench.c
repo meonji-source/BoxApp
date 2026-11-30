@@ -5,9 +5,13 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+/* Static bionic executables need a 64-byte-aligned TLS segment. */
+static __thread volatile char tls_pad[8] __attribute__((aligned(64)));
+
 static long now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000L + t.tv_nsec; }
 
 int main(int argc, char **argv) {
+    tls_pad[0] = 1;
     if (argc < 2) { puts("usage: bench FILE"); return 2; }
     const char *p = argv[1];
     int n = 100000;
