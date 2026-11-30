@@ -29,7 +29,7 @@ jobs:
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
               -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms= \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
-              -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled
+              -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled
             ninja -C build -j"$(nproc)"
             DESTDIR=/stage ninja -C build install
             J=$(find /stage/opt/turnip -name "freedreno_icd*.json" | head -1)
@@ -66,7 +66,7 @@ jobs:
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
               -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms= \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
-              -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled
+              -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled
             ninja -C build -j"$(nproc)"
             DESTDIR=/stage ninja -C build install
             J=$(find /stage/opt/turnip -name "freedreno_icd*.json" | head -1)
