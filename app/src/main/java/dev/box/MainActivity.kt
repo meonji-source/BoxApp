@@ -18,6 +18,7 @@ class MainActivity : Activity() {
     companion object { init { System.loadLibrary("probe") } }
 
     private lateinit var log: TextView
+    private var verbose: CheckBox? = null
     private val rootfs get() = File(filesDir, "rootfs")
     private fun say(s: String) = runOnUiThread { log.append(s + "\n") }
     private fun bg(f: () -> Unit) = Thread { try { f() } catch (e: Throwable) { say("ERROR: $e") } }.start()
@@ -26,11 +27,13 @@ class MainActivity : Activity() {
         super.onCreate(b)
         val url = EditText(this).apply { hint = "Rootfs image URL (.tar.gz / .tar.xz, arm64)" }
         val cmd = EditText(this).apply { hint = "Command"; setText("uname -a; id; ls /") }
+        val vbox = CheckBox(this).apply { text = "Verbose proot (-v 1): shows why it fails" }
+        verbose = vbox
         log = TextView(this).apply { movementMethod = ScrollingMovementMethod(); textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 24)
-            addView(url); addView(cmd)
+            addView(url); addView(cmd); addView(vbox)
             addView(btn("Copy output") {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("box", log.text))
@@ -103,7 +106,8 @@ class MainActivity : Activity() {
         val tmp = File(cacheDir, "proot").apply { mkdirs() }
         val icd = File(rootfs, "opt/turnip/icd.json")
         val gpuEnv = if (icd.exists()) arrayOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyArray<String>()
-        val pb = ProcessBuilder(proot.path, "--link2symlink", "-0", "-r", rootfs.path, "-w", "/root",
+        val vArgs = if (verbose?.isChecked == true) arrayOf("-v", "1") else emptyArray<String>()
+        val pb = ProcessBuilder(proot.path, *vArgs, "--link2symlink", "-0", "-r", rootfs.path, "-w", "/root",
             "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${applicationInfo.nativeLibraryDir}:/nb",
             "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             *gpuEnv, "/bin/sh", "-c", c).redirectErrorStream(true)
