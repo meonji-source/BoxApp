@@ -10,11 +10,13 @@ Paste a URL, tap **2. Download + install image**, then **3. Run command**.
 - Debian trixie (30 MB, glibc, needed for GPU): https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz
 
 ## GPU (Adreno 825, Vulkan via Turnip/KGSL) - experimental
-1. Actions -> **build-turnip** -> Run workflow (publishes release `turnip-latest`).
-2. Install the Debian rootfs above.
-3. Paste `https://github.com/meonji-source/BoxApp/releases/download/turnip-latest/turnip-glibc-aarch64.tar.gz` and tap **2b. Install add-on tarball**.
-4. Run: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
-5. Run: `vulkaninfo --summary`  (try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes)
+1. Actions -> **build-turnip** -> Run workflow. It publishes release `turnip-latest` with a musl and a glibc build.
+2. Install a rootfs, paste the matching tarball URL, tap **2b. Install add-on tarball**:
+   - Alpine (works today): `https://github.com/meonji-source/BoxApp/releases/download/turnip-latest/turnip-musl-aarch64.tar.gz`
+   - Debian: `.../turnip-glibc-aarch64.tar.gz`
+3. Alpine: `apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib`
+   Debian: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
+4. Run `vulkaninfo --summary` (try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes).
 
 ## Roadmap (unrooted constraints)
 - [x] Reliable static proot in CI, hard links + DNS in installer
