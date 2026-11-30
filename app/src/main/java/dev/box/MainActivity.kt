@@ -14,6 +14,7 @@ import java.nio.file.Files
 class MainActivity : Activity() {
     external fun probe(): String
     external fun probe2(): String
+    external fun nativeStat(p: String, n: Int): Long
     companion object { init { System.loadLibrary("probe") } }
 
     private lateinit var log: TextView
@@ -38,6 +39,7 @@ class MainActivity : Activity() {
             addView(btn("1. Probe device") { bg { say(probe()) } })
             addView(btn("1b. Probe v2: seccomp trap speed") { bg { say(probe2()) } })
             addView(btn("1c. Benchmark proot syscalls") { bg { bench() } })
+            addView(btn("1d. Benchmark proot PATH syscalls") { bg { bench2() } })
             addView(btn("2. Download + install image") { bg { install(url.text.toString().trim()) } })
             addView(btn("3. Run command") { bg { run(cmd.text.toString()) } })
             addView(ScrollView(this@MainActivity).apply { addView(log) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -96,5 +98,19 @@ class MainActivity : Activity() {
         val big = t("dd if=/dev/zero of=/dev/null bs=1 count=$n 2>/dev/null")
         val per = (big - base) / (2L * (n - 1))
         say("proot: $per ns per syscall (startup ${base / 1000000} ms, total ${big / 1000000} ms)")
+    }
+
+    private fun bench2() {
+        say("Path benchmark (about 30 s)...")
+        val f = File(cacheDir, "statprobe"); f.writeText("x")
+        say("native stat(): ${nativeStat(f.path, 200000)} ns/call")
+        fun t(c: String): Long { val a = System.nanoTime(); run(c, true); return System.nanoTime() - a }
+        run("rm -rf /tmp/t; mkdir -p /tmp/t/full /tmp/t/empty", true)
+        val create = t("cd /tmp/t/full && seq 1 5000 | xargs touch")
+        say("proot create file: ${create / 5000} ns per file (incl. touch startup)")
+        val loop = "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do find /tmp/t/DIR >/dev/null; done"
+        val full = t(loop.replace("DIR", "full"))
+        val empty = t(loop.replace("DIR", "empty"))
+        say("proot find: ${(full - empty) / (20L * 5000)} ns per entry (upper bound, includes find's own work)")
     }
 }
