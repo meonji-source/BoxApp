@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <stddef.h>
 #include <time.h>
@@ -96,4 +97,14 @@ JNIEXPORT jstring JNICALL Java_dev_box_MainActivity_probe2(JNIEnv *e, jobject o)
     if (WIFSIGNALED(st)) snprintf(res, sizeof res, "%sChild killed by signal %d (seccomp trap blocked by Android)\n", buf, WTERMSIG(st));
     else snprintf(res, sizeof res, "%s", buf);
     return (*e)->NewStringUTF(e, res);
+}
+
+JNIEXPORT jlong JNICALL Java_dev_box_MainActivity_nativeStat(JNIEnv *e, jobject o, jstring jp, jint n) {
+    const char *p = (*e)->GetStringUTFChars(e, jp, 0);
+    struct stat st;
+    long t0 = now_ns();
+    for (int i = 0; i < n; i++) stat(p, &st);
+    long r = (now_ns() - t0) / n;
+    (*e)->ReleaseStringUTFChars(e, jp, p);
+    return r;
 }
