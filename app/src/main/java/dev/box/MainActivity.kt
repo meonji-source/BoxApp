@@ -108,9 +108,9 @@ class MainActivity : Activity() {
         run("rm -rf /tmp/t; mkdir -p /tmp/t/full /tmp/t/empty", true)
         val create = t("cd /tmp/t/full && seq 1 5000 | xargs touch")
         say("proot create file: ${create / 5000} ns per file (incl. touch startup)")
-        val loop = "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do find /tmp/t/DIR >/dev/null; done"
+        val loop = "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ls -l /tmp/t/DIR >/dev/null; done"
         val full = t(loop.replace("DIR", "full"))
         val empty = t(loop.replace("DIR", "empty"))
-        say("proot find: ${(full - empty) / (20L * 5000)} ns per entry (upper bound, includes find's own work)")
+        say("proot ls -l: ${(full - empty) / (20L * 5000)} ns per entry (upper bound, includes ls own work)")
     }
 }
