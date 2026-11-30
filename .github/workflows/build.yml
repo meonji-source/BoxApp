@@ -15,8 +15,8 @@ jobs:
             F=$(apk info -L proot-static | grep -E "bin/" | head -1)
             echo "proot-static file: /$F"
             cp "/$F" /out/libproot.so
+            chmod 755 /out/libproot.so
           '
-          chmod +x out/libproot.so
       - name: Smoke test
         run: |
           file out/libproot.so || true
