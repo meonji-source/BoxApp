@@ -1,0 +1,20 @@
+name: build-apk
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.7 }
+      - name: Fetch static arm64 proot (bridge engine)
+        run: |
+          curl -fL -o app/src/main/jniLibs/arm64-v8a/libproot.so \
+            https://github.com/proot-me/proot/releases/download/v5.3.0/proot-v5.3.0-aarch64-static
+          chmod +x app/src/main/jniLibs/arm64-v8a/libproot.so
+      - run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: Box-apk, path: app/build/outputs/apk/debug/app-debug.apk }
