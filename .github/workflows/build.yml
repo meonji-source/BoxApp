@@ -1,7 +1,35 @@
 name: build-apk
 on: [workflow_dispatch]
+
 jobs:
+  # Static aarch64 proot, taken from Alpine (musl, fully static, no talloc dependency).
+  # Runs on a native arm64 runner so the binary can be smoke-tested right here.
+  proot:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Get static proot from Alpine edge
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/out:/out" arm64v8/alpine:edge sh -eu -c '
+            apk add --no-cache proot-static
+            F=$(apk info -L proot-static | grep -E "bin/" | head -1)
+            echo "proot-static file: /$F"
+            cp "/$F" /out/libproot.so
+          '
+          chmod +x out/libproot.so
+      - name: Smoke test
+        run: |
+          file out/libproot.so || true
+          out/libproot.so --version | head -5
+          # must be static: no dynamic section
+          if readelf -d out/libproot.so 2>/dev/null | grep -q NEEDED; then
+            echo "::error::proot is dynamically linked and will not run from the APK"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with: { name: proot-aarch64, path: out/libproot.so }
+
   build:
+    needs: proot
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
@@ -17,20 +45,14 @@ jobs:
           $SM "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
-      - name: Fetch static arm64 proot (non-fatal)
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: proot-aarch64, path: app/src/main/jniLibs/arm64-v8a }
+      - name: Verify proot is present (fatal)
         run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          URL=$(gh api repos/proot-me/proot/releases --jq ".[].assets[].browser_download_url" | grep -i -E "aarch64|arm64" | head -1 || true)
-          echo "proot url: $URL"
-          if [ -n "$URL" ]; then
-            curl -fL -o app/src/main/jniLibs/arm64-v8a/libproot.so "$URL" && chmod +x app/src/main/jniLibs/arm64-v8a/libproot.so || echo "proot download failed"
-          else
-            echo "::warning::No aarch64 proot asset found; APK builds without proot"
-          fi
+          test -s app/src/main/jniLibs/arm64-v8a/libproot.so || { echo "::error::libproot.so missing"; exit 1; }
+          chmod +x app/src/main/jniLibs/arm64-v8a/libproot.so
       - name: Build static bench binary
         run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a
           CC=$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
           printf '%s\n' '__attribute__((used)) __thread char tls_pad_ci[64] __attribute__((aligned(64))) = {1};' > app/src/main/cpp/tlspad.c
           $CC -static -O2 app/src/main/cpp/bench.c app/src/main/cpp/tlspad.c -o app/src/main/jniLibs/arm64-v8a/libbench.so
