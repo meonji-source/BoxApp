@@ -1,14 +1,24 @@
 # Box
-Self-contained Linux userland for the Xiaomi Pad 8 (unrooted).
+Self-contained Linux userland for the Xiaomi Pad 8 (unrooted, proot-based).
 
-## Build
-1. Actions tab -> build-apk -> Run workflow. (Two jobs: `proot` builds on an arm64 runner, `build` makes the APK.)
-2. Download artifact `Box-apk`, install `app-debug.apk` on the Pad.
-3. In the app: Probe -> paste an arm64 rootfs .tar.gz/.tar.xz URL -> Install -> Run.
-   Examples: Alpine minirootfs aarch64, Debian/Ubuntu arm64 rootfs.
+## Build the app
+Actions -> **build-apk** -> Run workflow -> download artifact `Box-apk` -> install `app-debug.apk`.
+
+## Run a rootfs
+Paste a URL, tap **2. Download + install image**, then **3. Run command**.
+- Alpine (tiny, musl):   https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.3-aarch64.tar.gz
+- Debian trixie (30 MB, glibc, needed for GPU): https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz
+
+## GPU (Adreno 825, Vulkan via Turnip/KGSL) - experimental
+1. Actions -> **build-turnip** -> Run workflow (publishes release `turnip-latest`).
+2. Install the Debian rootfs above.
+3. Paste `https://github.com/meonji-source/BoxApp/releases/download/turnip-latest/turnip-glibc-aarch64.tar.gz` and tap **2b. Install add-on tarball**.
+4. Run: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
+5. Run: `vulkaninfo --summary`  (try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes)
 
 ## Roadmap (unrooted constraints)
-- [x] Reliable static proot in CI, hard links + DNS handled in installer
-- [ ] GPU: Mesa Turnip (KGSL backend) + Zink via /dev/kgsl-3d0
+- [x] Reliable static proot in CI, hard links + DNS in installer
+- [ ] GPU: Turnip (KGSL) headless Vulkan -> Zink/OpenGL -> display surface
 - [ ] systemd-compatible service supervisor (real systemd as PID 1 needs root)
-- [ ] Lower-overhead syscall interposer via Syscall User Dispatch (needs probe results)
+- Findings on this device: Syscall User Dispatch unsupported (kernel 6.6), no /dev/kvm, /dev/kgsl-3d0 opens,
+  proot adds ~no cost to non-path syscalls.
