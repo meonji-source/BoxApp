@@ -1,27 +1,64 @@
 # Box
-Self-contained Linux userland for the Xiaomi Pad 8 (unrooted, proot-based).
+Self-contained Linux userland for the Xiaomi Pad 8, unrooted and proot-based.
 
-## Build the app
+## Goals
+1. A Linux system inside one Android app, with no root.
+2. GPU acceleration on the Adreno 825: Vulkan through Turnip (KGSL), then OpenGL through Zink, then output on screen.
+3. A systemd-compatible service supervisor (real systemd as PID 1 needs root).
+
+## Current state (2026-12-01)
+Checked on the device (kernel 6.6.118, Android 15 base):
+- [x] Alpine 3.22 installs, runs commands and installs packages with `apk`
+- [x] GPU driver add-on installs from a downloaded file
+- [x] Turnip detects the Adreno 825 (Vulkan 1.4.363, Mesa 26.3.0-devel)
+
+Not done or not tested:
+- [ ] Actual Vulkan rendering or compute (only `vulkaninfo --summary` has been run)
+- [ ] Zink / OpenGL
+- [ ] Display surface
+- [ ] Service supervisor
+- [ ] Debian trixie and the glibc driver on the device
+
+## Build and install the app
 Actions -> **build-apk** -> Run workflow -> download artifact `Box.apk` (a plain APK, no unzipping) -> install it.
 
-## Run a rootfs
-Pick a preset or paste a URL, tap **Download and install**, then **Run** under step 3.
-- Alpine (tiny, musl):   https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.3-aarch64.tar.gz
-- Debian trixie (30 MB, glibc, needed for GPU): https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz
+Builds are signed with the key in `app/box-debug.keystore`, so a newer APK installs over the old one and keeps
+the installed system. An app signed with any other key (builds made before this file existed) must be uninstalled
+first, which erases the installed system. Anyone with this repo can sign with that key: replace it and keep it
+private before publishing the app or the repo.
 
-## GPU (Adreno 825, Vulkan via Turnip/KGSL) - experimental
+## Run a system
+Tap a preset or paste a URL, tap **Download and install**, then **Run** under step 3.
+- Alpine 3.22 (tiny, musl; tested): https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.2-aarch64.tar.gz
+- Debian trixie (glibc; untested here): https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz
+
+A new system replaces the old one only after it unpacks completely.
+
+## GPU (experimental)
 1. Actions -> **build-turnip** -> Run workflow. It publishes release `turnip-latest` with a musl and a glibc build.
-2. Install a rootfs. The repo is private, so tap **Open download page**, download the matching file in your signed-in browser,
-   then tap **Choose downloaded file**:
-   - Alpine (works today): `turnip-musl-aarch64.tar.gz`
+2. Install a system. The repo is private, so the app cannot download from the release by URL. Tap **Open download page**,
+   download the matching file in a signed-in browser, then tap **Choose downloaded file**:
+   - Alpine: `turnip-musl-aarch64.tar.gz`
    - Debian: `turnip-glibc-aarch64.tar.gz`
-3. Alpine: `apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib`
-   Debian: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
-4. Run `vulkaninfo --summary` (try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes).
+3. Tap **GPU packages**, then **Run**. The commands are:
+   - Alpine: `apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools`
+   - Debian: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
+4. Tap **GPU check**, then **Run** (`vulkaninfo --summary`; try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes).
+   Warnings about `DISPLAY` and `XDG_RUNTIME_DIR` are expected, as there is no display yet.
 
-## Roadmap (unrooted constraints)
-- [x] Reliable static proot in CI, hard links + DNS in installer
-- [ ] GPU: Turnip (KGSL) headless Vulkan -> Zink/OpenGL -> display surface
-- [ ] systemd-compatible service supervisor (real systemd as PID 1 needs root)
-- Findings on this device: Syscall User Dispatch unsupported (kernel 6.6), no /dev/kvm, /dev/kgsl-3d0 opens,
-  proot adds ~no cost to non-path syscalls.
+The musl driver is built on Alpine edge but runs on 3.22, so a later driver build could stop loading there.
+
+## Known issues
+- **Alpine 3.23:** `apk` fails with `Operation not permitted`. Its apk 3 saves files with `O_TMPFILE` + `linkat`, which
+  fails under upstream proot 5.4.0 `--link2symlink` (reproduced on a PC). A trial build of Termux's proot compiled
+  but could not run programs on the CI runner, so it was reverted.
+- No keyboard input to commands (they receive end-of-file) and no cancel button.
+- A failed add-on install can leave it partly unpacked.
+- Add-on files whose path crosses an absolute symlink in the system are skipped.
+- If one driver variant fails to build, publishing removes its previous copy from the release.
+
+## Findings on this device
+- Syscall User Dispatch is unsupported, there is no `/dev/kvm`, and `/dev/kgsl-3d0` opens.
+- System calls without a path run at about native speed under proot.
+- Path calls are much slower (one run, verbose logging on): `stat` 156.5 us vs 5.5 us native,
+  `open`+`close` 114 us vs 8.3 us.

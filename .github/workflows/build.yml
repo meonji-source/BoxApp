@@ -60,7 +60,10 @@ jobs:
           done
       - run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Name the APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Box.apk
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Box.apk
+          # The SHA-256 shown here must stay the same between builds, or updates will be refused.
+          $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs Box.apk
       # archive: false uploads the file as-is (no zip); the artifact is named after the file.
       - uses: actions/upload-artifact@v7
         with: { path: Box.apk, archive: false, if-no-files-found: error }

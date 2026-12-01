@@ -27,7 +27,7 @@ import java.net.URL
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
-private const val ALPINE_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.3-aarch64.tar.gz"
+private const val ALPINE_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.2-aarch64.tar.gz"
 private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz"
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
@@ -144,7 +144,7 @@ class MainActivity : Activity() {
             add(row(
                 button("System info") { cmd.setText("uname -a; id; cat /etc/os-release") },
                 button("GPU packages") {
-                    cmd.setText(if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib"
+                    cmd.setText(if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools"
                         else "apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools")
                 },
                 button("GPU check") { cmd.setText("vulkaninfo --summary") }))
