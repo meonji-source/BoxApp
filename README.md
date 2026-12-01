@@ -13,8 +13,8 @@ Checked on the device (kernel 6.6.118, Android 15 base):
 - [x] Turnip detects the Adreno 825 (Vulkan 1.4.363, Mesa 26.3.0-devel)
 
 Not done or not tested:
-- [ ] Actual Vulkan rendering or compute (only `vulkaninfo --summary` has been run)
-- [ ] Zink / OpenGL
+- [ ] Vulkan compute on the Adreno (test added, not yet run on the device)
+- [ ] Zink / OpenGL ES on the Adreno (test added, not yet run on the device)
 - [ ] Display surface
 - [ ] Service supervisor
 - [ ] Debian trixie and the glibc driver on the device
@@ -41,10 +41,13 @@ A new system replaces the old one only after it unpacks completely.
    - Alpine: `turnip-musl-aarch64.tar.gz`
    - Debian: `turnip-glibc-aarch64.tar.gz`
 3. Tap **GPU packages**, then **Run**. The commands are:
-   - Alpine: `apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools`
+   - Alpine: `apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools mesa-egl mesa-gles mesa-dri-gallium`
    - Debian: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
 4. Tap **GPU check**, then **Run** (`vulkaninfo --summary`; try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes).
    Warnings about `DISPLAY` and `XDG_RUNTIME_DIR` are expected, as there is no display yet.
+5. Tap **Test the GPU** (Alpine only). It runs a Vulkan compute job and an off-screen OpenGL ES draw through Zink,
+   checks the results, and prints `PASS` or `FAIL` for each. Sources are in `tests/gpu`; CI runs them on a
+   software GPU, which shows the tests work but says nothing about the Adreno.
 
 The musl driver is built on Alpine edge but runs on 3.22, so a later driver build could stop loading there.
 

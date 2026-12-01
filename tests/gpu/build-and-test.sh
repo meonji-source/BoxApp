@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs inside arm64 Alpine (same release as the app's preset), from the repo root.
+# Builds the guest test programs into out/ and runs them on Mesa's software Vulkan driver.
+set -eu
+apk add --no-cache build-base glslang vulkan-headers vulkan-loader-dev mesa-dev mesa-egl mesa-gles \
+    mesa-dri-gallium mesa-vulkan-swrast
+glslang -V --vn spv -o /tmp/compute.spv.h tests/gpu/compute.comp
+gcc -O2 -Wall -I/tmp tests/gpu/gputest_vk.c -o out/libgputest_vk.so -lvulkan
+gcc -O2 -Wall tests/gpu/gputest_gl.c -o out/libgputest_gl.so -lEGL -lGLESv2
+chmod 755 out/libgputest_vk.so out/libgputest_gl.so
+export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
+out/libgputest_vk.so
+LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink out/libgputest_gl.so

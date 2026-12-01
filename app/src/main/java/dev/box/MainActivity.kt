@@ -134,6 +134,7 @@ class MainActivity : Activity() {
 
         val gpu = card("2. GPU driver (optional)", "Get the musl file for Alpine or the glibc file for Debian, then choose it here.") {
             add(row(button("Open download page") { openDriverPage() }, act("Choose downloaded file", primary = true) { pickAddon() }))
+            add(act("Test the GPU (Alpine, after GPU packages)") { task("Testing the GPU...") { gpuTest() } }, 8)
             add(act("Install from the URL in step 1 instead") {
                 val u = typedUrl() ?: return@act
                 task("Installing add-on...") { requireSystem(); install(u, wipe = false) }
@@ -144,7 +145,7 @@ class MainActivity : Activity() {
             add(row(
                 button("System info") { cmd.setText("uname -a; id; cat /etc/os-release") },
                 button("GPU packages") {
-                    cmd.setText(if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools"
+                    cmd.setText(if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools mesa-egl mesa-gles mesa-dri-gallium"
                         else "apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools")
                 },
                 button("GPU check") { cmd.setText("vulkaninfo --summary") }))
@@ -238,6 +239,17 @@ class MainActivity : Activity() {
             val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file")
             say("Installed ${unpack(input, rootfs)} entries.")
         }
+    }
+
+    /** Runs the bundled test programs inside the system. They are built for Alpine (musl). */
+    private fun gpuTest() {
+        requireSystem()
+        if (!alpine()) throw IOException("The GPU tests need the Alpine system.")
+        if (!File(rootfs, "opt/turnip/icd.json").exists()) throw IOException("Install the GPU driver first (step 2).")
+        say("--- Vulkan compute ---")
+        run("/nb/libgputest_vk.so")
+        say("--- OpenGL through Zink ---")
+        run("MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gl.so")
     }
 
     private fun requireSystem() {

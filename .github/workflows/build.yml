@@ -19,6 +19,9 @@ jobs:
             gcc -static -O2 app/src/main/cpp/bench.c -o out/libbench.so
             chmod 755 out/libproot.so out/libbench.so
           '
+      # Built against Alpine 3.22 to match the system the app installs; run here on a software GPU.
+      - name: Build and run GPU tests
+        run: docker run --rm -v "$PWD:/w" -w /w arm64v8/alpine:3.22 sh tests/gpu/build-and-test.sh
       - name: Smoke test
         run: |
           for f in out/libproot.so out/libbench.so; do
@@ -54,7 +57,7 @@ jobs:
         with: { name: native-aarch64, path: app/src/main/jniLibs/arm64-v8a }
       - name: Verify helpers are present (fatal)
         run: |
-          for f in libproot.so libbench.so; do
+          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so; do
             test -s app/src/main/jniLibs/arm64-v8a/$f || { echo "::error::$f missing"; exit 1; }
             chmod +x app/src/main/jniLibs/arm64-v8a/$f
           done
