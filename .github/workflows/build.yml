@@ -87,6 +87,7 @@ jobs:
           rustup target add aarch64-linux-android
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLS/aarch64-linux-android26-clang RUSTFLAGS="-L /tmp/xkb/build" \
             cargo build --manifest-path wayland/Cargo.toml --release --locked --target aarch64-linux-android --lib
+          mkdir -p app/src/main/jniLibs/arm64-v8a
           cp wayland/target/aarch64-linux-android/release/libboxwl.so app/src/main/jniLibs/arm64-v8a/
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
