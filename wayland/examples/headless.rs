@@ -15,7 +15,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let start = Instant::now();
     let (mut last, mut frames, mut next) = (Vec::new(), 0u32, Instant::now());
-    while start.elapsed() < Duration::from_secs(2) {
+    // Run for at least 2 s, and until the window has appeared (slow machines can take several seconds).
+    while start.elapsed() < Duration::from_secs(2) || (server.window_count() == 0 && start.elapsed() < Duration::from_secs(20)) {
         server.dispatch(4)?;
         if Instant::now() >= next {
             next += Duration::from_millis(16);
