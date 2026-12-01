@@ -26,12 +26,11 @@ jobs:
         run: |
           mkdir -p out
           docker run --rm -v "$PWD:/w" -w /w arm64v8/alpine:edge sh -eu -c '
-            apk add --no-cache proot-static build-base
-            F=$(apk info -L proot-static | grep -E "bin/" | head -1)
-            echo "proot-static file: /$F"
-            cp "/$F" out/libproot.so
+            apk add --no-cache build-base
+            sh tools/proot/build.sh out/libproot.so
             gcc -static -O2 app/src/main/cpp/bench.c -o out/libbench.so
-            chmod 755 out/libproot.so out/libbench.so
+            gcc -static -O2 tools/proot/faccessat2_test.c -o out/faccessat2_test
+            chmod 755 out/libproot.so out/libbench.so out/faccessat2_test
           '
       # Built against Alpine 3.22 to match the system the app installs; run here on a software GPU.
       - name: Build and run GPU tests
@@ -47,6 +46,11 @@ jobs:
           out/libproot.so --version | head -5
           echo x > /tmp/benchfile
           out/libbench.so /tmp/benchfile
+          # eaccess() inside a guest must see guest paths (this failed with the stock proot on arm64).
+          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
+          cp out/faccessat2_test "$R/t"
+          out/libproot.so --link2symlink -0 -r "$R" /t /etc/alpine-release
+          rm out/faccessat2_test
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
