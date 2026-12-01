@@ -14,7 +14,7 @@ jobs:
           done
       # The app tells users to install these from the same Alpine release.
       - run: |
-          docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients; command -v weston-simple-shm weston-flower'
+          docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients xkeyboard-config; command -v weston-simple-shm weston-flower; test -d /usr/share/X11/xkb'
 
   # Guest-side helper binaries (static proot, static bench) built on a native arm64 runner
   # with Alpine/musl: fully static, run anywhere, and can be smoke-tested right here.

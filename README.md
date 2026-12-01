@@ -58,11 +58,13 @@ Step 1 of showing Linux apps on screen. The compositor is in `wayland/` (Rust, S
 1. Install Alpine, then tap **Install demo programs** under step 4.
 2. Tap **Moving shapes** or **Flower**. Press Back to close.
 
+**Flower** also needs `xkeyboard-config`, which **Install demo programs** includes.
+
 Works only with software-drawn (`wl_shm`) windows, at half the screen resolution, with the orientation locked.
 Leaving the screen stops the program. There is no touch, mouse, keyboard, popup menu or GPU support yet.
 
 Plan:
-- [ ] 1. A software-drawn window on screen (passes headless tests; not yet checked on the device)
+- [ ] 1. A software-drawn window on screen (**Moving shapes** works on the device; **Flower** fix not yet checked)
 - [ ] 2. Touch, mouse and keyboard
 - [ ] 3. Turnip built with Wayland support, GPU-drawn windows
 - [ ] 4. A lightweight desktop session

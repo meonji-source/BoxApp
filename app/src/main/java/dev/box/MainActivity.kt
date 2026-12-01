@@ -162,7 +162,7 @@ class MainActivity : Activity() {
             else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command))
         }
         val wayland = card("4. Wayland screen (experimental)", "Shows Linux windows full screen. No GPU or input yet.") {
-            add(act("Install demo programs") { task("Installing demos...") { requireSystem(); run("apk add weston-clients") } })
+            add(act("Install demo programs") { task("Installing demos...") { requireSystem(); run("apk add weston-clients xkeyboard-config") } })
             add(row(
                 button("Moving shapes") { show("weston-simple-shm") },
                 button("Flower") { show("weston-flower") }), 8)
