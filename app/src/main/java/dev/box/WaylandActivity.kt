@@ -4,6 +4,9 @@ import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -23,11 +26,29 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
         init { System.loadLibrary("boxwl") }
 
-        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, width: Int, height: Int): Long
+        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int): Long
         @JvmStatic private external fun nativeStop(handle: Long)
+        @JvmStatic private external fun nativeMotion(handle: Long, x: Float, y: Float)
+        @JvmStatic private external fun nativeButton(handle: Long, code: Int, pressed: Boolean)
+        @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
+        @JvmStatic private external fun nativeKey(handle: Long, code: Int, pressed: Boolean)
+
+        // Linux button codes, and the Android button each one stands for.
+        private val BUTTONS = listOf(
+            MotionEvent.BUTTON_PRIMARY to 0x110, MotionEvent.BUTTON_SECONDARY to 0x111, MotionEvent.BUTTON_TERTIARY to 0x112,
+            MotionEvent.BUTTON_BACK to 0x116, MotionEvent.BUTTON_FORWARD to 0x115)
+        private const val SCROLL_PIXELS = 15f   // per mouse wheel notch
+        // Keys Android keeps for itself.
+        private val SYSTEM_KEYS = setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH,
+            KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_SLEEP, KeyEvent.KEYCODE_WAKEUP, KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_BRIGHTNESS_UP, KeyEvent.KEYCODE_BRIGHTNESS_DOWN)
     }
 
     private var compositor = 0L
+    private var scaleX = 1f   // screen pixels to compositor pixels
+    private var scaleY = 1f
+    private var heldButtons = 0
+    private var fingerDown = false
     private var client: Process? = null
     private lateinit var messages: TextView
     private val lines = ArrayDeque<String>()
@@ -41,7 +62,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             addView(screen)
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         })
-        say("Press Back to close.")
+        say("Press Back (or swipe back) to close. Mouse and keyboard work; a finger acts as a left-click.")
     }
 
     private fun say(s: String) = runOnUiThread {
@@ -56,10 +77,16 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         if (compositor != 0L) return
         val command = intent.getStringExtra(COMMAND) ?: return
         try {
+            val xkb = File(Guest.rootfs(this), "usr/share/X11/xkb")
+            if (!xkb.isDirectory) throw java.io.IOException("Keyboard layouts are missing. Run \"Install demo programs\" first.")
             val dir = File(Guest.rootfs(this), RUNTIME_DIR.removePrefix("/")).apply { mkdirs() }
             dir.setReadable(false, false); dir.setReadable(true, true)
             // Half resolution: software drawing at the tablet's full size would be slow.
-            compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, width / 2, height / 2)
+            compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width / 2, height / 2)
+            scaleX = (width / 2).toFloat() / width
+            scaleY = (height / 2).toFloat() / height
+            heldButtons = 0
+            fingerDown = false
             val process = Guest.process(this, command, listOf("--kill-on-exit"),
                 listOf(
     "XDG_RUNTIME_DIR=$RUNTIME_DIR",
@@ -82,7 +109,65 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun pointerTo(e: MotionEvent) {
+        if (compositor != 0L) nativeMotion(compositor, e.x * scaleX, e.y * scaleY)
+    }
+
+    /** Sends press and release events for the mouse buttons that changed since the last event. */
+    private fun syncButtons(now: Int) {
+        for ((mask, code) in BUTTONS) {
+            val was = heldButtons and mask != 0
+            val down = now and mask != 0
+            if (was != down) nativeButton(compositor, code, down)
+        }
+        heldButtons = now
+    }
+
+    private fun releaseAll() {
+        if (compositor == 0L) return
+        syncButtons(0)
+        if (fingerDown) nativeButton(compositor, 0x110, false)
+        fingerDown = false
+    }
+
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (compositor == 0L || !e.isFromSource(InputDevice.SOURCE_MOUSE)) return super.onGenericMotionEvent(e)
+        pointerTo(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> nativeAxis(compositor,
+                e.getAxisValue(MotionEvent.AXIS_HSCROLL) * SCROLL_PIXELS,
+                -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * SCROLL_PIXELS)   // Android: positive = up
+            else -> syncButtons(e.buttonState)
+        }
+        return true
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (compositor == 0L) return super.onTouchEvent(e)
+        pointerTo(e)
+        if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
+            syncButtons(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState)
+        } else when (e.actionMasked) {   // finger or pen: a left-click that follows it
+            MotionEvent.ACTION_DOWN -> { nativeButton(compositor, 0x110, true); fingerDown = true }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (fingerDown) nativeButton(compositor, 0x110, false); fingerDown = false }
+        }
+        return true
+    }
+
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        // scanCode is the Linux key code for physical keyboards (0 for on-screen keyboards, handled later).
+        if (compositor == 0L || e.scanCode == 0 || e.keyCode in SYSTEM_KEYS) return super.dispatchKeyEvent(e)
+        if (e.repeatCount == 0) nativeKey(compositor, e.scanCode, e.action == KeyEvent.ACTION_DOWN)   // clients repeat keys themselves
+        return true
+    }
+
+    override fun onPause() {
+        releaseAll()
+        super.onPause()
+    }
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        releaseAll()
         client?.destroy()
         client = null
         nativeStop(compositor)

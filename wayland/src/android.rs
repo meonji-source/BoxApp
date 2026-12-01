@@ -3,7 +3,7 @@
 use crate::Server;
 use jni::{
     objects::{JClass, JObject, JString},
-    sys::{jint, jlong},
+    sys::{jboolean, jint, jlong},
     JNIEnv,
 };
 use std::{
@@ -11,6 +11,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
+        mpsc::{channel, Receiver, Sender},
         Arc,
     },
     thread::JoinHandle,
@@ -68,9 +69,29 @@ impl Window {
     }
 }
 
+/// Input from the UI thread, applied on the compositor thread.
+enum Input {
+    Motion(f64, f64),
+    Button(u32, bool),
+    Axis(f64, f64),
+    Key(u32, bool),
+}
+
 struct Running {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+    input: Sender<Input>,
+}
+
+fn apply(server: &mut Server, queue: &Receiver<Input>) {
+    while let Ok(event) = queue.try_recv() {
+        match event {
+            Input::Motion(x, y) => server.pointer_motion(x, y),
+            Input::Button(code, pressed) => server.pointer_button(code, pressed),
+            Input::Axis(dx, dy) => server.pointer_axis(dx, dy),
+            Input::Key(code, pressed) => server.key(code, pressed),
+        }
+    }
 }
 
 fn start(socket: PathBuf, window: Window, width: usize, height: usize) -> std::io::Result<Running> {
@@ -82,12 +103,14 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize) -> std::i
     let mut server = Server::new(&socket, width, height)?;
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
+    let (input, queue) = channel();
     let thread = std::thread::spawn(move || {
         let frame_time = Duration::from_millis(16);
         let mut next = Instant::now();
         while !stopped.load(Ordering::Relaxed) {
+            apply(&mut server, &queue);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
-            if server.dispatch(wait).is_err() {
+            if server.dispatch(wait.min(8)).is_err() {
                 break;
             }
             if Instant::now() >= next {
@@ -101,7 +124,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize) -> std::i
             }
         }
     });
-    Ok(Running { stop, thread })
+    Ok(Running { stop, thread, input })
 }
 
 #[no_mangle]
@@ -110,11 +133,15 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
     _class: JClass<'local>,
     surface: JObject<'local>,
     socket: JString<'local>,
+    xkb_root: JString<'local>,
     width: jint,
     height: jint,
 ) -> jlong {
     let result = (|| -> Result<Running, String> {
         let socket: String = env.get_string(&socket).map_err(|e| e.to_string())?.into();
+        let xkb_root: String = env.get_string(&xkb_root).map_err(|e| e.to_string())?.into();
+        // The compositor compiles keymaps itself, from the layout files inside the installed system.
+        std::env::set_var("XKB_CONFIG_ROOT", xkb_root);
         if width <= 0 || height <= 0 {
             return Err("the surface has no size".into());
         }
@@ -142,4 +169,32 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStop<'local>(_env: JNI
         running.stop.store(true, Ordering::Relaxed);
         let _ = running.thread.join();
     }
+}
+
+fn send(handle: jlong, event: Input) {
+    if handle != 0 {
+        // SAFETY: `handle` came from nativeStart and stays valid until nativeStop, which runs on this same (UI) thread.
+        let running = unsafe { &*(handle as *const Running) };
+        let _ = running.input.send(event);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeMotion<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, x: f32, y: f32) {
+    send(handle, Input::Motion(x as f64, y as f64));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeButton<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
+    send(handle, Input::Button(code as u32, pressed != 0));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeAxis<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
+    send(handle, Input::Axis(dx as f64, dy as f64));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeKey<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
+    send(handle, Input::Key(code as u32, pressed != 0));
 }

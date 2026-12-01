@@ -3,7 +3,12 @@
 
 use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
-    input::{SeatHandler, SeatState},
+    backend::input::{Axis, ButtonState, KeyState},
+    input::{
+        keyboard::{FilterResult, Keycode, XkbConfig},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
+        Seat, SeatHandler, SeatState,
+    },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -13,7 +18,7 @@ use smithay::{
             Client, Display, ListeningSocket,
         },
     },
-    utils::{Serial, Transform},
+    utils::{Point, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{with_states, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes},
@@ -45,10 +50,13 @@ struct State {
     compositor: CompositorState,
     xdg: XdgShellState,
     shm: ShmState,
-    seat: SeatState<State>,
+    seat_state: SeatState<State>,
+    seat: Seat<State>,
+    pointer: PointerHandle<State>,
     windows: Vec<Window>,
     frame_callbacks: Vec<wl_callback::WlCallback>,
     size: (usize, usize),
+    pointer_pos: (f64, f64),
     dirty: bool,
 }
 
@@ -73,14 +81,24 @@ impl Server {
     pub fn new(socket_path: &Path, width: usize, height: usize) -> io::Result<Server> {
         let display: Display<State> = Display::new().map_err(io::Error::other)?;
         let dh = display.handle();
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&dh, "box-seat");
+        let pointer = seat.add_pointer();
+        // The keymap is compiled here, so the keyboard layout files must be readable by this process
+        // (point XKB_CONFIG_ROOT at the installed system's /usr/share/X11/xkb before calling).
+        seat.add_keyboard(XkbConfig::default(), 400, 30)
+            .map_err(|e| io::Error::other(format!("keyboard layout unavailable ({e}); install xkeyboard-config")))?;
         let state = State {
             compositor: CompositorState::new::<State>(&dh),
             xdg: XdgShellState::new::<State>(&dh),
             shm: ShmState::new::<State>(&dh, vec![]),
-            seat: SeatState::new(),
+            seat_state,
+            seat,
+            pointer,
             windows: Vec::new(),
             frame_callbacks: Vec::new(),
             size: (width, height),
+            pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
             dirty: true,
         };
         let output = Output::new(
@@ -135,14 +153,80 @@ impl Server {
         self.state.windows.iter().filter(|w| !w.pixels.is_empty()).count()
     }
 
+    /// Pointer moved to (x, y) in screen pixels. Sends enter/leave/motion to whichever window is under it.
+    pub fn pointer_motion(&mut self, x: f64, y: f64) {
+        let (sw, sh) = self.state.size;
+        self.state.pointer_pos = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
+        self.send_pointer_motion();
+    }
+
+    fn send_pointer_motion(&mut self) {
+        let (x, y) = self.state.pointer_pos;
+        let focus = self.state.window_at(x, y);
+        let pointer = self.state.pointer.clone();
+        let time = self.time();
+        pointer.motion(&mut self.state, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(&mut self.state);
+    }
+
+    /// `code` is a Linux button code (BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112).
+    /// Pressing also gives keyboard focus to the window under the pointer.
+    pub fn pointer_button(&mut self, code: u32, pressed: bool) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let pointer = self.state.pointer.clone();
+        if pressed {
+            let (x, y) = self.state.pointer_pos;
+            let target = self.state.window_at(x, y).map(|(surface, _)| surface);
+            if let Some(keyboard) = self.state.seat.get_keyboard() {
+                keyboard.set_focus(&mut self.state, target, serial);
+            }
+        }
+        let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+        let time = self.time();
+        pointer.button(&mut self.state, &ButtonEvent { button: code, state, serial, time });
+        pointer.frame(&mut self.state);
+    }
+
+    /// Scroll by (dx, dy) in pixels; positive dy scrolls the content down (wheel towards the user).
+    pub fn pointer_axis(&mut self, dx: f64, dy: f64) {
+        let mut frame = AxisFrame::new(self.time());
+        if dx != 0.0 {
+            frame = frame.value(Axis::Horizontal, dx);
+        }
+        if dy != 0.0 {
+            frame = frame.value(Axis::Vertical, dy);
+        }
+        let pointer = self.state.pointer.clone();
+        pointer.axis(&mut self.state, frame);
+        pointer.frame(&mut self.state);
+    }
+
+    /// `code` is a Linux evdev key code (KEY_A = 30), as reported by Android's KeyEvent.getScanCode().
+    pub fn key(&mut self, code: u32, pressed: bool) {
+        let Some(keyboard) = self.state.seat.get_keyboard() else { return };
+        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        let time = self.time();
+        // xkb key codes are evdev codes + 8.
+        keyboard.input::<(), _>(&mut self.state, Keycode::new(code + 8), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+    }
+
+    /// Screen rectangle (x, y, width, height) of the topmost window, for tests.
+    pub fn top_window_rect(&self) -> Option<(isize, isize, usize, usize)> {
+        let index = self.state.windows.iter().rposition(|w| !w.pixels.is_empty())?;
+        let (x, y) = self.state.origin(index);
+        Some((x, y, self.state.windows[index].width, self.state.windows[index].height))
+    }
+
+    fn time(&self) -> u32 {
+        self.started.elapsed().as_millis() as u32
+    }
+
     /// Windows are stacked in the order they were opened, each centred (stepped so earlier ones stay visible).
     fn draw(&mut self) {
         let (sw, sh) = self.state.size;
         self.frame.fill(BACKGROUND);
         for (index, win) in self.state.windows.iter().enumerate() {
-            let step = index as isize * 32;
-            let x0 = (sw as isize - win.width as isize) / 2 + step;
-            let y0 = (sh as isize - win.height as isize) / 2 + step;
+            let (x0, y0) = self.state.origin(index);
             for row in 0..win.height {
                 let y = y0 + row as isize;
                 if y < 0 || y >= sh as isize {
@@ -186,6 +270,26 @@ fn read_shm(buffer: &wl_buffer::WlBuffer) -> Option<(usize, usize, Vec<u32>)> {
     })
     .ok()
     .flatten()
+}
+
+impl State {
+    /// Top-left corner of window `index` on the screen.
+    fn origin(&self, index: usize) -> (isize, isize) {
+        let (sw, sh) = self.size;
+        let win = &self.windows[index];
+        let step = index as isize * 32;
+        ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
+    }
+
+    /// The topmost window under (x, y), with the window's origin (what smithay needs as the focus location).
+    fn window_at(&self, x: f64, y: f64) -> Option<(WlSurface, Point<f64, smithay::utils::Logical>)> {
+        (0..self.windows.len()).rev().find_map(|index| {
+            let win = &self.windows[index];
+            let (x0, y0) = self.origin(index);
+            let inside = x >= x0 as f64 && y >= y0 as f64 && x < (x0 + win.width as isize) as f64 && y < (y0 + win.height as isize) as f64;
+            (inside && !win.pixels.is_empty()).then(|| (win.toplevel.wl_surface().clone(), (x0 as f64, y0 as f64).into()))
+        })
+    }
 }
 
 impl CompositorHandler for State {
@@ -242,7 +346,12 @@ impl XdgShellHandler for State {
         toplevel.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Activated);
         });
+        let surface = toplevel.wl_surface().clone();
         self.windows.push(Window { toplevel, width: 0, height: 0, pixels: Vec::new() });
+        // New windows get the keyboard, like most desktops. Clicking another window moves it.
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+        }
     }
 
     // Popups (menus) arrive with input support.
@@ -261,7 +370,7 @@ impl SeatHandler for State {
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
     fn seat_state(&mut self) -> &mut SeatState<State> {
-        &mut self.seat
+        &mut self.seat_state
     }
 }
 impl BufferHandler for State {

@@ -60,12 +60,16 @@ Step 1 of showing Linux apps on screen. The compositor is in `wayland/` (Rust, S
 
 **Flower** also needs `xkeyboard-config`, which **Install demo programs** includes. Box builds its own proot (`tools/proot`) because the stock arm64 build cannot check guest paths with `faccessat2`, which libxkbcommon uses.
 
+**Mouse and keyboard:** a Bluetooth or USB mouse and keyboard control the program (pointer, left/middle/right
+buttons, wheel, all keys with Shift/Ctrl/Alt). A finger acts as a left-click. Back, Home, volume and power keys stay
+with Android. On-screen keyboard text and real multi-touch are not done yet.
+
 Works only with software-drawn (`wl_shm`) windows, at half the screen resolution, with the orientation locked.
-Leaving the screen stops the program. There is no touch, mouse, keyboard, popup menu or GPU support yet.
+Leaving the screen stops the program. There is no popup menu, on-screen keyboard text or GPU support yet.
 
 Plan:
 - [x] 1. A software-drawn window on screen (**Moving shapes** and **Flower** both work on the Xiaomi Pad 8)
-- [ ] 2. Touch, mouse and keyboard
+- [ ] 2. Mouse and keyboard (tested against a real client in CI; not yet tried on the device), then touch gestures and the on-screen keyboard
 - [ ] 3. Turnip built with Wayland support, GPU-drawn windows
 - [ ] 4. A lightweight desktop session
 
