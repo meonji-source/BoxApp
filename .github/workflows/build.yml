@@ -15,7 +15,7 @@ jobs:
         run: |
           mkdir -p out
           docker run --rm -e PROOT_COMMIT -v "$PWD:/w" -w /w arm64v8/alpine:edge sh -eu -c '
-            apk add --no-cache build-base git linux-headers talloc-dev talloc-static
+            apk add --no-cache build-base git linux-headers bsd-compat-headers talloc-dev talloc-static
             git init -q /proot
             git -C /proot fetch -q --depth 1 https://github.com/termux/proot "$PROOT_COMMIT"
             git -C /proot checkout -q FETCH_HEAD
