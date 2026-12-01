@@ -1,0 +1,145 @@
+//! JNI glue: runs the compositor on its own thread and copies each new frame to an Android Surface.
+
+use crate::Server;
+use jni::{
+    objects::{JClass, JObject, JString},
+    sys::{jint, jlong},
+    JNIEnv,
+};
+use std::{
+    ffi::c_void,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+#[repr(C)]
+struct NativeBuffer {
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: *mut c_void,
+    reserved: [u32; 6],
+}
+
+const RGBA_8888: i32 = 1;
+
+#[link(name = "android")]
+extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
+    fn ANativeWindow_release(window: *mut c_void);
+    fn ANativeWindow_setBuffersGeometry(window: *mut c_void, width: i32, height: i32, format: i32) -> i32;
+    fn ANativeWindow_lock(window: *mut c_void, out: *mut NativeBuffer, dirty: *mut c_void) -> i32;
+    fn ANativeWindow_unlockAndPost(window: *mut c_void) -> i32;
+}
+
+/// Owns one reference to an ANativeWindow.
+struct Window(*mut c_void);
+// SAFETY: the window is only used by the compositor thread, and ANativeWindow is reference counted.
+unsafe impl Send for Window {}
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: we hold the reference taken by ANativeWindow_fromSurface.
+        unsafe { ANativeWindow_release(self.0) }
+    }
+}
+
+impl Window {
+    fn show(&self, frame: &[u32], width: usize, height: usize) {
+        let mut buffer = NativeBuffer { width: 0, height: 0, stride: 0, format: 0, bits: std::ptr::null_mut(), reserved: [0; 6] };
+        // SAFETY: on success `bits` points to `height` rows of `stride` pixels until unlockAndPost,
+        // and the copy is clipped to the buffer's own size.
+        unsafe {
+            if ANativeWindow_lock(self.0, &mut buffer, std::ptr::null_mut()) != 0 {
+                return;
+            }
+            let columns = width.min(buffer.width.max(0) as usize);
+            for row in 0..height.min(buffer.height.max(0) as usize) {
+                let target = (buffer.bits as *mut u32).add(row * buffer.stride as usize);
+                std::ptr::copy_nonoverlapping(frame[row * width..].as_ptr(), target, columns);
+            }
+            ANativeWindow_unlockAndPost(self.0);
+        }
+    }
+}
+
+struct Running {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+fn start(socket: PathBuf, window: Window, width: usize, height: usize) -> std::io::Result<Running> {
+    // SAFETY: valid window. The system scales buffers of this size up to the surface.
+    if unsafe { ANativeWindow_setBuffersGeometry(window.0, width as i32, height as i32, RGBA_8888) } != 0 {
+        return Err(std::io::Error::other("cannot set up the surface"));
+    }
+    // Bind before returning, so the client can connect as soon as it is launched.
+    let mut server = Server::new(&socket, width, height)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::spawn(move || {
+        let frame_time = Duration::from_millis(16);
+        let mut next = Instant::now();
+        while !stopped.load(Ordering::Relaxed) {
+            let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
+            if server.dispatch(wait).is_err() {
+                break;
+            }
+            if Instant::now() >= next {
+                next = Instant::now() + frame_time;
+                match server.present() {
+                    Ok(Some(frame)) => window.show(frame, width, height),
+                    Ok(None) => {}
+                    // A client that went away mid-write must not stop the compositor.
+                    Err(_) => {}
+                }
+            }
+        }
+    });
+    Ok(Running { stop, thread })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    surface: JObject<'local>,
+    socket: JString<'local>,
+    width: jint,
+    height: jint,
+) -> jlong {
+    let result = (|| -> Result<Running, String> {
+        let socket: String = env.get_string(&socket).map_err(|e| e.to_string())?.into();
+        if width <= 0 || height <= 0 {
+            return Err("the surface has no size".into());
+        }
+        // SAFETY: `env` and `surface` are the live JNI arguments of this call.
+        let window = unsafe { ANativeWindow_fromSurface(env.get_raw().cast(), surface.as_raw().cast()) };
+        if window.is_null() {
+            return Err("no native window".into());
+        }
+        start(PathBuf::from(socket), Window(window), width as usize, height as usize).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(running) => Box::into_raw(Box::new(running)) as jlong,
+        Err(message) => {
+            let _ = env.throw_new("java/io/IOException", message);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeStop<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
+    if handle != 0 {
+        // SAFETY: `handle` came from nativeStart and the activity passes it here exactly once.
+        let running = unsafe { Box::from_raw(handle as *mut Running) };
+        running.stop.store(true, Ordering::Relaxed);
+        let _ = running.thread.join();
+    }
+}

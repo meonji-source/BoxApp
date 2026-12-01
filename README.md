@@ -53,6 +53,23 @@ A new system replaces the old one only after it unpacks completely.
 
 The musl driver is built on Alpine edge but runs on 3.22, so a later driver build could stop loading there.
 
+## Wayland screen (experimental)
+Step 1 of showing Linux apps on screen. The compositor is in `wayland/` (Rust, Smithay).
+1. Install Alpine, then tap **Install demo programs** under step 4.
+2. Tap **Moving shapes** or **Flower**. Press Back to close.
+
+Works only with software-drawn (`wl_shm`) windows, at half the screen resolution, with the orientation locked.
+Leaving the screen stops the program. There is no touch, mouse, keyboard, popup menu or GPU support yet.
+
+Plan:
+- [ ] 1. A software-drawn window on screen (passes headless tests; not yet checked on the device)
+- [ ] 2. Touch, mouse and keyboard
+- [ ] 3. Turnip built with Wayland support, GPU-drawn windows
+- [ ] 4. A lightweight desktop session
+
+The plan allows adapting code from [Local Desktop](https://github.com/localdesktop/localdesktop) (GPL-3.0). None has
+been copied so far. Once any is, anything distributed must be under the GPL.
+
 ## Known issues
 - **Alpine 3.23:** `apk` fails with `Operation not permitted`. Its apk 3 saves files with `O_TMPFILE` + `linkat`, which
   fails under upstream proot 5.4.0 `--link2symlink` (reproduced on a PC). A trial build of Termux's proot compiled

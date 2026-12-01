@@ -2,6 +2,20 @@ name: build-apk
 on: [workflow_dispatch]
 
 jobs:
+  # The compositor, run without a screen against real Wayland clients.
+  wayland-test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq weston libxkbcommon-dev
+      - run: |
+          for client in weston-simple-shm weston-flower; do
+            cargo run --manifest-path wayland/Cargo.toml --locked --example headless -- /tmp/$client.ppm /usr/bin/$client
+          done
+      # The app tells users to install these from the same Alpine release.
+      - run: |
+          docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients; command -v weston-simple-shm weston-flower'
+
   # Guest-side helper binaries (static proot, static bench) built on a native arm64 runner
   # with Alpine/musl: fully static, run anywhere, and can be smoke-tested right here.
   native:
@@ -37,7 +51,7 @@ jobs:
         with: { name: native-aarch64, path: out/ }
 
   build:
-    needs: native
+    needs: [native, wayland-test]
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
@@ -51,6 +65,29 @@ jobs:
           SM=$(ls $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | head -1)
           yes | $SM --licenses >/dev/null || true
           $SM "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+      - name: Build the Wayland compositor (and libxkbcommon, which it links statically)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq meson ninja-build bison
+          TOOLS=$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin
+          git clone -q --depth 1 --branch xkbcommon-1.7.0 https://github.com/xkbcommon/libxkbcommon /tmp/xkb
+          cat > /tmp/android.ini <<INI
+          [binaries]
+          c = '$TOOLS/aarch64-linux-android26-clang'
+          ar = '$TOOLS/llvm-ar'
+          strip = '$TOOLS/llvm-strip'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          INI
+          meson setup /tmp/xkb/build /tmp/xkb --cross-file /tmp/android.ini --buildtype=release -Ddefault_library=static \
+            -Denable-x11=false -Denable-wayland=false -Denable-docs=false -Denable-tools=false -Denable-xkbregistry=false
+          ninja -C /tmp/xkb/build libxkbcommon.a
+          rustup target add aarch64-linux-android
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLS/aarch64-linux-android26-clang RUSTFLAGS="-L /tmp/xkb/build" \
+            cargo build --manifest-path wayland/Cargo.toml --release --locked --target aarch64-linux-android --lib
+          cp wayland/target/aarch64-linux-android/release/libboxwl.so app/src/main/jniLibs/arm64-v8a/
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
       - uses: actions/download-artifact@v4

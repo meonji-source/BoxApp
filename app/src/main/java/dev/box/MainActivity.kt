@@ -48,7 +48,7 @@ class MainActivity : Activity() {
     private val actions = mutableListOf<View>()   // disabled while something is running
     private var busy = false
     private var verbose: CheckBox? = null
-    private val rootfs get() = File(filesDir, "rootfs")
+    private val rootfs get() = Guest.rootfs(this)
 
     private fun say(s: String) = runOnUiThread {
         log.append(s + "\n")
@@ -156,6 +156,19 @@ class MainActivity : Activity() {
             }, 8)
         }
 
+        fun show(command: String) {
+            if (!installed() || !alpine()) toast("Install the Alpine system first")
+            else if (busy) toast("Still working, please wait")
+            else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command))
+        }
+        val wayland = card("4. Wayland screen (experimental)", "Shows Linux windows full screen. No GPU or input yet.") {
+            add(act("Install demo programs") { task("Installing demos...") { requireSystem(); run("apk add weston-clients") } })
+            add(row(
+                button("Moving shapes") { show("weston-simple-shm") },
+                button("Flower") { show("weston-flower") }), 8)
+            add(button("Run the command from step 3 on this screen") { show(cmd.text.toString()) }, 8)
+        }
+
         val tools = Ui.column(this).apply {
             visibility = View.GONE
             verbose = CheckBox(context).apply { text = "Verbose proot (-v 1): shows why it fails"; setTextColor(Ui.INK) }
@@ -173,7 +186,7 @@ class MainActivity : Activity() {
         val cards = Ui.column(this).apply {
             setPadding(dp(12), 0, dp(12), dp(12))
             isFocusableInTouchMode = true   // keeps the keyboard closed on launch
-            add(system, 12); add(gpu, 12); add(run, 12); add(diagnostics, 12)
+            add(system, 12); add(gpu, 12); add(run, 12); add(wayland, 12); add(diagnostics, 12)
         }
         controls = ScrollView(this).apply { addView(cards) }
 
@@ -325,18 +338,11 @@ class MainActivity : Activity() {
     }
 
     private fun run(c: String, quiet: Boolean = false) {
-        val proot = File(applicationInfo.nativeLibraryDir, "libproot.so")
+        val proot = Guest.proot(this)
         if (!proot.exists()) { say("libproot.so missing from APK"); return }
         if (!File(rootfs, "bin").exists() && !File(rootfs, "usr").exists()) { say("Install an image first"); return }
-        val tmp = File(cacheDir, "proot").apply { mkdirs() }
-        val icd = File(rootfs, "opt/turnip/icd.json")
-        val gpuEnv = if (icd.exists()) arrayOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyArray<String>()
-        val vArgs = if (verbose?.isChecked == true) arrayOf("-v", "1") else emptyArray<String>()
-        val pb = ProcessBuilder(proot.path, *vArgs, "--link2symlink", "-0", "-r", rootfs.path, "-w", "/root",
-            "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${applicationInfo.nativeLibraryDir}:/nb",
-            "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            *gpuEnv, "/bin/sh", "-c", c).redirectErrorStream(true)
-        pb.environment()["PROOT_TMP_DIR"] = tmp.path
+        val vArgs = if (verbose?.isChecked == true) listOf("-v", "1") else emptyList()
+        val pb = Guest.process(this, c, vArgs)
         val p = pb.start()
         p.outputStream.close() // no terminal to type into: commands reading stdin get EOF instead of hanging
         p.inputStream.bufferedReader().forEachLine { if (!quiet) say(it) }
