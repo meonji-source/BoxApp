@@ -19,6 +19,8 @@ jobs:
             git init -q /proot
             git -C /proot fetch -q --depth 1 https://github.com/termux/proot "$PROOT_COMMIT"
             git -C /proot checkout -q FETCH_HEAD
+            # No 32-bit loader: the app only runs arm64 guests, and this compiler has no -m32.
+            sed -i "/ARCH_ARM64)/,/ARCH_X86)/{/define HAS_LOADER_32BIT/d}" /proot/src/arch.h
             CFLAGS="-O2 -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -include /w/app/src/main/cpp/proot_musl_compat.h" LDFLAGS=-static make -k -C /proot/src -j"$(nproc)" proot
             cp /proot/src/proot out/libproot.so
             strip out/libproot.so
