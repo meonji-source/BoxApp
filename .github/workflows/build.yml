@@ -89,6 +89,11 @@ jobs:
             cargo build --manifest-path wayland/Cargo.toml --release --locked --target aarch64-linux-android --lib
           mkdir -p app/src/main/jniLibs/arm64-v8a
           cp wayland/target/aarch64-linux-android/release/libboxwl.so app/src/main/jniLibs/arm64-v8a/
+          # Fail here, not on the tablet: JNI entry points must be exported and xkbcommon linked in.
+          SO=app/src/main/jniLibs/arm64-v8a/libboxwl.so
+          $TOOLS/llvm-readelf -d $SO | grep NEEDED
+          if $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q xkbcommon; then echo "xkbcommon was linked dynamically"; exit 1; fi
+          for f in nativeStart nativeStop; do $TOOLS/llvm-nm -D --defined-only $SO | grep "Java_dev_box_WaylandActivity_$f"; done
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
       - uses: actions/download-artifact@v4
