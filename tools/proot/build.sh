@@ -4,6 +4,8 @@
 # faccessat2 for eaccess(), so programs such as weston-flower (via libxkbcommon) then look for
 # files at the Android path instead of inside the system and fail with "No such file or directory".
 set -eu
+[ -f "$1" ] || : > "$1"
+OUT=$(realpath "$1")
 cd "$(dirname "$0")"; HERE=$PWD
 apk add --no-cache build-base bsd-compat-headers linux-headers talloc-dev talloc-static uthash-dev libarchive-dev patch
 mkdir -p /tmp/src && cd /tmp/src
@@ -16,4 +18,4 @@ grep -q 'PR_faccessat2' src/syscall/sysnums-arm64.h
 export CFLAGS="-O2"
 make -C src proot V=1 VERSION=5.4.0 LDFLAGS="-static -ltalloc"
 strip src/proot
-cp src/proot "$1"
+cp src/proot "$OUT"
