@@ -61,7 +61,14 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             // Half resolution: software drawing at the tablet's full size would be slow.
             compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, width / 2, height / 2)
             val process = Guest.process(this, command, listOf("--kill-on-exit"),
-                listOf("XDG_RUNTIME_DIR=$RUNTIME_DIR", "WAYLAND_DISPLAY=$RUNTIME_DIR/wayland-0")).start()
+                listOf(
+    "XDG_RUNTIME_DIR=$RUNTIME_DIR",
+    "WAYLAND_DISPLAY=$RUNTIME_DIR/wayland-0",
+    "XKB_CONFIG_ROOT=/usr/share/X11/xkb",
+    "XKB_DEFAULT_RULES=evdev",
+    "XKB_DEFAULT_MODEL=pc105",
+    "XKB_DEFAULT_LAYOUT=us"
+)).start()
             client = process
             process.outputStream.close()
             Thread {
