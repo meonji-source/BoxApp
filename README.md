@@ -11,10 +11,12 @@ Checked on the device (kernel 6.6.118, Android 15 base):
 - [x] Alpine 3.22 installs, runs commands and installs packages with `apk`
 - [x] GPU driver add-on installs from a downloaded file
 - [x] Turnip detects the Adreno 825 (Vulkan 1.4.363, Mesa 26.3.0-devel)
+- [x] Vulkan compute on the Adreno: 1,048,576 values computed and verified
+- [x] OpenGL ES 3.2 through Zink (Alpine Mesa 25.1.9): off-screen triangle drawn and read back
 
 Not done or not tested:
-- [ ] Vulkan compute on the Adreno (test added, not yet run on the device)
-- [ ] Zink / OpenGL ES on the Adreno (test added, not yet run on the device)
+- [ ] Real workloads and performance (the tests below are small correctness checks)
+- [ ] Desktop OpenGL through Zink (only OpenGL ES has been tested)
 - [ ] Display surface
 - [ ] Service supervisor
 - [ ] Debian trixie and the glibc driver on the device
