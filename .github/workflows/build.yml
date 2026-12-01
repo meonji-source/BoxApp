@@ -39,6 +39,13 @@ jobs:
           out/libproot.so --version | head -5
           echo x > /tmp/benchfile
           out/libbench.so /tmp/benchfile
+          echo "== DIAG kernel $(uname -r)"
+          D=$(mktemp -d); cp out/tmpfile_test "$D/"; cd "$D"
+          P="$GITHUB_WORKSPACE/out/libproot.so"
+          echo "== plain"; "$P" ./tmpfile_test || true
+          echo "== no seccomp"; PROOT_NO_SECCOMP=1 "$P" --link2symlink ./tmpfile_test || true
+          echo "== verbose"; "$P" -v 4 --link2symlink ./tmpfile_test 2>&1 | tail -45 || true
+          cd "$GITHUB_WORKSPACE"
           # Save a file the way apk-tools 3 does, under the same proot option the app uses.
           T=$(mktemp -d); cp out/tmpfile_test "$T/"
           (cd "$T" && "$GITHUB_WORKSPACE/out/libproot.so" --link2symlink ./tmpfile_test)
