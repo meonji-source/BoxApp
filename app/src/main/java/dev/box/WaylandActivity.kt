@@ -51,6 +51,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var fingerDown = false
     private var client: Process? = null
     private lateinit var messages: TextView
+    private lateinit var inputInfo: TextView
     private val lines = ArrayDeque<String>()
 
     override fun onCreate(b: Bundle?) {
@@ -58,8 +59,13 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val screen = SurfaceView(this).apply { holder.addCallback(this@WaylandActivity) }
         messages = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        inputInfo = TextView(this).apply {
+            setTextColor(Color.parseColor("#9FE8A8")); textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(12), dp(8), dp(12), dp(8)); text = "Input: move the mouse or press a key"
+        }
         setContentView(FrameLayout(this).apply {
             addView(screen)
+            addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         })
         say("Press Back (or swipe back) to close. Mouse and keyboard work; a finger acts as a left-click.")
@@ -109,8 +115,13 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    /** What Android delivered, shown at the top so a missing event can be told apart from a client that ignores it. */
+    private fun note(s: String) { inputInfo.text = "Input: $s" }
+
     private fun pointerTo(e: MotionEvent) {
         if (compositor != 0L) nativeMotion(compositor, e.x * scaleX, e.y * scaleY)
+        val kind = when (e.getToolType(0)) { MotionEvent.TOOL_TYPE_MOUSE -> "mouse"; MotionEvent.TOOL_TYPE_FINGER -> "finger"; else -> "pen/other" }
+        note("$kind at ${e.x.toInt()},${e.y.toInt()} buttons=${e.buttonState} action=${MotionEvent.actionToString(e.actionMasked)}")
     }
 
     /** Sends press and release events for the mouse buttons that changed since the last event. */
@@ -156,6 +167,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         // scanCode is the Linux key code for physical keyboards (0 for on-screen keyboards, handled later).
+        note("key ${KeyEvent.keyCodeToString(e.keyCode)} scan=${e.scanCode} ${if (e.action == KeyEvent.ACTION_DOWN) "down" else "up"}" +
+            if (e.scanCode == 0) " (no scan code: not forwarded)" else if (e.keyCode in SYSTEM_KEYS) " (kept by Android)" else "")
         if (compositor == 0L || e.scanCode == 0 || e.keyCode in SYSTEM_KEYS) return super.dispatchKeyEvent(e)
         if (e.repeatCount == 0) nativeKey(compositor, e.scanCode, e.action == KeyEvent.ACTION_DOWN)   // clients repeat keys themselves
         return true

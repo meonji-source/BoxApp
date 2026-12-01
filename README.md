@@ -56,7 +56,8 @@ The musl driver is built on Alpine edge but runs on 3.22, so a later driver buil
 ## Wayland screen (experimental)
 Step 1 of showing Linux apps on screen. The compositor is in `wayland/` (Rust, Smithay).
 1. Install Alpine, then tap **Install demo programs** under step 4.
-2. Tap **Moving shapes** or **Flower**. Press Back to close.
+2. Tap **Moving shapes** or **Flower**. Press Back to close. **Input test** opens `weston-eventdemo`, which prints the events it receives at the bottom;
+the line at the top shows what Android delivered.
 
 **Flower** also needs `xkeyboard-config`, which **Install demo programs** includes. Box builds its own proot (`tools/proot`) because the stock arm64 build cannot check guest paths with `faccessat2`, which libxkbcommon uses.
 
