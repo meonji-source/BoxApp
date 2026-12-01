@@ -277,7 +277,7 @@ impl State {
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
         let win = &self.windows[index];
-        let step = 0 //index as isize * 32;
+        let step = 0; //index as isize * 32;
         ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
     }
 
