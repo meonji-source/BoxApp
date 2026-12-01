@@ -163,9 +163,16 @@ impl Server {
     fn send_pointer_motion(&mut self) {
         let (x, y) = self.state.pointer_pos;
         let focus = self.state.window_at(x, y);
-        let pointer = self.state.pointer.clone();
-        let time = self.time();
-        pointer.motion(&mut self.state, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+// Undo the stretch so the client sees positions in its own pixels.
+let (mut lx, mut ly) = (x, y);
+if let (Some(index), Some((_, origin))) = (self.state.window_index_at(x, y), focus.as_ref()) {
+    let (sx, sy) = self.state.scale(index);
+    lx = origin.x + (x - origin.x) / sx;
+    ly = origin.y + (y - origin.y) / sy;
+}
+let pointer = self.state.pointer.clone();
+let time = self.time();
+pointer.motion(&mut self.state, focus, &MotionEvent { location: (lx, ly).into(), serial: SERIAL_COUNTER.next_serial(), time });
         pointer.frame(&mut self.state);
     }
 
@@ -214,7 +221,8 @@ impl Server {
     pub fn top_window_rect(&self) -> Option<(isize, isize, usize, usize)> {
         let index = self.state.windows.iter().rposition(|w| !w.pixels.is_empty())?;
         let (x, y) = self.state.origin(index);
-        Some((x, y, self.state.windows[index].width, self.state.windows[index].height))
+        let (sx, sy) = self.state.scale(index);
+        Some((x, y, (self.state.windows[index].width as f64 * sx) as usize, (self.state.windows[index].height as f64 * sy) as usize))
     }
 
     fn time(&self) -> u32 {
@@ -227,7 +235,19 @@ impl Server {
         self.frame.fill(BACKGROUND);
         for (index, win) in self.state.windows.iter().enumerate() {
             let (x0, y0) = self.state.origin(index);
-            for row in 0..win.height {
+let (sx, sy) = self.state.scale(index);
+if (sx, sy) != (1.0, 1.0) {
+    // Nearest-neighbour stretch to the whole screen.
+    for y in 0..sh {
+        let source = (y * win.height / sh).min(win.height - 1) * win.width;
+        let target = y * sw;
+        for x in 0..sw {
+            self.frame[target + x] = win.pixels[source + (x * win.width / sw).min(win.width - 1)];
+        }
+    }
+    continue;
+}
+for row in 0..win.height {
                 let y = y0 + row as isize;
                 if y < 0 || y >= sh as isize {
                     continue;
@@ -273,23 +293,48 @@ fn read_shm(buffer: &wl_buffer::WlBuffer) -> Option<(usize, usize, Vec<u32>)> {
 }
 
 impl State {
-    /// Top-left corner of window `index` on the screen.
-    fn origin(&self, index: usize) -> (isize, isize) {
-        let (sw, sh) = self.size;
-        let win = &self.windows[index];
-        let step = 0; //index as isize * 32;
-        ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
+    /// Fullscreen windows smaller than the screen (fixed-size clients such as weston-flower
+/// ignore the size we ask for) are stretched to fill it.
+fn scale(&self, index: usize) -> (f64, f64) {
+    let (sw, sh) = self.size;
+    let win = &self.windows[index];
+    let fullscreen = win.toplevel.current_state().states.contains(xdg_toplevel::State::Fullscreen);
+    if fullscreen && win.width > 0 && win.height > 0 && (win.width < sw || win.height < sh) {
+        (sw as f64 / win.width as f64, sh as f64 / win.height as f64)
+    } else {
+        (1.0, 1.0)
     }
+}
 
-    /// The topmost window under (x, y), with the window's origin (what smithay needs as the focus location).
-    fn window_at(&self, x: f64, y: f64) -> Option<(WlSurface, Point<f64, smithay::utils::Logical>)> {
-        (0..self.windows.len()).rev().find_map(|index| {
-            let win = &self.windows[index];
-            let (x0, y0) = self.origin(index);
-            let inside = x >= x0 as f64 && y >= y0 as f64 && x < (x0 + win.width as isize) as f64 && y < (y0 + win.height as isize) as f64;
-            (inside && !win.pixels.is_empty()).then(|| (win.toplevel.wl_surface().clone(), (x0 as f64, y0 as f64).into()))
-        })
+/// Top-left corner of window `index` on the screen.
+fn origin(&self, index: usize) -> (isize, isize) {
+    if self.scale(index) != (1.0, 1.0) {
+        return (0, 0);
     }
+    let (sw, sh) = self.size;
+    let win = &self.windows[index];
+    let step = 0; // was: index as isize * 32
+    ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
+}
+
+/// Index of the topmost window under (x, y).
+fn window_index_at(&self, x: f64, y: f64) -> Option<usize> {
+    (0..self.windows.len()).rev().find(|&index| {
+        let win = &self.windows[index];
+        let (x0, y0) = self.origin(index);
+        let (sx, sy) = self.scale(index);
+        let (w, h) = (win.width as f64 * sx, win.height as f64 * sy);
+        x >= x0 as f64 && y >= y0 as f64 && x < x0 as f64 + w && y < y0 as f64 + h && !win.pixels.is_empty()
+    })
+}
+
+/// The topmost window under (x, y), with the window's origin (what smithay needs as the focus location).
+fn window_at(&self, x: f64, y: f64) -> Option<(WlSurface, Point<f64, smithay::utils::Logical>)> {
+    let index = self.window_index_at(x, y)?;
+    let (x0, y0) = self.origin(index);
+    Some((self.windows[index].toplevel.wl_surface().clone(), (x0 as f64, y0 as f64).into()))
+}
+    
 }
 
 impl CompositorHandler for State {
