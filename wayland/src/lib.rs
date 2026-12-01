@@ -277,7 +277,7 @@ impl State {
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
         let win = &self.windows[index];
-        let step = index as isize * 32;
+        let step = 0 //index as isize * 32;
         ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
     }
 
@@ -343,15 +343,17 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Activated);
-        });
-        let surface = toplevel.wl_surface().clone();
-        self.windows.push(Window { toplevel, width: 0, height: 0, pixels: Vec::new() });
-        // New windows get the keyboard, like most desktops. Clicking another window moves it.
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
-        }
+    let (sw, sh) = self.size;
+    toplevel.with_pending_state(|state| {
+        state.states.set(xdg_toplevel::State::Activated);
+        state.states.set(xdg_toplevel::State::Fullscreen); // or Maximized
+        state.size = Some((sw as i32, sh as i32).into());
+    });
+    let surface = toplevel.wl_surface().clone();
+    self.windows.push(Window { toplevel, width: 0, height: 0, pixels: Vec::new() });
+    if let Some(keyboard) = self.seat.get_keyboard() {
+        keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+    }
     }
 
     // Popups (menus) arrive with input support.
