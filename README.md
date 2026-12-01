@@ -70,7 +70,8 @@ Leaving the screen stops the program. There is no popup menu, on-screen keyboard
 
 Plan:
 - [x] 1. A software-drawn window on screen (**Moving shapes** and **Flower** both work on the Xiaomi Pad 8)
-- [ ] 2. Mouse and keyboard (tested against a real client in CI; not yet tried on the device), then touch gestures and the on-screen keyboard
+- [x] 2a. Mouse and keyboard (work on the Xiaomi Pad 8 with its keyboard case and a Bluetooth mouse)
+- [ ] 2b. Touch gestures and the on-screen keyboard
 - [ ] 3. Turnip built with Wayland support, GPU-drawn windows
 - [ ] 4. A lightweight desktop session
 
