@@ -2,22 +2,29 @@ name: build-apk
 on: [workflow_dispatch]
 
 jobs:
-  # Guest-side helper binaries (static proot, static bench) built on a native arm64 runner
+  # Guest-side helper binaries (static proot, static bench)
+  # proot is the Termux fork: upstream --link2symlink fails with EPERM on apk-tools 3 downloads. built on a native arm64 runner
   # with Alpine/musl: fully static, run anywhere, and can be smoke-tested right here.
   native:
     runs-on: ubuntu-24.04-arm
+    env:
+      PROOT_COMMIT: c0b2d098469a64a88c0a7e240b1a1dc252988cdb
     steps:
       - uses: actions/checkout@v4
       - name: Build helpers in Alpine edge
         run: |
           mkdir -p out
-          docker run --rm -v "$PWD:/w" -w /w arm64v8/alpine:edge sh -eu -c '
-            apk add --no-cache proot-static build-base
-            F=$(apk info -L proot-static | grep -E "bin/" | head -1)
-            echo "proot-static file: /$F"
-            cp "/$F" out/libproot.so
+          docker run --rm -e PROOT_COMMIT -v "$PWD:/w" -w /w arm64v8/alpine:edge sh -eu -c '
+            apk add --no-cache build-base git linux-headers talloc-dev talloc-static
+            git init -q /proot
+            git -C /proot fetch -q --depth 1 https://github.com/termux/proot "$PROOT_COMMIT"
+            git -C /proot checkout -q FETCH_HEAD
+            LDFLAGS=-static make -C /proot/src -j"$(nproc)" proot
+            cp /proot/src/proot out/libproot.so
+            strip out/libproot.so
             gcc -static -O2 app/src/main/cpp/bench.c -o out/libbench.so
-            chmod 755 out/libproot.so out/libbench.so
+            gcc -static -O2 app/src/main/cpp/tmpfile_test.c -o out/tmpfile_test
+            chmod 755 out/libproot.so out/libbench.so out/tmpfile_test
           '
       - name: Smoke test
         run: |
@@ -30,6 +37,10 @@ jobs:
           out/libproot.so --version | head -5
           echo x > /tmp/benchfile
           out/libbench.so /tmp/benchfile
+          # Save a file the way apk-tools 3 does, under the same proot option the app uses.
+          T=$(mktemp -d); cp out/tmpfile_test "$T/"
+          (cd "$T" && "$GITHUB_WORKSPACE/out/libproot.so" --link2symlink ./tmpfile_test)
+          rm out/tmpfile_test
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
