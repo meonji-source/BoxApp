@@ -19,7 +19,7 @@ jobs:
             git init -q /proot
             git -C /proot fetch -q --depth 1 https://github.com/termux/proot "$PROOT_COMMIT"
             git -C /proot checkout -q FETCH_HEAD
-            CPPFLAGS="-include sys/resource.h" LDFLAGS=-static make -k -C /proot/src -j"$(nproc)" proot
+            CFLAGS="-O2 -D_GNU_SOURCE -D_LARGEFILE64_SOURCE -include /w/app/src/main/cpp/proot_musl_compat.h" LDFLAGS=-static make -k -C /proot/src -j"$(nproc)" proot
             cp /proot/src/proot out/libproot.so
             strip out/libproot.so
             gcc -static -O2 app/src/main/cpp/bench.c -o out/libbench.so
