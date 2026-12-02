@@ -16,7 +16,8 @@ jobs:
       - name: OpenGL (Zink) window
         run: |
           docker build -t box-zink-test tools/zink
-          cargo run --manifest-path wayland/Cargo.toml --locked --example headless -- /tmp/zink.ppm "$PWD/tools/zink/run.sh"
+          # (A client started through `docker` can outlive its launcher, so skip the window-gone check here.)
+          BOXWL_SKIP_EXIT_CHECK=1 cargo run --manifest-path wayland/Cargo.toml --locked --example headless -- /tmp/zink.ppm "$PWD/tools/zink/run.sh"
       - name: What the Zink window drew
         if: always()
         run: |

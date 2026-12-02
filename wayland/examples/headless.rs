@@ -46,7 +46,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     fs::remove_dir_all(&dir)?;
     println!("frames={frames} windows={windows} client_running={still_running} windows_after_exit={left}");
-    if frames < 2 || windows != 1 || !still_running || left != 0 {
+    let skip_exit_check = env::var_os("BOXWL_SKIP_EXIT_CHECK").is_some();
+    if frames < 2 || windows != 1 || !still_running || (left != 0 && !skip_exit_check) {
         std::process::exit(1);
     }
     Ok(())

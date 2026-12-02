@@ -170,8 +170,11 @@ class MainActivity : Activity() {
                 button("Input test") { show("stdbuf -oL weston-eventdemo") }), 8)
             // GPU: needs the Turnip driver (step 2) built with Wayland support, plus the GPU packages.
             // MESA_VK_WSI_DEBUG=sw makes Vulkan copy each finished frame into shared memory, which the compositor accepts.
-            add(act("Install GPU demo (vkcube)") { task("Installing...") { requireSystem(); run("apk add vulkan-loader vulkan-tools wayland-libs-client libstdc++ zstd-libs expat zlib spirv-tools") } }, 8)
-            add(button("GPU cube (Vulkan on the Adreno)") { show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") }, 8)
+            add(act("Install GPU demo (vkcube)") { task("Installing...") { requireSystem(); run("apk add vulkan-loader vulkan-tools wayland-libs-client wayland-libs-egl weston-clients mesa-egl mesa-gles mesa-dri-gallium libstdc++ zstd-libs expat zlib spirv-tools") } }, 8)
+            add(row(
+                button("GPU cube (Vulkan)") { show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") },
+                // OpenGL goes through Zink (OpenGL on top of Vulkan); needs the "GPU packages" from step 2.
+                button("OpenGL triangle (Zink)") { show("MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw weston-simple-egl") }), 8)
             add(button("Run the command from step 3 on this screen") { show(cmd.text.toString()) }, 8)
         }
 
