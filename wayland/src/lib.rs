@@ -83,6 +83,8 @@ struct State {
     pointer_pos: (f64, f64),
     dirty: bool,
     next_window_id: u64,
+    /// Ask every new window to fill the screen (for a desktop running as one window).
+    fullscreen: bool,
 }
 
 #[derive(Default)]
@@ -136,6 +138,7 @@ impl Server {
             pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
             dirty: true,
             next_window_id: 1,
+            fullscreen: false,
         };
         let output = Output::new(
             "box-0".into(),
@@ -189,6 +192,12 @@ impl Server {
         }
         self.display.flush_clients()?;
         Ok(changed)
+    }
+
+    /// Windows opened from now on are told to fill the whole screen. Used to run a desktop session
+    /// (a compositor of its own) as the only window.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.state.fullscreen = on;
     }
 
     /// Logical size of the screen (real pixels / scale).
@@ -416,8 +425,13 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
+        let (fullscreen, size) = (self.fullscreen, self.size);
         toplevel.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Activated);
+            if fullscreen {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+                state.size = Some((size.0 as i32, size.1 as i32).into());
+            }
         });
         let surface = toplevel.wl_surface().clone();
         let id = self.next_window_id;

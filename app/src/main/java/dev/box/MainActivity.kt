@@ -156,10 +156,10 @@ class MainActivity : Activity() {
             }, 8)
         }
 
-        fun show(command: String) {
+        fun show(command: String, fullscreen: Boolean = false) {
             if (!installed() || !alpine()) toast("Install the Alpine system first")
             else if (busy) toast("Still working, please wait")
-            else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command))
+            else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command).putExtra(WaylandActivity.FULLSCREEN, fullscreen))
         }
         val wayland = card("4. Wayland screen (experimental)", "Shows Linux windows full screen. Mouse and keyboard work.") {
             add(act("Install demo programs") { task("Installing demos...") { requireSystem(); run("apk add weston-clients xkeyboard-config coreutils") } })
@@ -180,6 +180,11 @@ class MainActivity : Activity() {
                     else show("LD_LIBRARY_PATH=/opt/mesa/lib LIBGL_DRIVERS_PATH=/opt/mesa/lib/dri LIBGL_KOPPER_DRI2=1 " +
                         "MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw LD_PRELOAD=/nb/libgputest_sigdump.so weston-simple-egl")
                 }), 8)
+            // A whole desktop (labwc, drawn in software) running inside the Wayland screen, with a terminal (foot).
+            add(act("Install desktop (labwc + terminal)") { task("Installing desktop...") { requireSystem(); run("apk add labwc foot xkeyboard-config font-dejavu") } }, 8)
+            add(button("Start desktop") {
+                show("WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot", fullscreen = true)
+            }, 8)
             add(button("Run the command from step 3 on this screen") { show(cmd.text.toString()) }, 8)
         }
 

@@ -98,9 +98,10 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
 
 /// `width` x `height` are the surface's real pixels; clients see a screen `scale` times smaller and
 /// draw at that scale, so scale-aware programs come out sharp and others are enlarged by the GPU.
-fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize) -> std::io::Result<Running> {
+fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize, fullscreen: bool) -> std::io::Result<Running> {
     // Bind before returning, so the client can connect as soon as it is launched.
     let mut server = Server::with_scale(&socket, width, height, scale)?;
+    server.set_fullscreen(fullscreen);
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     let gpu = Arc::new(AtomicBool::new(false));
@@ -155,6 +156,7 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
     width: jint,
     height: jint,
     scale: jint,
+    fullscreen: jboolean,
 ) -> jlong {
     let result = (|| -> Result<Running, String> {
         let socket: String = env.get_string(&socket).map_err(|e| e.to_string())?.into();
@@ -169,7 +171,7 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
         if window.is_null() {
             return Err("no native window".into());
         }
-        start(PathBuf::from(socket), Window(window), width as usize, height as usize, scale.max(1) as usize).map_err(|e| e.to_string())
+        start(PathBuf::from(socket), Window(window), width as usize, height as usize, scale.max(1) as usize, fullscreen != 0).map_err(|e| e.to_string())
     })();
     match result {
         Ok(running) => Box::into_raw(Box::new(running)) as jlong,

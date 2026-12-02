@@ -24,10 +24,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val COMMAND = "command"
         const val SCALE = 2
+        const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
         init { System.loadLibrary("boxwl") }
 
-        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int, scale: Int): Long
+        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int, scale: Int, fullscreen: Boolean): Long
         @JvmStatic private external fun nativeStop(handle: Long)
         @JvmStatic private external fun nativeRenderer(handle: Long): Boolean
         @JvmStatic private external fun nativeMotion(handle: Long, x: Float, y: Float)
@@ -91,7 +92,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             dir.setReadable(false, false); dir.setReadable(true, true)
             // Full resolution, drawn by the GPU. Programs are told the screen is SCALE times smaller (as on a
             // high-density display), so they are sharp if they support that and enlarged if not.
-            compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width, height, SCALE)
+            compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width, height, SCALE, intent.getBooleanExtra(FULLSCREEN, false))
             scaleX = 1f / SCALE
             scaleY = 1f / SCALE
             val started = compositor

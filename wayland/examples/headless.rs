@@ -11,6 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = dir.join("wayland-0");
     let (width, height) = (640, 480);
     let mut server = boxwl::Server::new(&socket, width, height)?;
+    server.set_fullscreen(env::var_os("BOXWL_FULLSCREEN").is_some());
     let mut client = Command::new(program).args(args).env("WAYLAND_DISPLAY", &socket).env("XDG_RUNTIME_DIR", &dir).spawn()?;
 
     let start = Instant::now();
