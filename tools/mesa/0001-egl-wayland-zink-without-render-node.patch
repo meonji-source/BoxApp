@@ -1,0 +1,35 @@
+Box: let forced Zink use Wayland without a DRM render node (BOX_EGL_WAYLAND_SWRAST=1)
+
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -43,6 +43,7 @@
+ 
+ #include "util/anon_file.h"
+ #include "util/perf/cpu_trace.h"
++#include "util/u_debug.h"
+ #include "util/u_vector.h"
+ #include "util/format/u_formats.h"
+ #include "main/glconfig.h"
+@@ -3262,7 +3263,9 @@
+    if (!dri2_create_screen(disp))
+       goto cleanup;
+ 
+-   if (!dri2_setup_device(disp, disp->Options.ForceSoftware)) {
++   /* Box: Zink on a GPU without a DRM node (Android KGSL) has no EGLDevice to describe. */
++   if (!dri2_setup_device(disp, disp->Options.ForceSoftware) &&
++       !(disp->Options.Zink && debug_get_bool_option("BOX_EGL_WAYLAND_SWRAST", false))) {
+       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
+       goto cleanup;
+    }
+@@ -3297,7 +3300,10 @@
+ EGLBoolean
+ dri2_initialize_wayland(_EGLDisplay *disp)
+ {
+-   if (disp->Options.ForceSoftware)
++   /* Box: with BOX_EGL_WAYLAND_SWRAST=1 forced Zink takes the shm/Vulkan-WSI path instead of
++    * requiring a DRM render node from the compositor. */
++   if (disp->Options.ForceSoftware ||
++       (disp->Options.Zink && debug_get_bool_option("BOX_EGL_WAYLAND_SWRAST", false)))
+       return dri2_initialize_wayland_swrast(disp);
+    else
+       return dri2_initialize_wayland_drm(disp);

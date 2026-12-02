@@ -50,22 +50,25 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v4
       - name: Build Turnip in Alpine 3.22 (same release as the guest)
         run: |
           mkdir -p out
-          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -eu -c '
-            apk add --no-cache git build-base meson samurai python3 py3-mako py3-yaml flex bison
+          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" -v "$PWD/tools:/tools:ro" arm64v8/alpine:3.22 sh -eu -c '
+            apk add --no-cache git patch build-base meson samurai python3 py3-mako py3-yaml flex bison
             for p in py3-packaging py3-ply py3-pycparser glslang libdrm-dev expat-dev zlib-dev zstd-dev \
-                     elfutils-dev vulkan-headers spirv-tools-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers pkgconf bash; do
+                     elfutils-dev vulkan-headers spirv-tools-dev wayland-dev wayland-protocols libxml2-dev linux-headers bsd-compat-headers pkgconf bash; do
               apk add --no-cache "$p" || echo "WARNING: package $p not available"
             done
             command -v ninja >/dev/null || ln -s "$(command -v samu)" /usr/bin/ninja
             git clone --depth 1 --branch "$MESA_BRANCH" "$MESA_REPO" /src
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
+            patch -p1 < /tools/mesa/0001-egl-wayland-zink-without-render-node.patch
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
-              -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
-              -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
+              -Dgallium-drivers=zink -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
+              -Dllvm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglvnd=disabled \
+              -Dshared-glapi=enabled -Dgbm=disabled -Dglx=disabled \
               -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled
             ninja -C build -j"$(nproc)"
             DESTDIR=/stage ninja -C build install
@@ -76,6 +79,8 @@ jobs:
             echo "library_path: $L"
             test -f "/stage$L" || { echo "ICD points at a missing library"; exit 1; }
             readelf -d "/stage$L" | grep NEEDED || true
+            rm -rf /stage/opt/turnip/include /stage/opt/turnip/lib/pkgconfig
+            ls /stage/opt/turnip/lib; readelf -d /stage/opt/turnip/lib/libEGL.so.1 | grep NEEDED
             tar czf /out/turnip-musl-aarch64.tar.gz -C /stage opt
             chmod -R a+rX /out
           '
@@ -86,7 +91,11 @@ jobs:
             apk add -q vulkan-loader vulkan-tools wayland-libs-client libstdc++ zstd-libs expat zlib spirv-tools
             tar xzf /out/turnip-musl-aarch64.tar.gz -C /
             VK_ICD_FILENAMES=/opt/turnip/icd.json VK_LOADER_DEBUG=error,warn vulkaninfo --summary 2>&1 | head -20 | tee /tmp/v
-            ! grep -q "Failed loading library" /tmp/v'
+            ! grep -q "Failed loading library" /tmp/v
+            # OpenGL side: the guest must resolve libEGL/libGLESv2 from our build with nothing missing.
+            apk add -q weston-clients libdrm wayland-libs-egl libelf
+            LD_LIBRARY_PATH=/opt/turnip/lib ldd /usr/bin/weston-simple-egl | tee /tmp/l
+            grep -q "/opt/turnip/lib/libEGL" /tmp/l; ! grep -q "not found" /tmp/l'
       - uses: actions/upload-artifact@v4
         with: { name: turnip-musl-aarch64, path: out/turnip-musl-aarch64.tar.gz }
 
@@ -133,7 +142,7 @@ jobs:
 
   publish:
     needs: [glibc, musl, mesa]
-    if: ${{ !cancelled() && (needs.glibc.result == 'success' || needs.musl.result == 'success') }}
+    if: ${{ needs.glibc.result == 'success' && needs.musl.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
