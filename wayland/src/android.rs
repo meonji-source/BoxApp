@@ -1,6 +1,6 @@
 //! JNI glue: runs the compositor on its own thread and copies each new frame to an Android Surface.
 
-use crate::Server;
+use crate::{gl::Gl, Server, BACKGROUND_RGB};
 use jni::{
     objects::{JClass, JObject, JString},
     sys::{jboolean, jint, jlong},
@@ -79,6 +79,8 @@ enum Input {
 
 struct Running {
     stop: Arc<AtomicBool>,
+    /// True once the compositor thread is drawing with OpenGL ES (false: the slower CPU fallback).
+    gpu: Arc<AtomicBool>,
     thread: JoinHandle<()>,
     input: Sender<Input>,
 }
@@ -94,17 +96,26 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
     }
 }
 
-fn start(socket: PathBuf, window: Window, width: usize, height: usize) -> std::io::Result<Running> {
-    // SAFETY: valid window. The system scales buffers of this size up to the surface.
-    if unsafe { ANativeWindow_setBuffersGeometry(window.0, width as i32, height as i32, RGBA_8888) } != 0 {
-        return Err(std::io::Error::other("cannot set up the surface"));
-    }
+/// `width` x `height` are the surface's real pixels; clients see a screen `scale` times smaller and
+/// draw at that scale, so scale-aware programs come out sharp and others are enlarged by the GPU.
+fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize) -> std::io::Result<Running> {
     // Bind before returning, so the client can connect as soon as it is launched.
-    let mut server = Server::new(&socket, width, height)?;
+    let mut server = Server::with_scale(&socket, width, height, scale)?;
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
+    let gpu = Arc::new(AtomicBool::new(false));
+    let gpu_flag = gpu.clone();
     let (input, queue) = channel();
     let thread = std::thread::spawn(move || {
+        // OpenGL ES must be set up on the thread that draws with it. If that fails, draw on the CPU at the
+        // smaller logical size (the old way) and let the system enlarge it.
+        let mut gl = Gl::new(window.0).ok();
+        gpu_flag.store(gl.is_some(), Ordering::Relaxed);
+        let (logical_w, logical_h) = server.logical_size();
+        if gl.is_none() {
+            // SAFETY: valid window; the system scales buffers of this size up to the surface.
+            unsafe { ANativeWindow_setBuffersGeometry(window.0, logical_w as i32, logical_h as i32, RGBA_8888) };
+        }
         let frame_time = Duration::from_millis(16);
         let mut next = Instant::now();
         while !stopped.load(Ordering::Relaxed) {
@@ -115,16 +126,23 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize) -> std::i
             }
             if Instant::now() >= next {
                 next = Instant::now() + frame_time;
-                match server.present() {
-                    Ok(Some(frame)) => window.show(frame, width, height),
-                    Ok(None) => {}
-                    // A client that went away mid-write must not stop the compositor.
-                    Err(_) => {}
+                match &mut gl {
+                    Some(gl) => {
+                        if let Ok(true) = server.tick() {
+                            gl.draw(server.logical_size(), BACKGROUND_RGB, &server.scene());
+                        }
+                    }
+                    None => match server.present() {
+                        Ok(Some(frame)) => window.show(frame, logical_w, logical_h),
+                        Ok(None) => {}
+                        // A client that went away mid-write must not stop the compositor.
+                        Err(_) => {}
+                    },
                 }
             }
         }
     });
-    Ok(Running { stop, thread, input })
+    Ok(Running { stop, gpu, thread, input })
 }
 
 #[no_mangle]
@@ -136,6 +154,7 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
     xkb_root: JString<'local>,
     width: jint,
     height: jint,
+    scale: jint,
 ) -> jlong {
     let result = (|| -> Result<Running, String> {
         let socket: String = env.get_string(&socket).map_err(|e| e.to_string())?.into();
@@ -150,7 +169,7 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
         if window.is_null() {
             return Err("no native window".into());
         }
-        start(PathBuf::from(socket), Window(window), width as usize, height as usize).map_err(|e| e.to_string())
+        start(PathBuf::from(socket), Window(window), width as usize, height as usize, scale.max(1) as usize).map_err(|e| e.to_string())
     })();
     match result {
         Ok(running) => Box::into_raw(Box::new(running)) as jlong,
@@ -197,4 +216,15 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeAxis<'local>(_env: JNI
 #[no_mangle]
 pub extern "system" fn Java_dev_box_WaylandActivity_nativeKey<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
     send(handle, Input::Key(code as u32, pressed != 0));
+}
+
+/// Whether the compositor is drawing with OpenGL ES (the GPU) rather than the CPU fallback.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeRenderer<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
+    if handle == 0 {
+        return 0;
+    }
+    // SAFETY: `handle` came from nativeStart and stays valid until nativeStop, which runs on this same (UI) thread.
+    let running = unsafe { &*(handle as *const Running) };
+    running.gpu.load(Ordering::Relaxed) as jboolean
 }

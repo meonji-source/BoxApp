@@ -23,11 +23,13 @@ import java.io.File
 class WaylandActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val COMMAND = "command"
+        const val SCALE = 2
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
         init { System.loadLibrary("boxwl") }
 
-        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int): Long
+        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int, scale: Int): Long
         @JvmStatic private external fun nativeStop(handle: Long)
+        @JvmStatic private external fun nativeRenderer(handle: Long): Boolean
         @JvmStatic private external fun nativeMotion(handle: Long, x: Float, y: Float)
         @JvmStatic private external fun nativeButton(handle: Long, code: Int, pressed: Boolean)
         @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
@@ -87,10 +89,16 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             if (!xkb.isDirectory) throw java.io.IOException("Keyboard layouts are missing. Run \"Install demo programs\" first.")
             val dir = File(Guest.rootfs(this), RUNTIME_DIR.removePrefix("/")).apply { mkdirs() }
             dir.setReadable(false, false); dir.setReadable(true, true)
-            // Half resolution: software drawing at the tablet's full size would be slow.
-            compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width / 2, height / 2)
-            scaleX = (width / 2).toFloat() / width
-            scaleY = (height / 2).toFloat() / height
+            // Full resolution, drawn by the GPU. Programs are told the screen is SCALE times smaller (as on a
+            // high-density display), so they are sharp if they support that and enlarged if not.
+            compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width, height, SCALE)
+            scaleX = 1f / SCALE
+            scaleY = 1f / SCALE
+            val started = compositor
+            window.decorView.postDelayed({
+                if (compositor == started && started != 0L)
+                    say("Screen ${width}x$height, drawn by " + if (nativeRenderer(started)) "the GPU (OpenGL ES)" else "the CPU (OpenGL ES unavailable)")
+            }, 700)
             heldButtons = 0
             fingerDown = false
             val process = Guest.process(this, command, listOf("--kill-on-exit"),

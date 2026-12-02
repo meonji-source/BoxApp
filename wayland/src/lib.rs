@@ -31,8 +31,11 @@ use std::{io, os::fd::AsRawFd, path::Path, sync::Arc, time::Instant};
 
 #[cfg(target_os = "android")]
 mod android;
+mod gl;
 
 const BACKGROUND: u32 = rgba(30, 34, 46);
+/// The same colour for the GPU renderer.
+pub const BACKGROUND_RGB: [f32; 3] = [30.0 / 255.0, 34.0 / 255.0, 46.0 / 255.0];
 
 /// One pixel in memory order R, G, B, A (little endian), which is what Android's RGBA_8888 expects.
 const fn rgba(r: u8, g: u8, b: u8) -> u32 {
@@ -41,9 +44,30 @@ const fn rgba(r: u8, g: u8, b: u8) -> u32 {
 
 struct Window {
     toplevel: ToplevelSurface,
+    /// Size in the compositor's logical coordinates (buffer pixels / scale).
     width: usize,
     height: usize,
+    /// Buffer size in pixels, and the scale the client drew it at (wl_surface.set_buffer_scale).
+    px_width: usize,
+    px_height: usize,
+    scale: usize,
     pixels: Vec<u32>,
+    /// Identifies the window for a renderer; `generation` changes whenever `pixels` does.
+    id: u64,
+    generation: u64,
+}
+
+/// One window as a renderer sees it: where it goes (logical coordinates) and its pixels (RGBA).
+pub struct SceneWindow<'a> {
+    pub id: u64,
+    pub generation: u64,
+    pub x: isize,
+    pub y: isize,
+    pub width: usize,
+    pub height: usize,
+    pub px_width: usize,
+    pub px_height: usize,
+    pub pixels: &'a [u32],
 }
 
 struct State {
@@ -58,6 +82,7 @@ struct State {
     size: (usize, usize),
     pointer_pos: (f64, f64),
     dirty: bool,
+    next_window_id: u64,
 }
 
 #[derive(Default)]
@@ -79,6 +104,16 @@ pub struct Server {
 impl Server {
     /// Listens on the Unix socket at `socket_path`; clients set WAYLAND_DISPLAY to it.
     pub fn new(socket_path: &Path, width: usize, height: usize) -> io::Result<Server> {
+        Server::with_scale(socket_path, width, height, 1)
+    }
+
+    /// Like `new`, but `width` x `height` are the screen's real pixels and clients are told the output
+    /// has integer scale `scale`: the logical space is `scale` times smaller, and clients that
+    /// support it draw at full sharpness.
+    pub fn with_scale(socket_path: &Path, width: usize, height: usize, scale: usize) -> io::Result<Server> {
+        let scale = scale.max(1);
+        let (physical_w, physical_h) = (width, height);
+        let (width, height) = (width / scale, height / scale);
         let display: Display<State> = Display::new().map_err(io::Error::other)?;
         let dh = display.handle();
         let mut seat_state = SeatState::new();
@@ -100,14 +135,15 @@ impl Server {
             size: (width, height),
             pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
             dirty: true,
+            next_window_id: 1,
         };
         let output = Output::new(
             "box-0".into(),
             PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Box".into(), model: "Android".into() },
         );
         output.create_global::<State>(&dh);
-        let mode = Mode { size: (width as i32, height as i32).into(), refresh: 60_000 };
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(1)), Some((0, 0).into()));
+        let mode = Mode { size: (physical_w as i32, physical_h as i32).into(), refresh: 60_000 };
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(scale as i32)), Some((0, 0).into()));
         output.set_preferred(mode);
 
         // A socket left behind by a killed app would make bind fail.
@@ -134,19 +170,44 @@ impl Server {
     /// Call once per display frame. Redraws if anything changed, then lets clients draw their next frame.
     /// Returns the new picture, or None if it is unchanged.
     pub fn present(&mut self) -> io::Result<Option<&[u32]>> {
+        let changed = self.tick()?;
+        if changed {
+            self.draw();
+        }
+        Ok(changed.then_some(self.frame.as_slice()))
+    }
+
+    /// Like `present`, but does not draw: a GPU renderer draws `scene()` itself. True if anything changed.
+    pub fn tick(&mut self) -> io::Result<bool> {
         let before = self.state.windows.len();
         self.state.windows.retain(|w| w.toplevel.alive());
         let changed = self.state.dirty || before != self.state.windows.len();
         self.state.dirty = false;
-        if changed {
-            self.draw();
-        }
         let time = self.started.elapsed().as_millis() as u32;
         for callback in self.state.frame_callbacks.drain(..) {
             callback.done(time);
         }
         self.display.flush_clients()?;
-        Ok(changed.then_some(self.frame.as_slice()))
+        Ok(changed)
+    }
+
+    /// Logical size of the screen (real pixels / scale).
+    pub fn logical_size(&self) -> (usize, usize) {
+        self.state.size
+    }
+
+    /// The windows to draw, bottom to top.
+    pub fn scene(&self) -> Vec<SceneWindow<'_>> {
+        self.state
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.pixels.is_empty())
+            .map(|(index, w)| {
+                let (x, y) = self.state.origin(index);
+                SceneWindow { id: w.id, generation: w.generation, x, y, width: w.width, height: w.height, px_width: w.px_width, px_height: w.px_height, pixels: &w.pixels }
+            })
+            .collect()
     }
 
     pub fn window_count(&self) -> usize {
@@ -238,9 +299,17 @@ impl Server {
                     continue;
                 }
                 let len = (win.width - skip).min(sw - left);
-                let source = row * win.width + skip;
                 let target = y as usize * sw + left;
-                self.frame[target..target + len].copy_from_slice(&win.pixels[source..source + len]);
+                if win.scale == 1 {
+                    let source = row * win.width + skip;
+                    self.frame[target..target + len].copy_from_slice(&win.pixels[source..source + len]);
+                } else {
+                    // Picture drawn at a higher scale: take every scale-th pixel.
+                    let source = row * win.scale * win.px_width;
+                    for i in 0..len {
+                        self.frame[target + i] = win.pixels[source + (skip + i) * win.scale];
+                    }
+                }
             }
         }
     }
@@ -302,10 +371,10 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        let (buffer, callbacks) = with_states(surface, |states| {
+        let (buffer, callbacks, buffer_scale) = with_states(surface, |states| {
             let mut guard = states.cached_state.get::<SurfaceAttributes>();
             let attributes = guard.current();
-            (attributes.buffer.take(), std::mem::take(&mut attributes.frame_callbacks))
+            (attributes.buffer.take(), std::mem::take(&mut attributes.frame_callbacks), attributes.buffer_scale.max(1) as usize)
         });
         self.frame_callbacks.extend(callbacks);
 
@@ -320,15 +389,19 @@ impl CompositorHandler for State {
         match buffer {
             Some(BufferAssignment::NewBuffer(buffer)) => {
                 if let (Some(window), Some((width, height, pixels))) = (window, read_shm(&buffer)) {
-                    (window.width, window.height, window.pixels) = (width, height, pixels);
+                    (window.px_width, window.px_height, window.pixels) = (width, height, pixels);
+                    window.scale = buffer_scale;
+                    (window.width, window.height) = (width / buffer_scale, height / buffer_scale);
+                    window.generation += 1;
                     self.dirty = true;
                 }
                 buffer.release(); // we copied it, so the client may reuse it
             }
             Some(BufferAssignment::Removed) => {
                 if let Some(window) = window {
-                    (window.width, window.height) = (0, 0);
+                    (window.width, window.height, window.px_width, window.px_height) = (0, 0, 0, 0);
                     window.pixels.clear();
+                    window.generation += 1;
                     self.dirty = true;
                 }
             }
@@ -347,7 +420,9 @@ impl XdgShellHandler for State {
             state.states.set(xdg_toplevel::State::Activated);
         });
         let surface = toplevel.wl_surface().clone();
-        self.windows.push(Window { toplevel, width: 0, height: 0, pixels: Vec::new() });
+        let id = self.next_window_id;
+        self.next_window_id += 1;
+        self.windows.push(Window { toplevel, width: 0, height: 0, px_width: 0, px_height: 0, scale: 1, pixels: Vec::new(), id, generation: 0 });
         // New windows get the keyboard, like most desktops. Clicking another window moves it.
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
