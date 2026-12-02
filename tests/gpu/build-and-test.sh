@@ -7,7 +7,10 @@ apk add --no-cache build-base glslang vulkan-headers vulkan-loader-dev mesa-dev 
 glslang -V --vn spv -o /tmp/compute.spv.h tests/gpu/compute.comp
 gcc -O2 -Wall -I/tmp tests/gpu/gputest_vk.c -o out/libgputest_vk.so -lvulkan
 gcc -O2 -Wall tests/gpu/gputest_gl.c -o out/libgputest_gl.so -lEGL -lGLESv2
-chmod 755 out/libgputest_vk.so out/libgputest_gl.so
+gcc -O2 -Wall -shared -fPIC tests/gpu/sigdump.c -o out/libgputest_sigdump.so
+chmod 755 out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
 export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
 out/libgputest_vk.so
 LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink out/libgputest_gl.so
+# The crash reporter must name a library and offset.
+LD_PRELOAD="$PWD/out/libgputest_sigdump.so" sh -c 'kill -ILL $$' 2>&1 | tee /dev/stderr | grep -q "in /lib/ld-musl"
