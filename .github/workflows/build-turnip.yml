@@ -22,12 +22,12 @@ jobs:
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends git ca-certificates build-essential meson ninja-build pkgconf \
               python3-mako python3-yaml python3-packaging python3-ply python3-pycparser flex bison glslang-tools \
-              libdrm-dev libexpat1-dev zlib1g-dev libzstd-dev libelf-dev libvulkan-dev spirv-tools
+              libdrm-dev libexpat1-dev zlib1g-dev libzstd-dev libelf-dev libvulkan-dev spirv-tools libwayland-dev wayland-protocols libwayland-bin
             git clone --depth 1 --branch "$MESA_BRANCH" "$MESA_REPO" /src
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
-              -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms= \
+              -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
               -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled
             ninja -C build -j"$(nproc)"
@@ -38,7 +38,7 @@ jobs:
             L=$(sed -n "s/.*\"library_path\"[^\"]*\"\([^\"]*\)\".*/\1/p" /stage/opt/turnip/icd.json)
             echo "library_path: $L"
             test -f "/stage$L" || { echo "ICD points at a missing library"; exit 1; }
-            readelf -d "/stage$L" | grep NEEDED
+            readelf -d "/stage$L" | grep NEEDED; readelf -d "/stage$L" | grep -q libwayland-client || { echo "no wayland WSI built"; exit 1; }
             tar czf /out/turnip-glibc-aarch64.tar.gz -C /stage opt
             chmod -R a+rX /out
           '
@@ -56,7 +56,7 @@ jobs:
           docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/alpine:edge sh -eu -c '
             apk add --no-cache git build-base meson samurai python3 py3-mako py3-yaml flex bison
             for p in py3-packaging py3-ply py3-pycparser glslang libdrm-dev expat-dev zlib-dev zstd-dev \
-                     elfutils-dev vulkan-headers spirv-tools-dev linux-headers bsd-compat-headers pkgconf bash; do
+                     elfutils-dev vulkan-headers spirv-tools-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers pkgconf bash; do
               apk add --no-cache "$p" || echo "WARNING: package $p not available"
             done
             command -v ninja >/dev/null || ln -s "$(command -v samu)" /usr/bin/ninja
@@ -64,7 +64,7 @@ jobs:
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
-              -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms= \
+              -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
               -Dbuild-tests=false -Dvalgrind=disabled -Dlibunwind=disabled -Dspirv-tools=disabled
             ninja -C build -j"$(nproc)"

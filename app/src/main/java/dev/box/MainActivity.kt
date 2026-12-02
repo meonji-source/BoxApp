@@ -161,13 +161,17 @@ class MainActivity : Activity() {
             else if (busy) toast("Still working, please wait")
             else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command))
         }
-        val wayland = card("4. Wayland screen (experimental)", "Shows Linux windows full screen. No GPU or input yet.") {
+        val wayland = card("4. Wayland screen (experimental)", "Shows Linux windows full screen. Mouse and keyboard work.") {
             add(act("Install demo programs") { task("Installing demos...") { requireSystem(); run("apk add weston-clients xkeyboard-config coreutils") } })
             add(row(
                 button("Moving shapes") { show("weston-simple-shm") },
                 button("Flower") { show("weston-flower") },
                 // stdbuf makes the program print each line at once; otherwise its output only appears when it exits.
                 button("Input test") { show("stdbuf -oL weston-eventdemo") }), 8)
+            // GPU: needs the Turnip driver (step 2) built with Wayland support, plus the GPU packages.
+            // MESA_VK_WSI_DEBUG=sw makes Vulkan copy each finished frame into shared memory, which the compositor accepts.
+            add(act("Install GPU demo (vkcube)") { task("Installing...") { requireSystem(); run("apk add vulkan-loader vulkan-tools wayland-libs-client libstdc++ zstd-libs expat zlib spirv-tools") } }, 8)
+            add(button("GPU cube (Vulkan on the Adreno)") { show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") }, 8)
             add(button("Run the command from step 3 on this screen") { show(cmd.text.toString()) }, 8)
         }
 
