@@ -72,7 +72,7 @@ Plan:
 - [x] 1. A software-drawn window on screen (**Moving shapes** and **Flower** both work on the Xiaomi Pad 8)
 - [x] 2a. Mouse and keyboard (work on the Xiaomi Pad 8 with its keyboard case and a Bluetooth mouse)
 - [ ] 2b. Touch gestures and the on-screen keyboard
-- [ ] 3. Turnip built with Wayland support, GPU-drawn windows
+- [ ] 3. Turnip built with Wayland support, GPU-drawn windows (in testing: Vulkan apps draw on the GPU, then each frame is copied through shared memory; `vkcube` is the demo. Zink/OpenGL windows are not done yet)
 - [ ] 4. A lightweight desktop session
 
 The plan allows adapting code from [Local Desktop](https://github.com/localdesktop/localdesktop) (GPL-3.0). None has
