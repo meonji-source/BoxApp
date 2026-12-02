@@ -2,6 +2,17 @@ name: build-apk
 on: [workflow_dispatch]
 
 jobs:
+  src:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: |
+          curl -fsSL https://archive.mesa3d.org/mesa-25.1.9.tar.xz | tar xJ -C /tmp
+          cd /tmp/mesa-25.1.9/src/egl/drivers/dri2
+          echo ==== wayland; grep -n "dri2_setup_device\|ForceSoftware\|dri2_initialize_wayland\|Zink\|u_debug" platform_wayland.c
+          echo ==== wayland-swrast; sed -n '/^dri2_initialize_wayland_swrast/,/^}/p' platform_wayland.c | head -120
+          echo ==== init; sed -n '/^dri2_initialize_wayland(/,/^}/p' platform_wayland.c
+          echo ==== x11; grep -n "dri2_setup_device\|force_zink" platform_x11.c
+          echo ==== surfaceless; grep -n "ForceSoftware\|Zink\|u_debug\|probe_device_sw" platform_surfaceless.c
   # The compositor, run without a screen against real Wayland clients.
   wayland-test:
     runs-on: ubuntu-24.04-arm
