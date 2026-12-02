@@ -31,7 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     client.kill()?;
     client.wait()?;
     // After the client is gone its window must disappear.
-    for _ in 0..20 {
+    // (Up to 6 s: a client run through `docker` keeps going briefly after its launcher is killed.)
+    let gone = Instant::now();
+    while gone.elapsed() < Duration::from_millis(300) || (server.window_count() > 0 && gone.elapsed() < Duration::from_secs(6)) {
         server.dispatch(10)?;
         server.present()?;
     }
