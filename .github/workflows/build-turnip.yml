@@ -110,7 +110,7 @@ jobs:
             command -v ninja >/dev/null || ln -s "$(command -v samu)" /usr/bin/ninja
             curl -fsSL https://archive.mesa3d.org/mesa-25.1.9.tar.xz | tar xJ -C /
             cd /mesa-25.1.9
-            patch -p1 --verbose < /w/tools/mesa/0001-egl-wayland-zink-kopper-without-render-node.patch
+            python3 /w/tools/mesa/apply.py /mesa-25.1.9
             meson setup build -Dbuildtype=release -Dprefix=/opt/mesa \
               -Dgallium-drivers=zink -Dvulkan-drivers= -Dplatforms=wayland -Degl=enabled -Dgles1=disabled -Dgles2=enabled \
               -Dopengl=true -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dglvnd=disabled -Dvalgrind=disabled \
