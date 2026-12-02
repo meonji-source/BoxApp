@@ -1,24 +1,14 @@
 package dev.box
 
-import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
-import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
-import android.widget.*
-import dev.box.Ui.add
-import dev.box.Ui.button
-import dev.box.Ui.card
-import dev.box.Ui.dp
-import dev.box.Ui.field
-import dev.box.Ui.rounded
-import dev.box.Ui.row
-import dev.box.Ui.text
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
@@ -32,28 +22,18 @@ private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
 
-class MainActivity : Activity() {
+/** The screens live in Screens.kt; this class holds the work (install, run, Wayland) and the state they show. */
+class MainActivity : ComponentActivity(), BoxController {
     external fun probe(): String
     external fun probe2(): String
     external fun nativeStat(p: String, n: Int): Long
     companion object { init { System.loadLibrary("probe") } }
 
-    private lateinit var log: TextView
-    private lateinit var logScroll: ScrollView
-    private lateinit var status: TextView
-    private lateinit var progress: ProgressBar
-    private lateinit var body: LinearLayout
-    private lateinit var controls: ScrollView
-    private lateinit var console: LinearLayout
-    private val actions = mutableListOf<View>()   // disabled while something is running
-    private var busy = false
-    private var verbose: CheckBox? = null
+    override val state = BoxState()
+    private var busy = false   // one job at a time
     private val rootfs get() = Guest.rootfs(this)
 
-    private fun say(s: String) = runOnUiThread {
-        log.append(s + "\n")
-        logScroll.post { logScroll.scrollTo(0, log.height) }
-    }
+    private fun say(s: String) = runOnUiThread { state.log = (state.log + s + "\n").takeLast(60_000) }
 
     /** Runs one job at a time off the UI thread. */
     private fun task(label: String, f: () -> Unit) {
@@ -72,191 +52,117 @@ class MainActivity : Activity() {
 
     private fun setBusy(label: String?) {
         busy = label != null
-        actions.forEach { it.isEnabled = !busy; it.alpha = if (busy) 0.45f else 1f }
-        progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
-        if (label != null) status.text = label else refreshStatus()
+        state.busy = busy
+        if (label != null) state.status = label else refreshStatus()
     }
 
     private fun installed() = listOf("bin", "usr").any { Files.exists(File(rootfs, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
     private fun alpine() = File(rootfs, "etc/alpine-release").exists()
 
     private fun refreshStatus() {
-        status.text = if (!installed()) "No system installed. Start with step 1." else {
-            val name = runCatching {
-                File(rootfs, "etc/os-release").readLines().first { it.startsWith("PRETTY_NAME=") }.substringAfter('=').trim('"')
-            }.getOrDefault("Linux")
-            val gpu = if (File(rootfs, "opt/turnip/icd.json").exists()) "GPU driver installed" else "no GPU driver"
-            "$name  \u2022  $gpu"
-        }
+        val ok = installed()
+        val name = if (!ok) "" else runCatching {
+            File(rootfs, "etc/os-release").readLines().first { it.startsWith("PRETTY_NAME=") }.substringAfter('=').trim('"')
+        }.getOrDefault("Linux")
+        state.health = Health(ok, name,
+            gpu = File(rootfs, "opt/turnip/icd.json").exists(),
+            mesa = File(rootfs, "opt/mesa/lib/libEGL.so.1").exists(),
+            desktop = File(rootfs, "usr/bin/labwc").exists())
+        state.status = if (ok) name else "No system installed. Start in Set up."
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        window.statusBarColor = Ui.HEADER
-        setContentView(buildUi())
-        applyOrientation()
+        window.statusBarColor = 0xFF0F1115.toInt()
+        window.navigationBarColor = 0xFF0F1115.toInt()
+        refreshStatus()
+        setContent { BoxTheme { BoxApp(this@MainActivity) } }
         task("Checking install...") { RootfsDirs.recover(rootfs) }
     }
 
-    private fun buildUi(): View {
-        fun act(label: String, primary: Boolean = false, f: () -> Unit) = button(label, primary, f).also { actions.add(it) }
+    // ---- What the screens can ask for ----
 
-        status = text("", 13f, Color.parseColor("#B8C0DA"))
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true; visibility = View.INVISIBLE
-        }
-        val header = Ui.column(this).apply {
-            setBackgroundColor(Ui.HEADER); setPadding(dp(20), dp(14), dp(20), dp(4))
-            add(text("Box", 24f, Color.WHITE, bold = true), 0)
-            add(status, 0)
-            add(progress, 4)
-        }
+    private fun typedUrl(): String? = state.url.trim().ifEmpty { toast("Enter a URL first"); null }
 
-        val url = field("Image URL (.tar.gz or .tar.xz, arm64)")
-        val cmd = field("Command", "uname -a; id; ls /")
-        cmd.typeface = Typeface.MONOSPACE
-        fun typedUrl(): String? = url.text.toString().trim().ifEmpty { toast("Enter a URL first"); null }
+    override fun usePreset(alpine: Boolean) { state.url = if (alpine) ALPINE_URL else DEBIAN_URL }
 
-        val system = card("1. Linux system", "Pick a preset or paste your own link.") {
-            add(row(button("Alpine (small)") { url.setText(ALPINE_URL) }, button("Debian (for GPU)") { url.setText(DEBIAN_URL) }))
-            add(url, 8)
-            add(act("Download and install", primary = true) {
-                val u = typedUrl() ?: return@act
-                val go = { task("Installing system...") { install(u) } }
-                if (!installed()) go()
-                else AlertDialog.Builder(this@MainActivity).setTitle("Replace the current system?")
-                    .setMessage("Everything inside it is deleted once the new one has installed.")
-                    .setPositiveButton("Replace") { _, _ -> go() }.setNegativeButton("Cancel", null).show()
-            }, 8)
-        }
+    override fun installSystem() {
+        val u = typedUrl() ?: return
+        val go = { task("Installing system...") { install(u) } }
+        if (!installed()) go()
+        else AlertDialog.Builder(this).setTitle("Replace the current system?")
+            .setMessage("Everything inside it is deleted once the new one has installed.")
+            .setPositiveButton("Replace") { _, _ -> go() }.setNegativeButton("Cancel", null).show()
+    }
 
-        val gpu = card("2. GPU driver (optional)", "Get the musl file for Alpine or the glibc file for Debian, then choose it here.") {
-            add(row(button("Open download page") { openDriverPage() }, act("Choose downloaded file", primary = true) { pickAddon() }))
-            add(act("Test the GPU (Alpine, after GPU packages)") { task("Testing the GPU...") { gpuTest() } }, 8)
-            add(act("Install from the URL in step 1 instead") {
-                val u = typedUrl() ?: return@act
-                task("Installing add-on...") { requireSystem(); install(u, wipe = false) }
-            }, 8)
-        }
+    override fun testGpu() = task("Testing the GPU...") { gpuTest() }
 
-        val run = card("3. Run a command", "Runs as root inside the system. There is no keyboard input once it starts.") {
-            add(row(
-                button("System info") { cmd.setText("uname -a; id; cat /etc/os-release") },
-                button("GPU packages") {
-                    cmd.setText(if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools mesa-egl mesa-gles mesa-dri-gallium"
-                        else "apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools")
-                },
-                button("GPU check") { cmd.setText("vulkaninfo --summary") }))
-            add(cmd, 8)
-            add(act("Run", primary = true) {
-                val c = cmd.text.toString()
-                task("Running command...") { say("$ $c"); run(c) }
-            }, 8)
-        }
+    override fun installAddonFromUrl() {
+        val u = typedUrl() ?: return
+        task("Installing add-on...") { requireSystem(); install(u, wipe = false) }
+    }
 
-        fun show(command: String, fullscreen: Boolean = false) {
-            if (!installed() || !alpine()) toast("Install the Alpine system first")
-            else if (busy) toast("Still working, please wait")
-            else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command).putExtra(WaylandActivity.FULLSCREEN, fullscreen))
-        }
-        val wayland = card("4. Wayland screen (experimental)", "Shows Linux windows full screen. Mouse and keyboard work.") {
-            add(act("Install demo programs") { task("Installing demos...") { requireSystem(); run("apk add weston-clients xkeyboard-config coreutils") } })
-            add(row(
-                button("Moving shapes") { show("weston-simple-shm") },
-                button("Flower") { show("weston-flower") },
-                // stdbuf makes the program print each line at once; otherwise its output only appears when it exits.
-                button("Input test") { show("stdbuf -oL weston-eventdemo") }), 8)
-            // GPU: needs the Turnip driver (step 2) built with Wayland support, plus the GPU packages.
-            // MESA_VK_WSI_DEBUG=sw makes Vulkan copy each finished frame into shared memory, which the compositor accepts.
-            add(act("Install GPU demo (vkcube)") { task("Installing...") { requireSystem(); run("apk add vulkan-loader vulkan-tools wayland-libs-client wayland-libs-egl libdrm weston-clients mesa-egl mesa-gles mesa-dri-gallium libstdc++ zstd-libs expat zlib spirv-tools") } }, 8)
-            add(row(
-                button("GPU cube (Vulkan)") { show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") },
-                // OpenGL goes through Zink (OpenGL on top of Vulkan); needs the "GPU packages" from step 2.
-                button("OpenGL triangle (Zink)") {
-                    // Needs mesa-zink-musl-aarch64.tar.gz from the same download page, added with "Choose downloaded file" in step 2.
-                    if (!File(rootfs, "opt/mesa/lib/libEGL.so.1").exists()) toast("Add mesa-zink-musl-aarch64.tar.gz in step 2 first")
-                    else show("LD_LIBRARY_PATH=/opt/mesa/lib LIBGL_DRIVERS_PATH=/opt/mesa/lib/dri LIBGL_KOPPER_DRI2=1 " +
-                        "MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw LD_PRELOAD=/nb/libgputest_sigdump.so weston-simple-egl")
-                }), 8)
-            // A whole desktop (labwc, drawn in software) running inside the Wayland screen, with a terminal (foot).
-            add(act("Install desktop (labwc + terminal)") { task("Installing desktop...") { requireSystem(); run("apk add labwc foot xkeyboard-config font-dejavu") } }, 8)
-            add(button("Start desktop") {
-                show("WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot", fullscreen = true)
-            }, 8)
-            add(button("Run the command from step 3 on this screen") { show(cmd.text.toString()) }, 8)
-        }
+    override fun installDemos() = task("Installing demos...") { requireSystem(); run("apk add weston-clients xkeyboard-config coreutils") }
 
-        val tools = Ui.column(this).apply {
-            visibility = View.GONE
-            verbose = CheckBox(context).apply { text = "Verbose proot (-v 1): shows why it fails"; setTextColor(Ui.INK) }
-            add(verbose!!, 8)
-            add(act("Probe device") { task("Probing...") { say(probe()) } }, 8)
-            add(act("Seccomp trap speed") { task("Probing...") { say(probe2()) } }, 8)
-            add(act("Benchmark proot syscalls") { task("Benchmarking...") { requireSystem(); bench() } }, 8)
-            add(act("Benchmark native vs proot") { task("Benchmarking...") { requireSystem(); bench3() } }, 8)
-        }
-        val diagnostics = card("Diagnostics", "Device probes, benchmarks and verbose logging.") {
-            add(button("Show / hide") { tools.visibility = if (tools.visibility == View.GONE) View.VISIBLE else View.GONE })
-            add(tools, 0)
-        }
+    // GPU: needs the Turnip driver built with Wayland support, plus the GPU packages.
+    // MESA_VK_WSI_DEBUG=sw makes Vulkan copy each finished frame into shared memory, which the compositor accepts.
+    override fun installGpuDemo() = task("Installing...") {
+        requireSystem()
+        run("apk add vulkan-loader vulkan-tools wayland-libs-client wayland-libs-egl libdrm weston-clients mesa-egl mesa-gles mesa-dri-gallium libstdc++ zstd-libs expat zlib spirv-tools")
+    }
 
-        val cards = Ui.column(this).apply {
-            setPadding(dp(12), 0, dp(12), dp(12))
-            isFocusableInTouchMode = true   // keeps the keyboard closed on launch
-            add(system, 12); add(gpu, 12); add(run, 12); add(wayland, 12); add(diagnostics, 12)
-        }
-        controls = ScrollView(this).apply { addView(cards) }
+    override fun installDesktop() = task("Installing desktop...") { requireSystem(); run("apk add labwc foot xkeyboard-config font-dejavu") }
 
-        log = text("", 12f, Ui.CONSOLE_INK).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
-        logScroll = ScrollView(this).apply { addView(log) }
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(text("Output", 15f, Color.WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("Copy") {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("box", log.text))
-                toast("Copied")
-            })
-            addView(button("Clear") { log.text = "" }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        }
-        console = Ui.column(this).apply {
-            background = rounded(Ui.CONSOLE)
-            setPadding(dp(14), dp(8), dp(14), dp(10))
-            add(bar, 0)
-            addView(logScroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
-        }
+    override fun show(command: String, fullscreen: Boolean) {
+        if (!installed() || !alpine()) toast("Install the Alpine system first")
+        else if (busy) toast("Still working, please wait")
+        else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command).putExtra(WaylandActivity.FULLSCREEN, fullscreen))
+    }
 
-        body = LinearLayout(this).apply { addView(controls); addView(console) }
-        return Ui.column(this).apply {
-            setBackgroundColor(Ui.PAGE)
-            add(header, 0)
-            addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+    // A whole desktop (labwc, drawn in software) running inside the Wayland screen, with a terminal (foot).
+    override fun startDesktop() =
+        show("WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot", fullscreen = true)
+
+    // OpenGL goes through Zink (OpenGL on top of Vulkan); needs mesa-zink-musl-aarch64.tar.gz added in Set up.
+    override fun showOpenGlTriangle() {
+        if (!File(rootfs, "opt/mesa/lib/libEGL.so.1").exists()) toast("Add mesa-zink-musl-aarch64.tar.gz in Set up first")
+        else show("LD_LIBRARY_PATH=/opt/mesa/lib LIBGL_DRIVERS_PATH=/opt/mesa/lib/dri LIBGL_KOPPER_DRI2=1 " +
+            "MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw LD_PRELOAD=/nb/libgputest_sigdump.so weston-simple-egl")
+    }
+
+    override fun useCommand(kind: Int) {
+        state.cmd = when (kind) {
+            0 -> "uname -a; id; cat /etc/os-release"
+            1 -> if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools mesa-egl mesa-gles mesa-dri-gallium"
+                 else "apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools"
+            else -> "vulkaninfo --summary"
         }
     }
 
-    /** Wide screens: controls left, output right. Narrow screens: output underneath. */
-    private fun applyOrientation() {
-        val wide = resources.configuration.screenWidthDp >= 720
-        body.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        fun size(weight: Float) = if (wide) LinearLayout.LayoutParams(0, -1, weight) else LinearLayout.LayoutParams(-1, 0, weight)
-        controls.layoutParams = size(if (wide) 1f else 1.4f)
-        console.layoutParams = size(if (wide) 1.2f else 1f).apply { setMargins(if (wide) 0 else dp(12), dp(12), dp(12), dp(12)) }
-    }
+    override fun runCommand() { val c = state.cmd; task("Running command...") { say("$ $c"); run(c) } }
+    override fun runOnScreen() = show(state.cmd)
 
-    // The manifest handles rotation here, so output and running jobs stay on screen.
-    override fun onConfigurationChanged(c: Configuration) {
-        super.onConfigurationChanged(c)
-        applyOrientation()
-    }
+    override fun diagProbe() = task("Probing...") { say(probe()) }
+    override fun diagSeccomp() = task("Probing...") { say(probe2()) }
+    override fun diagBench() = task("Benchmarking...") { requireSystem(); bench() }
+    override fun diagBenchNative() = task("Benchmarking...") { requireSystem(); bench3() }
 
-    private fun openDriverPage() {
+    override fun copyLog() {
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("box", state.log))
+        toast("Copied")
+    }
+    override fun clearLog() { state.log = "" }
+
+    // ---- The work ----
+
+    override fun openDriverPage() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DRIVER_PAGE))) }
             .onFailure { say("No browser found. Open $DRIVER_PAGE") }
     }
 
-    private fun pickAddon() {
+    override fun pickAddon() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         runCatching { startActivityForResult(i, PICK_ADDON) }.onFailure { say("No file picker found on this device") }
     }
@@ -360,7 +266,7 @@ class MainActivity : Activity() {
         val proot = Guest.proot(this)
         if (!proot.exists()) { say("libproot.so missing from APK"); return }
         if (!File(rootfs, "bin").exists() && !File(rootfs, "usr").exists()) { say("Install an image first"); return }
-        val vArgs = if (verbose?.isChecked == true) listOf("-v", "1") else emptyList()
+        val vArgs = if (state.verbose) listOf("-v", "1") else emptyList()
         val pb = Guest.process(this, c, vArgs)
         val p = pb.start()
         p.outputStream.close() // no terminal to type into: commands reading stdin get EOF instead of hanging
