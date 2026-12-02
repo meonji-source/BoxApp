@@ -106,6 +106,7 @@ jobs:
             apk add --no-cache build-base meson samurai python3 py3-mako py3-yaml py3-packaging py3-pycparser py3-ply \
               flex bison glslang pkgconf bash curl patch xz libdrm-dev expat-dev zlib-dev zstd-dev \
               vulkan-headers vulkan-loader-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers
+            for p in py3-ply py3-pycparser; do apk add --no-cache "$p" || echo "note: $p not available"; done
             command -v ninja >/dev/null || ln -s "$(command -v samu)" /usr/bin/ninja
             curl -fsSL https://archive.mesa3d.org/mesa-25.1.9.tar.xz | tar xJ -C /
             cd /mesa-25.1.9
