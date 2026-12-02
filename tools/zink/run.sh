@@ -7,4 +7,4 @@ exec docker run --rm -v "$XDG_RUNTIME_DIR:$XDG_RUNTIME_DIR" \
   -e XDG_RUNTIME_DIR -e WAYLAND_DISPLAY \
   -e MESA_LOADER_DRIVER_OVERRIDE=zink -e MESA_VK_WSI_DEBUG=sw -e "ZINK_DEBUG=${ZINK_DEBUG:-}" \
   -e EGL_LOG_LEVEL=debug -e MESA_DEBUG=1 -e LIBGL_DEBUG=verbose \
-  box-zink-test "$@"
+  "${ZINK_IMAGE:-box-zink-test}" "$@"

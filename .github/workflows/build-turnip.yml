@@ -90,13 +90,53 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: turnip-musl-aarch64, path: out/turnip-musl-aarch64.tar.gz }
 
+
+  # OpenGL through Zink for the Wayland screen: Alpine 3.22's own Mesa version (25.1.9) plus a small patch so
+  # EGL can use Zink on a compositor without a DRM render node. Tested here against a software Vulkan driver.
+  mesa:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: (sudo apt-get update -qq || true) && sudo apt-get install -y -qq libxkbcommon-dev
+      - name: Build Mesa (Zink + EGL + GLES) in Alpine 3.22
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/w" -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -eu -c '
+            apk add --no-cache build-base meson samurai python3 py3-mako py3-yaml py3-packaging py3-pycparser py3-ply \
+              flex bison glslang pkgconf bash curl patch xz libdrm-dev expat-dev zlib-dev zstd-dev \
+              vulkan-headers vulkan-loader-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers
+            command -v ninja >/dev/null || ln -s "$(command -v samu)" /usr/bin/ninja
+            curl -fsSL https://archive.mesa3d.org/mesa-25.1.9.tar.xz | tar xJ -C /
+            cd /mesa-25.1.9
+            patch -p1 --verbose < /w/tools/mesa/0001-egl-wayland-zink-kopper-without-render-node.patch
+            meson setup build -Dbuildtype=release -Dprefix=/opt/mesa \
+              -Dgallium-drivers=zink -Dvulkan-drivers= -Dplatforms=wayland -Degl=enabled -Dgles1=disabled -Dgles2=enabled \
+              -Dopengl=true -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dglvnd=disabled -Dvalgrind=disabled \
+              -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dgallium-va=disabled -Dgallium-vdpau=disabled \
+              -Dvideo-codecs= -Dgallium-rusticl=false -Dxlib-lease=disabled
+            ninja -C build -j"$(nproc)"
+            DESTDIR=/stage ninja -C build install
+            find /stage/opt/mesa -maxdepth 3 | head -40
+            tar czf /out/mesa-zink-musl-aarch64.tar.gz -C /stage opt
+            chmod -R a+rX /out
+          '
+          ls -l out
+      - name: Run an OpenGL client through this Mesa and the compositor (software Vulkan, no render node)
+        run: |
+          cp out/mesa-zink-musl-aarch64.tar.gz tools/mesa/test/
+          docker build -t box-mesa-test tools/mesa/test
+          ZINK_IMAGE=box-mesa-test BOXWL_SKIP_EXIT_CHECK=1 cargo run --manifest-path wayland/Cargo.toml --locked --example headless -- /tmp/mesa.ppm "$PWD/tools/zink/run.sh"
+      - uses: actions/upload-artifact@v4
+        with: { name: mesa-zink-musl-aarch64, path: out/mesa-zink-musl-aarch64.tar.gz }
+
   publish:
-    needs: [glibc, musl]
+    needs: [glibc, musl, mesa]
     if: ${{ !cancelled() && (needs.glibc.result == 'success' || needs.musl.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { pattern: "turnip-*", path: dist, merge-multiple: true }
+        with: { pattern: "*-aarch64", path: dist, merge-multiple: true }
       - name: Publish release assets
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
