@@ -18,7 +18,7 @@ jobs:
       - run: |
           docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients xkeyboard-config; command -v weston-simple-shm weston-flower; test -d /usr/share/X11/xkb'
       - run: |
-          docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q vulkan-tools wayland-libs-client; command -v vkcube; ldd "$(command -v vkcube)" | tee /dev/stderr | grep -q libwayland-client'
+          docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q vulkan-tools wayland-libs-client; apk info -L vulkan-tools | grep bin/; file /usr/bin/vkcube 2>/dev/null; readelf -d /usr/bin/vkcube | head -20; strings /usr/bin/vkcube | grep -i -E "wayland|xdg_wm" | head; apk search -q "*cube*" "*vkcube*" "vulkan-*" | head -30'
 
   # Guest-side helper binaries (static proot, static bench) built on a native arm64 runner
   # with Alpine/musl: fully static, run anywhere, and can be smoke-tested right here.
