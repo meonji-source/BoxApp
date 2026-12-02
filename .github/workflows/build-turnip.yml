@@ -50,10 +50,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
-      - name: Build Turnip in Alpine edge
+      - name: Build Turnip in Alpine 3.22 (same release as the guest)
         run: |
           mkdir -p out
-          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/alpine:edge sh -eu -c '
+          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -eu -c '
             apk add --no-cache git build-base meson samurai python3 py3-mako py3-yaml flex bison
             for p in py3-packaging py3-ply py3-pycparser glslang libdrm-dev expat-dev zlib-dev zstd-dev \
                      elfutils-dev vulkan-headers spirv-tools-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers pkgconf bash; do
@@ -80,6 +80,13 @@ jobs:
             chmod -R a+rX /out
           '
           ls -l out
+      - name: Load the driver in a clean Alpine 3.22 (as on the tablet)
+        run: |
+          docker run --rm -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -c '
+            apk add -q vulkan-loader vulkan-tools wayland-libs-client libstdc++ zstd-libs expat zlib spirv-tools
+            tar xzf /out/turnip-musl-aarch64.tar.gz -C /
+            VK_ICD_FILENAMES=/opt/turnip/icd.json VK_LOADER_DEBUG=error,warn vulkaninfo --summary 2>&1 | head -20 | tee /tmp/v
+            ! grep -q "Failed loading library" /tmp/v'
       - uses: actions/upload-artifact@v4
         with: { name: turnip-musl-aarch64, path: out/turnip-musl-aarch64.tar.gz }
 
