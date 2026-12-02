@@ -12,6 +12,11 @@ jobs:
           for client in weston-simple-shm weston-flower; do
             cargo run --manifest-path wayland/Cargo.toml --locked --example headless -- /tmp/$client.ppm /usr/bin/$client
           done
+      # OpenGL through Zink on a device without a DRM render node, drawing into the compositor.
+      - name: OpenGL (Zink) window
+        run: |
+          docker build -t box-zink-test tools/zink
+          cargo run --manifest-path wayland/Cargo.toml --locked --example headless -- /tmp/zink.ppm "$PWD/tools/zink/run.sh"
       - name: Mouse and keyboard reach a real client
         run: cargo run --manifest-path wayland/Cargo.toml --locked --example input
       # The app tells users to install these from the same Alpine release.
