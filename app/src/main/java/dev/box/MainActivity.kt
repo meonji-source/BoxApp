@@ -75,8 +75,10 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        window.statusBarColor = 0xFF0F1115.toInt()
-        window.navigationBarColor = 0xFF0F1115.toInt()
+        window.statusBarColor = 0xFFF7F7F5.toInt()
+        window.navigationBarColor = 0xFFF7F7F5.toInt()
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         refreshStatus()
         setContent { BoxTheme { BoxApp(this@MainActivity) } }
         task("Checking install...") { RootfsDirs.recover(rootfs) }

@@ -5,16 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +22,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -74,28 +71,33 @@ interface BoxController {
     fun clearLog()
 }
 
-// ---------------------------------------------------------------- theme
+// ---------------------------------------------------------------- theme (light, one accent: ink)
 
-private val BoxColors = darkColorScheme(
-    primary = Color(0xFF7C9CFF),
-    onPrimary = Color(0xFF0B1020),
-    primaryContainer = Color(0xFF1E2536),
-    onPrimaryContainer = Color(0xFFDCE4FF),
-    secondaryContainer = Color(0xFF232836),
-    onSecondaryContainer = Color(0xFFE8EAF0),
-    background = Color(0xFF0F1115),
-    onBackground = Color(0xFFE8EAF0),
-    surface = Color(0xFF0F1115),
-    onSurface = Color(0xFFE8EAF0),
-    surfaceVariant = Color(0xFF171A21),
-    onSurfaceVariant = Color(0xFF9AA3B2),
-    outline = Color(0xFF262B36),
-    outlineVariant = Color(0xFF262B36),
-    error = Color(0xFFFF9C94),
+private val Ink = Color(0xFF16181D)
+private val Muted = Color(0xFF6B7280)
+private val Paper = Color(0xFFF7F7F5)
+private val Line = Color(0xFFE3E4E8)
+private val Edge = Color(0xFFD4D6DB)
+private val Well = Color(0xFFEEEEEA)
+private val Ok = Color(0xFF1F9D6B)
+
+private val BoxColors = lightColorScheme(
+    primary = Ink,
+    onPrimary = Color.White,
+    primaryContainer = Line,
+    onPrimaryContainer = Ink,
+    secondaryContainer = Well,
+    onSecondaryContainer = Ink,
+    background = Paper,
+    onBackground = Ink,
+    surface = Paper,
+    onSurface = Ink,
+    surfaceVariant = Well,
+    onSurfaceVariant = Muted,
+    outline = Edge,
+    outlineVariant = Line,
+    error = Color(0xFFB3261E),
 )
-
-private val Ok = Color(0xFF5FD39A)
-private val Pending = Color(0xFFE5B567)
 
 @Composable
 fun BoxTheme(content: @Composable () -> Unit) {
@@ -104,18 +106,14 @@ fun BoxTheme(content: @Composable () -> Unit) {
 
 // ---------------------------------------------------------------- building blocks
 
+/** A flat section: a hairline, then a title and its controls. */
 @Composable
 private fun Panel(title: String? = null, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+        Column(Modifier.padding(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (title != null) Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Muted)
             content()
         }
     }
@@ -123,81 +121,73 @@ private fun Panel(title: String? = null, subtitle: String? = null, content: @Com
 
 @Composable
 private fun Primary(label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
-        Text(label, fontWeight = FontWeight.SemiBold)
-    }
+    Button(
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(50),
+        contentPadding = PaddingValues(horizontal = 28.dp),
+        modifier = modifier.heightIn(min = 52.dp),
+    ) { Text(label, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
 private fun Secondary(label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    FilledTonalButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
-        Text(label)
-    }
+    OutlinedButton(
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, Edge),
+        contentPadding = PaddingValues(horizontal = 18.dp),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) { Text(label) }
 }
 
 @Composable
 private fun Header(title: String, s: BoxState) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(s.status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+        Text(s.status, style = MaterialTheme.typography.bodyMedium, color = Muted)
         Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp)) {
-            if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Ink, trackColor = Line)
         }
     }
 }
 
-
 @Composable
 private fun ScrollPage(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         content = content,
     )
 }
 
-// ---------------------------------------------------------------- app shell
+// ---------------------------------------------------------------- app shell: text navigation, no icons
 
-private class NavTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
-
-private val tabs = listOf(
-    NavTab("Home", Icons.Filled.Home),
-    NavTab("Set up", Icons.Filled.Settings),
-    NavTab("Run", Icons.Filled.PlayArrow),
-    NavTab("Diagnostics", Icons.Filled.Info),
-)
+private val tabLabels = listOf("Home", "Set up", "Run", "Diagnostics")
 
 @Composable
 fun BoxApp(c: BoxController) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Paper)) {
         val wide = maxWidth >= 720.dp
-        if (wide) {
-            Row(Modifier.fillMaxSize()) {
-                NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
-                    Spacer(Modifier.height(12.dp))
-                    tabs.forEachIndexed { i, t ->
-                        NavigationRailItem(
-                            selected = tab == i,
-                            onClick = { tab = i },
-                            icon = { Icon(t.icon, contentDescription = null) },
-                            label = { Text(t.label) },
-                        )
-                    }
+        Column(Modifier.fillMaxSize()) {
+            if (wide) {
+                Row(Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Box", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    tabLabels.forEachIndexed { i, label -> NavLink(label, tab == i) { tab = i } }
                 }
-                Page(c, tab, wide = true, modifier = Modifier.weight(1f).fillMaxHeight())
+            } else {
+                Text("Box", Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                Page(c, tab, wide = false, modifier = Modifier.weight(1f).fillMaxWidth())
-                NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                    tabs.forEachIndexed { i, t ->
-                        NavigationBarItem(
-                            selected = tab == i,
-                            onClick = { tab = i },
-                            icon = { Icon(t.icon, contentDescription = null) },
-                            label = { Text(t.label) },
-                        )
+            Page(c, tab, wide, { tab = it }, Modifier.weight(1f).fillMaxWidth())
+            if (!wide) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                Row(Modifier.fillMaxWidth().height(64.dp)) {
+                    tabLabels.forEachIndexed { i, label ->
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Tab) { tab = i },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (tab == i) Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp).background(Ink))
+                            Text(label, fontSize = 13.sp, fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal, color = if (tab == i) Ink else Muted)
+                        }
                     }
                 }
             }
@@ -206,18 +196,30 @@ fun BoxApp(c: BoxController) {
 }
 
 @Composable
-private fun Page(c: BoxController, tab: Int, wide: Boolean, modifier: Modifier) {
+private fun NavLink(label: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.width(IntrinsicSize.Max).heightIn(min = 44.dp).clickable(role = Role.Tab, onClick = onClick).padding(horizontal = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(label, fontSize = 15.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) Ink else Muted)
+        Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(2.dp).background(if (selected) Ink else Color.Transparent))
+    }
+}
+
+@Composable
+private fun Page(c: BoxController, tab: Int, wide: Boolean, onTab: (Int) -> Unit, modifier: Modifier) {
     if (tab == 0) {
-        HomeScreen(c, wide, modifier)
+        HomeScreen(c, onTab, modifier)
     } else if (wide) {
         Row(modifier) {
             Section(c, tab, Modifier.weight(1f).fillMaxHeight())
-            Console(c, Modifier.weight(1f).fillMaxHeight().padding(top = 24.dp, end = 24.dp, bottom = 24.dp))
+            Console(c, Modifier.weight(1f).fillMaxHeight().padding(top = 8.dp, end = 32.dp, bottom = 24.dp))
         }
     } else {
         Column(modifier) {
             Section(c, tab, Modifier.weight(1f).fillMaxWidth())
-            Console(c, Modifier.fillMaxWidth().height(230.dp).padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+            Console(c, Modifier.fillMaxWidth().height(200.dp).padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
         }
     }
 }
@@ -231,126 +233,137 @@ private fun Section(c: BoxController, tab: Int, modifier: Modifier) {
     }
 }
 
-// ---------------------------------------------------------------- Home
+// ---------------------------------------------------------------- Home: the state, then the one next action
 
-private class Tile(val title: String, val sub: String, val onClick: () -> Unit)
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeScreen(c: BoxController, wide: Boolean, modifier: Modifier) {
+private fun HomeScreen(c: BoxController, onTab: (Int) -> Unit, modifier: Modifier) {
     val s = c.state
     val h = s.health
-    ScrollPage(modifier) {
-        Header("Home", s)
-        Panel {
-            Text("DESKTOP SESSION", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("labwc desktop", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                if (h.desktop) "Full screen with a foot terminal. Mouse and keyboard work."
-                else "Not installed yet. Install it in Set up, step 3.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Primary("Start desktop", enabled = !s.busy) { c.startDesktop() }
-        }
-        Tiles(
-            listOf(
-                Tile("Terminal", "foot, in a window") { c.show("foot") },
-                Tile("Vulkan cube", "vkcube on the GPU") { c.show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") },
-                Tile("OpenGL triangle", "Zink on Turnip") { c.showOpenGlTriangle() },
-                Tile("Moving shapes", "weston-simple-shm") { c.show("weston-simple-shm") },
-                Tile("Flower", "weston-flower") { c.show("weston-flower") },
-                Tile("Input test", "weston-eventdemo") { c.show("stdbuf -oL weston-eventdemo") },
-            ),
-            cols = if (wide) 3 else 2,
-        )
-        Panel("System health") {
-            HealthRow("Linux system", h.installed, if (h.name.isEmpty()) "Ready" else h.name, "Not installed")
-            HealthRow("GPU driver", h.gpu, "Turnip installed", "Not installed (optional)")
-            HealthRow("OpenGL add-on", h.mesa, "Mesa + Zink installed", "Not installed (optional)")
-            HealthRow("Desktop packages", h.desktop, "labwc installed", "Not installed")
-        }
-    }
-}
-
-@Composable
-private fun Tiles(items: List<Tile>, cols: Int) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items.chunked(cols).forEach { rowItems ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                rowItems.forEach { t -> TileCard(t, Modifier.weight(1f)) }
-                repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+    val ready = h.installed && h.desktop
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (ready) Ok else Color(0xFFD9A441)))
+                Text(if (s.busy) s.status else if (ready) "All set" else if (h.installed) "Almost there" else "Not set up yet", fontSize = 14.sp, color = Muted)
             }
+            Text(
+                if (ready) "Desktop ready" else "Set up Box",
+                style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Bold,
+                letterSpacing = (-1.5).sp, textAlign = TextAlign.Center,
+            )
+            Text(
+                if (ready) "labwc with a foot terminal, full screen."
+                else if (h.installed) "Install the desktop packages to start a session."
+                else "Install a Linux system first, then the desktop.",
+                fontSize = 17.sp, color = Muted, textAlign = TextAlign.Center,
+            )
+            if (ready) Primary("Start desktop", enabled = !s.busy, modifier = Modifier.padding(top = 8.dp)) { c.startDesktop() }
+            else Primary("Go to Set up", enabled = true, modifier = Modifier.padding(top = 8.dp)) { onTab(1) }
+            FlowRow(
+                Modifier.padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Chip("Terminal") { c.show("foot") }
+                Chip("Vulkan cube") { c.show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") }
+                Chip("OpenGL triangle") { c.showOpenGlTriangle() }
+                Chip("Moving shapes") { c.show("weston-simple-shm") }
+                Chip("Flower") { c.show("weston-flower") }
+                Chip("Input test") { c.show("stdbuf -oL weston-eventdemo") }
+            }
+            val facts = listOfNotNull(
+                h.name.ifEmpty { null },
+                if (h.gpu) "Turnip" else null,
+                if (h.mesa) "Mesa + Zink" else null,
+                if (h.desktop) "labwc" else null,
+            ).joinToString(" · ")
+            if (facts.isNotEmpty()) Text(facts, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 16.dp), textAlign = TextAlign.Center)
         }
     }
 }
 
 @Composable
-private fun TileCard(t: Tile, modifier: Modifier) {
-    val shape = RoundedCornerShape(16.dp)
-    Surface(
-        modifier = modifier.clip(shape).clickable(role = Role.Button, onClick = t.onClick),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(Modifier.padding(16.dp).heightIn(min = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(t.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(t.sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+private fun Chip(label: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick, shape = RoundedCornerShape(50), border = BorderStroke(1.dp, Edge),
+        contentPadding = PaddingValues(horizontal = 18.dp), modifier = Modifier.heightIn(min = 44.dp),
+    ) { Text(label, fontSize = 14.sp) }
 }
+
+// ---------------------------------------------------------------- Set up: finished steps fold to one line
 
 @Composable
-private fun HealthRow(label: String, ok: Boolean, okText: String, noText: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(
-            if (ok) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-            contentDescription = if (ok) "Ready" else "Missing",
-            tint = if (ok) Ok else Pending,
-        )
-        Column {
-            Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            Text(if (ok) okText else noText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Step(
+    n: Int, title: String, sub: String, done: Boolean, action: String,
+    expanded: Boolean, onToggle: () -> Unit, content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(if (expanded) Ink else Line))
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onToggle).padding(vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (done) Icon(Icons.Filled.CheckCircle, contentDescription = "Done", tint = Ok, modifier = Modifier.size(28.dp))
+            else Box(Modifier.size(28.dp).clip(CircleShape).background(Ink), contentAlignment = Alignment.Center) {
+                Text("$n", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(sub, fontSize = 14.sp, color = Muted)
+            }
+            Text(if (expanded) "Hide" else action, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
+        if (expanded) Column(Modifier.padding(start = 44.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
-
-// ---------------------------------------------------------------- Set up
 
 @Composable
 private fun SetUpScreen(c: BoxController, modifier: Modifier) {
     val s = c.state
+    val h = s.health
+    // The first unfinished step opens by itself; tapping a step opens or closes it.
+    val firstOpen = if (!h.installed) 0 else if (!h.desktop) 2 else -1
+    var open by rememberSaveable { mutableIntStateOf(-2) }
+    val current = if (open == -2) firstOpen else open
+    fun toggle(i: Int) { open = if (current == i) -1 else i }
+    val tail = if (s.busy) s.log.trimEnd().lines().takeLast(3).joinToString("\n") else ""
     ScrollPage(modifier) {
         Header("Set up", s)
-        Panel("1  Linux system", "Pick a preset or paste your own link.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (tail.isNotEmpty()) Text(
+            tail, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Well).padding(14.dp),
+        )
+        Step(1, "Linux system", if (h.installed) h.name.ifEmpty { "Installed" } else "Pick a preset or paste a link", h.installed, if (h.installed) "Replace" else "Set up", current == 0, { toggle(0) }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Secondary("Alpine (small)", enabled = true, modifier = Modifier.weight(1f)) { c.usePreset(true) }
                 Secondary("Debian (for GPU)", enabled = true, modifier = Modifier.weight(1f)) { c.usePreset(false) }
             }
             OutlinedTextField(
-                value = s.url,
-                onValueChange = { s.url = it },
+                value = s.url, onValueChange = { s.url = it },
                 label = { Text("Image URL (.tar.gz or .tar.xz, arm64)") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
+                singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
             )
             Primary("Download and install", enabled = !s.busy) { c.installSystem() }
         }
-        Panel("2  GPU driver (optional)", "Get the musl file for Alpine or the glibc file for Debian, then choose it here.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Step(2, "GPU driver", if (h.gpu) "Turnip installed" else "Optional. Musl file for Alpine, glibc for Debian", h.gpu, if (h.gpu) "Change" else "Set up", current == 1, { toggle(1) }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Secondary("Open download page", enabled = true, modifier = Modifier.weight(1f)) { c.openDriverPage() }
-                Primary("Choose downloaded file", enabled = !s.busy, modifier = Modifier.weight(1f)) { c.pickAddon() }
+                Primary("Choose file", enabled = !s.busy, modifier = Modifier.weight(1f)) { c.pickAddon() }
             }
             Secondary("Test the GPU (Alpine, after GPU packages)", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.testGpu() }
             TextButton(onClick = { c.installAddonFromUrl() }, enabled = !s.busy) { Text("Install from the URL in step 1 instead") }
         }
-        Panel("3  Desktop and demos", "Installed inside the Alpine system. Needs a network connection.") {
+        Step(3, "Desktop and demos", if (h.desktop) "labwc installed" else "labwc, foot and the demo programs", h.desktop, if (h.desktop) "Reinstall" else "Set up", current == 2, { toggle(2) }) {
             Primary("Install desktop (labwc + terminal)", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.installDesktop() }
             Secondary("Install demo programs", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.installDemos() }
             Secondary("Install GPU demo (vkcube)", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.installGpuDemo() }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
     }
 }
 
@@ -368,12 +381,10 @@ private fun RunScreen(c: BoxController, modifier: Modifier) {
                 Secondary("GPU check", enabled = true, modifier = Modifier.weight(1f)) { c.useCommand(2) }
             }
             OutlinedTextField(
-                value = s.cmd,
-                onValueChange = { s.cmd = it },
+                value = s.cmd, onValueChange = { s.cmd = it },
                 label = { Text("Command") },
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Primary("Run", enabled = !s.busy, modifier = Modifier.weight(1f)) { c.runCommand() }
@@ -410,13 +421,7 @@ private fun Console(c: BoxController, modifier: Modifier) {
     val s = c.state
     val scroll = rememberScrollState()
     LaunchedEffect(s.log) { scroll.scrollTo(Int.MAX_VALUE) }
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF0B0D12),
-        contentColor = Color(0xFFD7DEEA),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = Well, contentColor = Ink) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Output", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
@@ -426,10 +431,8 @@ private fun Console(c: BoxController, modifier: Modifier) {
             SelectionContainer(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                 Text(
                     if (s.log.isEmpty()) "Output appears here." else s.log,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = if (s.log.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFD7DEEA),
+                    fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp,
+                    color = if (s.log.isEmpty()) Muted else Ink,
                 )
             }
         }
