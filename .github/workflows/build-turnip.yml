@@ -103,7 +103,7 @@ jobs:
         run: |
           mkdir -p out
           docker run --rm -v "$PWD:/w" -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -eu -c '
-            apk add --no-cache build-base meson samurai python3 py3-mako py3-yaml py3-packaging py3-pycparser py3-ply \
+            apk add --no-cache build-base meson samurai python3 py3-mako py3-yaml py3-packaging \
               flex bison glslang pkgconf bash curl patch xz libdrm-dev expat-dev zlib-dev zstd-dev \
               vulkan-headers vulkan-loader-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers
             for p in py3-ply py3-pycparser; do apk add --no-cache "$p" || echo "note: $p not available"; done
