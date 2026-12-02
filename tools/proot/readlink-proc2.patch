@@ -1,0 +1,18 @@
+--- a/src/path/proc.c
++++ b/src/path/proc.c
+@@ -190,6 +190,15 @@
+ 	if (component[0] == '\0')
+ 		return 0;
+ 
++	/* @referer may be a direct child of "/proc" ("/proc/<name>"), in which
++	 * case @base is "/proc" itself and not a strict subpath of it.
++	 * readlink_proc() asserts that the comparison it is given is the real
++	 * one, so passing PATH1_IS_PREFIX here aborted PRoot, which then killed
++	 * every tracee.  Nothing is emulated for such links: keep the kernel's
++	 * answer.  */
++	if (compare_paths("/proc", base) != PATH1_IS_PREFIX)
++		return 0;
++
+ 	action = readlink_proc(tracee, result, base, component, PATH1_IS_PREFIX);
+ 	return (action == CANONICALIZE ? strlen(result) : 0);
+ }
