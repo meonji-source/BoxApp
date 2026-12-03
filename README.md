@@ -29,33 +29,43 @@ the installed system. An app signed with any other key (builds made before this 
 first, which erases the installed system. Anyone with this repo can sign with that key: replace it and keep it
 private before publishing the app or the repo.
 
-## Run a system
-Tap a preset or paste a URL, tap **Download and install**, then **Run** under step 3.
-- Alpine 3.22 (tiny, musl; tested): https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.2-aarch64.tar.gz
-- Debian trixie (glibc; untested here): https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz
+## Set up and use
+Open **Home**. It lists four components, each marked *Installed*, *Ready* or *Not installed*:
+- **System** (Alpine 3.22) and **Desktop** (labwc, foot, fonts)
+- **Turnip** (Vulkan on the Adreno 825) and **Zink** (OpenGL on top of Vulkan)
 
-A new system replaces the old one only after it unpacks completely.
+Tap **Install everything**. It installs whatever is missing, in order: the system (the only download), the desktop,
+then both GPU drivers. The drivers are bundled in the APK (CI downloads them from the `turnip-latest` release when it
+builds), so there is no browser step. When the desktop is installed, **Start desktop** plays a short cube animation
+(skipped when the system animation scale is off, or tap to skip) and opens the desktop.
 
-## GPU (experimental)
-1. Actions -> **build-turnip** -> Run workflow. It publishes release `turnip-latest` with a musl and a glibc build.
-2. Install a system. The repo is private, so the app cannot download from the release by URL. Tap **Open download page**,
-   download the matching file in a signed-in browser, then tap **Choose downloaded file**:
-   - Alpine: `turnip-musl-aarch64.tar.gz`
-   - Debian: `turnip-glibc-aarch64.tar.gz`
-3. Tap **GPU packages**, then **Run**. The commands are:
-   - Alpine: `apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools mesa-egl mesa-gles mesa-dri-gallium`
-   - Debian: `apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools`
-4. Tap **GPU check**, then **Run** (`vulkaninfo --summary`; try `TU_DEBUG=sysmem vulkaninfo --summary` if it crashes).
-   Warnings about `DISPLAY` and `XDG_RUNTIME_DIR` are expected, as there is no display yet.
-5. Tap **Test the GPU** (Alpine only). It runs a Vulkan compute job and an off-screen OpenGL ES draw through Zink,
-   checks the results, and prints `PASS` or `FAIL` for each. Sources are in `tests/gpu`; CI runs them on a
-   software GPU, which shows the tests work but says nothing about the Adreno.
+**Update a driver:** tap its card. The page shows what is installed (version and source: bundled, file or link),
+the bundled copy for comparison, and these ways to update it: **Downloaded file**, **Link** to an archive, or the
+**Download page** (the repo is private, so the app cannot fetch the release itself). **Reinstall bundled** goes back
+to the shipped copy. Turnip and Zink update separately.
+
+**Tools** has the command runner, the demos (Terminal, Vulkan cube, OpenGL triangle, Moving shapes, Flower, Input
+test), **Test the GPU**, diagnostics, and under **Advanced** another system (Debian is untested) or your own image URL.
+
+A new system replaces the old one only after it unpacks completely, and it removes the desktop and drivers with it;
+run **Install everything** again afterwards.
+
+## GPU drivers (experimental)
+1. Actions -> **build-turnip** -> Run workflow. It publishes release `turnip-latest` with Turnip (musl and glibc) and
+   Zink (`mesa-zink-musl-aarch64.tar.gz`).
+2. Actions -> **build-apk** bundles the musl Turnip and the Zink archive into the APK. Without that release the APK
+   still builds, with no bundled drivers.
+3. On the device, Home installs them. Both need Alpine; the libraries they use come from `apk`.
+4. **Tools -> Test the GPU** runs a Vulkan compute job and an off-screen OpenGL ES draw through Zink, checks the
+   results, and prints `PASS` or `FAIL` for each. Sources are in `tests/gpu`; CI runs them on a software GPU, which
+   shows the tests work but says nothing about the Adreno.
 
 The musl driver is built on Alpine edge but runs on 3.22, so a later driver build could stop loading there.
+Space Grotesk (the app font, SIL OFL) is in `app/src/main/res/font`; its licence is in `licenses/`.
 
 ## Wayland screen (experimental)
 Step 1 of showing Linux apps on screen. The compositor is in `wayland/` (Rust, Smithay).
-1. Install Alpine, then tap **Install demo programs** under step 4.
+1. Tap **Install everything** on Home.
 2. Tap **Moving shapes** or **Flower**. Press Back to close. **Input test** opens `weston-eventdemo`, which prints the events it receives at the bottom;
 the line at the top shows what Android delivered.
 

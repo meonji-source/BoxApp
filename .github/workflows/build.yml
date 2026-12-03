@@ -145,6 +145,16 @@ jobs:
           $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q libEGL || { echo "libEGL not linked"; exit 1; }
           if $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q xkbcommon; then echo "xkbcommon was linked dynamically"; exit 1; fi
           for f in nativeStart nativeStop nativeRenderer nativeMotion nativeButton nativeAxis nativeKey; do $TOOLS/llvm-nm -D --defined-only $SO | grep -q "Java_dev_box_WaylandActivity_$f$" || { echo "missing JNI export $f"; exit 1; }; done; echo "all JNI exports present"
+      # The GPU drivers ship inside the APK, so setup needs no browser trip. They come from the turnip-latest
+      # release (run build-turnip first); the app can still update them from a file or link.
+      - name: Bundle the GPU drivers
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          D=app/src/main/assets/drivers; mkdir -p $D
+          gh release download turnip-latest --repo "$GITHUB_REPOSITORY" --dir $D \
+            --pattern turnip-musl-aarch64.tar.gz --pattern mesa-zink-musl-aarch64.tar.gz \
+            || echo "::warning::no turnip-latest release found; building without bundled drivers"
+          if ls $D/*.tar.gz >/dev/null 2>&1; then python3 tools/drivers/manifest.py $D; ls -l $D; fi
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
       - uses: actions/download-artifact@v4
