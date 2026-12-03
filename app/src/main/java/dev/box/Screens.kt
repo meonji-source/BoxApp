@@ -88,6 +88,7 @@ interface BoxController {
     fun runCommand()
     fun runOnScreen()
     fun diagProbe()
+    fun diagEgl()
     fun diagSeccomp()
     fun diagBench()
     fun diagBenchNative()
@@ -571,6 +572,7 @@ private fun ToolsScreen(c: BoxController, wide: Boolean, modifier: Modifier) {
                 Text("Verbose proot (-v 1): shows why it fails", fontSize = 14.sp)
             }
             Secondary("Probe device", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagProbe() }
+            Secondary("Android EGL extensions (dma-buf)", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagEgl() }
             Secondary("Seccomp trap speed", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagSeccomp() }
             Secondary("Benchmark proot syscalls", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagBench() }
             Secondary("Benchmark native vs proot", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagBenchNative() }

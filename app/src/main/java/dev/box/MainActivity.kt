@@ -203,6 +203,18 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun runCommand() { val c = state.cmd; task("Running command...") { say("$ $c"); run(c) } }
     override fun runOnScreen() = show(state.cmd)
 
+    override fun diagEgl() = task("Querying EGL...") {
+        val d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
+        val v = IntArray(2)
+        android.opengl.EGL14.eglInitialize(d, v, 0, v, 1)
+        val ext = android.opengl.EGL14.eglQueryString(d, android.opengl.EGL14.EGL_EXTENSIONS).split(' ').filter { it.isNotBlank() }
+        say("EGL ${v[0]}.${v[1]}, ${ext.size} extensions")
+        for (k in listOf("EGL_EXT_image_dma_buf_import", "EGL_EXT_image_dma_buf_import_modifiers", "EGL_ANDROID_image_native_buffer",
+            "EGL_KHR_image_base", "EGL_ANDROID_native_fence_sync", "EGL_KHR_fence_sync", "EGL_EXT_protected_content"))
+            say("  ${if (k in ext) "yes" else "NO "} $k")
+        say("all: " + ext.joinToString(" "))
+    }
+
     override fun diagProbe() = task("Probing...") { say(probe()) }
     override fun diagSeccomp() = task("Probing...") { say(probe2()) }
     override fun diagBench() = task("Benchmarking...") { requireSystem(); bench() }
