@@ -1,2 +1,5 @@
 wayland/target/
 boxd/target/
+
+# Driver archives are put here by CI (tools/drivers/manifest.py)
+app/src/main/assets/drivers/

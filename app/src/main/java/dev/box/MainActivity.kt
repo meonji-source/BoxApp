@@ -21,6 +21,7 @@ private const val ALPINE_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.22/rele
 private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz"
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
+private const val DESKTOP_CMD = "apk add labwc foot xkeyboard-config font-dejavu weston-clients coreutils"
 
 /** The screens live in Screens.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override val state = BoxState()
     private var busy = false   // one job at a time
+    private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
     private val rootfs get() = Guest.rootfs(this)
 
     private fun say(s: String) = runOnUiThread { state.log = (state.log + s + "\n").takeLast(60_000) }
@@ -53,30 +55,37 @@ class MainActivity : ComponentActivity(), BoxController {
     private fun setBusy(label: String?) {
         busy = label != null
         state.busy = busy
+        state.step = ""
+        state.progress = -1f
         if (label != null) state.status = label else refreshStatus()
     }
 
     private fun installed() = listOf("bin", "usr").any { Files.exists(File(rootfs, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
     private fun alpine() = File(rootfs, "etc/alpine-release").exists()
 
+    private fun part(d: Driver) = DriverStore.read(rootfs, d)
+
     private fun refreshStatus() {
         val ok = installed()
         val name = if (!ok) "" else runCatching {
             File(rootfs, "etc/os-release").readLines().first { it.startsWith("PRETTY_NAME=") }.substringAfter('=').trim('"')
         }.getOrDefault("Linux")
-        state.health = Health(ok, name,
-            gpu = File(rootfs, "opt/turnip/icd.json").exists(),
-            mesa = File(rootfs, "opt/mesa/lib/libEGL.so.1").exists(),
-            desktop = File(rootfs, "usr/bin/labwc").exists())
-        state.status = if (ok) name else "No system installed. Start in Set up."
+        state.health = Health(
+            system = ok, name = name, alpine = ok && alpine(),
+            desktop = File(rootfs, "usr/bin/labwc").exists(),
+            turnip = part(Driver.TURNIP), zink = part(Driver.ZINK),
+            bundledTurnip = DriverStore.bundled(this, Driver.TURNIP)?.version,
+            bundledZink = DriverStore.bundled(this, Driver.ZINK)?.version,
+        )
+        state.status = if (ok) name else "No system installed."
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        window.statusBarColor = 0xFFF7F7F5.toInt()
-        window.navigationBarColor = 0xFFF7F7F5.toInt()
+        window.statusBarColor = 0xFFF6F5F1.toInt()
+        window.navigationBarColor = 0xFFF6F5F1.toInt()
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         refreshStatus()
@@ -86,12 +95,13 @@ class MainActivity : ComponentActivity(), BoxController {
 
     // ---- What the screens can ask for ----
 
-    private fun typedUrl(): String? = state.url.trim().ifEmpty { toast("Enter a URL first"); null }
+    override val reduceMotion: Boolean
+        get() = android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
     override fun usePreset(alpine: Boolean) { state.url = if (alpine) ALPINE_URL else DEBIAN_URL }
 
     override fun installSystem() {
-        val u = typedUrl() ?: return
+        val u = state.url.trim().ifEmpty { ALPINE_URL }
         val go = { task("Installing system...") { install(u) } }
         if (!installed()) go()
         else AlertDialog.Builder(this).setTitle("Replace the current system?")
@@ -99,23 +109,37 @@ class MainActivity : ComponentActivity(), BoxController {
             .setPositiveButton("Replace") { _, _ -> go() }.setNegativeButton("Cancel", null).show()
     }
 
+    override fun installDesktop() = task("Installing desktop...") { requireSystem(); requireAlpine(); run(DESKTOP_CMD) }
+
+    override fun installBundled(d: Driver) = task("Installing ${d.title}...") { installDriver(d) }
+
+    override fun installDriverFromUrl(d: Driver) {
+        val u = state.driverUrl.trim()
+        if (u.isEmpty()) { toast("Paste a link first"); return }
+        task("Installing ${d.title}...") { installDriver(d, "link") { download(u) } }
+    }
+
+    /** Everything that is missing, in order: system, desktop, then each GPU driver from the copy inside the app. */
+    override fun installEverything() = task("Setting up Box...") {
+        if (installed() && !alpine()) throw IOException("Install everything works with the Alpine system. Use Tools > Advanced for another one.")
+        val plan = ArrayList<Pair<String, () -> Unit>>()
+        if (!installed()) plan.add("Linux system" to { install(state.url.trim().ifEmpty { ALPINE_URL }) })
+        if (!File(rootfs, "usr/bin/labwc").exists() || !installed()) plan.add("Desktop" to { run(DESKTOP_CMD) })
+        for (d in Driver.values()) {
+            if (File(rootfs, d.marker).exists() && installed()) continue
+            if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; add it from its page."); continue }
+            plan.add(d.title to { installDriver(d) })
+        }
+        if (plan.isEmpty()) { say("Everything is already installed."); return@task }
+        plan.forEachIndexed { i, (label, work) ->
+            runOnUiThread { state.step = "Step ${i + 1} of ${plan.size}: $label"; state.progress = i / plan.size.toFloat() }
+            work()
+        }
+        runOnUiThread { state.progress = 1f; state.step = "Done" }
+        say("All set.")
+    }
+
     override fun testGpu() = task("Testing the GPU...") { gpuTest() }
-
-    override fun installAddonFromUrl() {
-        val u = typedUrl() ?: return
-        task("Installing add-on...") { requireSystem(); install(u, wipe = false) }
-    }
-
-    override fun installDemos() = task("Installing demos...") { requireSystem(); run("apk add weston-clients xkeyboard-config coreutils") }
-
-    // GPU: needs the Turnip driver built with Wayland support, plus the GPU packages.
-    // MESA_VK_WSI_DEBUG=sw makes Vulkan copy each finished frame into shared memory, which the compositor accepts.
-    override fun installGpuDemo() = task("Installing...") {
-        requireSystem()
-        run("apk add vulkan-loader vulkan-tools wayland-libs-client wayland-libs-egl libdrm weston-clients mesa-egl mesa-gles mesa-dri-gallium libstdc++ zstd-libs expat zlib spirv-tools")
-    }
-
-    override fun installDesktop() = task("Installing desktop...") { requireSystem(); run("apk add labwc foot xkeyboard-config font-dejavu") }
 
     override fun servicesToggle() {
         if (!installed()) { toast("Install a system first"); return }
@@ -160,9 +184,9 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun startDesktop() =
         show("WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot", fullscreen = true)
 
-    // OpenGL goes through Zink (OpenGL on top of Vulkan); needs mesa-zink-musl-aarch64.tar.gz added in Set up.
+    // OpenGL goes through Zink (OpenGL on top of Vulkan).
     override fun showOpenGlTriangle() {
-        if (!File(rootfs, "opt/mesa/lib/libEGL.so.1").exists()) toast("Add mesa-zink-musl-aarch64.tar.gz in Set up first")
+        if (!File(rootfs, "opt/mesa/lib/libEGL.so.1").exists()) toast("Install Zink first (Home)")
         else show("LD_LIBRARY_PATH=/opt/mesa/lib LIBGL_DRIVERS_PATH=/opt/mesa/lib/dri LIBGL_KOPPER_DRI2=1 " +
             "MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw LD_PRELOAD=/nb/libgputest_sigdump.so weston-simple-egl")
     }
@@ -170,7 +194,7 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun useCommand(kind: Int) {
         state.cmd = when (kind) {
             0 -> "uname -a; id; cat /etc/os-release"
-            1 -> if (alpine()) "apk add vulkan-loader vulkan-tools libstdc++ zstd-libs expat zlib spirv-tools mesa-egl mesa-gles mesa-dri-gallium"
+            1 -> if (alpine()) "apk add ${DriverStore.ALPINE_PACKAGES}"
                  else "apt-get update && apt-get install -y libzstd1 libexpat1 zlib1g libvulkan1 vulkan-tools"
             else -> "vulkaninfo --summary"
         }
@@ -197,7 +221,8 @@ class MainActivity : ComponentActivity(), BoxController {
             .onFailure { say("No browser found. Open $DRIVER_PAGE") }
     }
 
-    override fun pickAddon() {
+    override fun pickDriver(d: Driver) {
+        pendingDriver = d
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         runCatching { startActivityForResult(i, PICK_ADDON) }.onFailure { say("No file picker found on this device") }
     }
@@ -206,19 +231,45 @@ class MainActivity : ComponentActivity(), BoxController {
         super.onActivityResult(request, result, data)
         val uri = data?.data ?: return
         if (request != PICK_ADDON || result != RESULT_OK) return
-        task("Installing add-on...") {
-            requireSystem()
-            say("Installing the chosen file")
-            val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file")
-            say("Installed ${unpack(input, rootfs)} entries.")
+        val d = pendingDriver
+        task("Installing ${d.title}...") {
+            installDriver(d, "file") { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
         }
+    }
+
+    /**
+     * Unpacks one GPU driver into the system, records where it came from, and (on Alpine) installs the
+     * libraries it needs. With no [open], the copy shipped inside the app is used.
+     */
+    private fun installDriver(d: Driver, source: String = "bundled", open: (() -> InputStream)? = null) {
+        requireSystem()
+        val version: String
+        val input: InputStream
+        if (open != null) {
+            version = ""
+            input = open()
+        } else {
+            val b = DriverStore.bundled(this, d) ?: throw IOException("This build of Box has no bundled ${d.title}.")
+            version = b.version
+            input = DriverStore.open(this, b)
+        }
+        say("Installing ${d.title}")
+        val n = unpack(input, rootfs)
+        say("Unpacked $n entries.")
+        if (!File(rootfs, d.marker).exists()) throw IOException("That is not a ${d.title} build (${d.marker} is missing).")
+        DriverStore.write(rootfs, d, version, source)
+        if (alpine()) { say("Installing the libraries ${d.title} needs"); run("apk add ${DriverStore.ALPINE_PACKAGES}") }
+    }
+
+    private fun requireAlpine() {
+        if (!alpine()) throw IOException("This needs the Alpine system.")
     }
 
     /** Runs the bundled test programs inside the system. They are built for Alpine (musl). */
     private fun gpuTest() {
         requireSystem()
         if (!alpine()) throw IOException("The GPU tests need the Alpine system.")
-        if (!File(rootfs, "opt/turnip/icd.json").exists()) throw IOException("Install the GPU driver first (step 2).")
+        if (!File(rootfs, "opt/turnip/icd.json").exists()) throw IOException("Install Turnip first (Home).")
         say("--- Vulkan compute ---")
         run("/nb/libgputest_vk.so")
         say("--- OpenGL through Zink ---")
@@ -226,7 +277,7 @@ class MainActivity : ComponentActivity(), BoxController {
     }
 
     private fun requireSystem() {
-        if (!installed()) throw IOException("Install a Linux system first (step 1).")
+        if (!installed()) throw IOException("Install a Linux system first (Home).")
     }
 
     /** wipe=true: fresh rootfs, swapped in only after it unpacks fully. wipe=false: unpack an add-on tarball (e.g. GPU driver) over the existing rootfs. */
