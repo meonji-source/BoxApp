@@ -43,7 +43,8 @@ import kotlin.math.sqrt
  * along all three axes (across the top, down the side, along the bottom, up the other side). Every cell it leaves
  * keeps a cube, so a ring of little cubes with one gap is left behind. The roller closes the gap and keeps going
  * into the middle. Then the three visible faces fill in with little cubes, spreading out from the ring, the seams
- * between them close until it is one solid Box, and the camera zooms through it into the desktop.
+ * between them close until it is one solid Box, the Box turns a face square to the viewer, and the camera pushes
+ * through that face, as if into a screen, into the desktop.
  *
  * Everything is real 3D (orthographic projection) drawn with the painter's algorithm; the roller is turned with
  * exact quarter-turn matrices so its corners land on the grid after every roll.
@@ -55,16 +56,18 @@ private val Teal = Color(0xFF19A58B)
 private val Deep = Color(0xFF0B4F4A)
 private val Glow = Color(0xFFE9F5F1)
 
-private const val DURATION_MS = 4800
+private const val DURATION_MS = 5300
 
-// Timeline, as fractions of DURATION_MS.
-private const val T_ROLL0 = 0.06f   // the roller has popped in and starts to roll
-private const val T_ROLL1 = 0.54f   // the last roll ends
-private const val T_FILL0 = 0.54f   // the faces start to fill in
-private const val T_FILL1 = 0.74f   // the camera has settled
-private const val T_FUSE0 = 0.72f   // the seams between the cubes close
-private const val T_FUSE1 = 0.82f
-private const val T_ZOOM0 = 0.86f   // zoom through the screen
+// Timeline, as fractions of DURATION_MS (written as milliseconds).
+private const val T_ROLL0 = 300f / DURATION_MS    // the roller has popped in and starts to roll
+private const val T_ROLL1 = 2600f / DURATION_MS   // the last roll ends
+private const val T_FILL0 = 2600f / DURATION_MS   // the faces start to fill in
+private const val T_FILL1 = 3550f / DURATION_MS   // the isometric camera has settled
+private const val T_FUSE0 = 3450f / DURATION_MS   // the seams between the cubes close, the roller melts into the Box
+private const val T_FUSE1 = 3950f / DURATION_MS
+private const val T_TURN0 = 3900f / DURATION_MS   // the Box turns a face to the viewer
+private const val T_TURN1 = 4500f / DURATION_MS
+private const val T_ZOOM0 = 4500f / DURATION_MS   // push through that face into the desktop
 
 private const val N = 4             // the big cube is N x N x N little cubes
 private const val HALF = 0.47f      // half the width of a little cube (cells are 1 apart, so there is a thin seam)
@@ -102,6 +105,11 @@ private fun easeOutBack(x: Float): Float { val c1 = 1.70158f; val t = x - 1f; re
 private fun easeInOut(x: Float): Float = if (x < 0.5f) 4f * x * x * x else 1f - (-2f * x + 2f).pow(3) / 2f
 private fun easeIn(x: Float) = x * x * x
 private fun smooth(x: Float) = x * x * (3f - 2f * x)
+private fun mix(a: Color, b: Color, t: Float) =
+    Color(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t, 1f)
+
+/** The colour of a Box face by the way it points: bright on top, deep on the +x side, teal on the others. */
+private fun boxTint(nx: Float, ny: Float) = if (ny > 0.5f) Mint else if (nx > 0.5f) Deep else Teal
 
 /** Row-major 3x3 matrix turning by an angle (given as [c] = cos, [s] = sin) around the unit axis (ax, ay, az). */
 private fun rotAbout(ax: Float, ay: Float, az: Float, c: Float, s: Float): FloatArray {
@@ -203,7 +211,8 @@ private val FACE_IDX = arrayOf(
 private val BOX_TINTS = listOf(Mint, Mint, Deep, Deep, Teal, Teal)
 private val ROLLER_TINTS = List(6) { Glow }
 
-private class Item(val key: Float, val corners: Array<FloatArray>, val tints: List<Color>, val marker: Color?, val flat: Boolean)
+/** [blend] is how far the cube has become part of the Box: 0 = the lit roller with its own colours, 1 = a Box cube. */
+private class Item(val key: Float, val corners: Array<FloatArray>, val tints: List<Color>, val marker: Color?, val blend: Float)
 
 private fun cubeCorners(c: IntArray, half: Float): Array<FloatArray> = Array(8) { i ->
     floatArrayOf(
@@ -226,7 +235,7 @@ private fun DrawScope.fillQuad(a: Offset, b: Offset, c: Offset, d: Offset, color
     drawPath(p, color)
 }
 
-/** Draws the faces of a cube that point at the viewer. A [Item.flat] cube is one colour per face, the roller is lit. */
+/** Draws the faces of a cube that point at the viewer: one flat colour per face once [Item.blend] is 1, lit before. */
 private fun DrawScope.drawSolid(cam: Cam, it: Item, alpha: Float) {
     val c = it.corners
     var mx = 0f
@@ -251,18 +260,20 @@ private fun DrawScope.drawSolid(cam: Cam, it: Item, alpha: Float) {
         nx /= len; ny /= len; nz /= len
         val n = cam.dir(nx, ny, nz)
         if (n[2] <= 0.001f) continue
-        val lum = if (it.flat) 1f else 0.62f + 0.38f * (1.1f * ny - 0.45f * n[0] + 0.2f * nz).coerceIn(0f, 1f)
+        val lit = 0.62f + 0.38f * (1.1f * ny - 0.45f * n[0] + 0.2f * nz).coerceIn(0f, 1f)
+        val lum = lit + (1f - lit) * it.blend
+        val target = boxTint(nx, ny)
         val q0 = cam.pt(c[idx[0]][0], c[idx[0]][1], c[idx[0]][2])
         val q1 = cam.pt(c[idx[1]][0], c[idx[1]][1], c[idx[1]][2])
         val q2 = cam.pt(c[idx[2]][0], c[idx[2]][1], c[idx[2]][2])
         val q3 = cam.pt(c[idx[3]][0], c[idx[3]][1], c[idx[3]][2])
-        fillQuad(q0, q1, q2, q3, shade(it.tints[fi], lum, alpha))
-        if (it.marker != null && fi == 0) {
+        fillQuad(q0, q1, q2, q3, shade(mix(it.tints[fi], target, it.blend), lum, alpha))
+        if (it.marker != null && fi == 0 && it.blend < 0.999f) {
             // A small inset square on the roller's first face, so its turning can be followed.
             val mid = (q0 + q1 + q2 + q3) / 4f
             fillQuad(
                 q0 + (mid - q0) * 0.45f, q1 + (mid - q1) * 0.45f, q2 + (mid - q2) * 0.45f, q3 + (mid - q3) * 0.45f,
-                shade(it.marker, lum, alpha),
+                shade(mix(it.marker, target, it.blend), lum, alpha),
             )
         }
     }
@@ -316,13 +327,15 @@ fun BootAnimation(onDone: () -> Unit, modifier: Modifier = Modifier) {
             val time = t.value
             val rollDur = (T_ROLL1 - T_ROLL0) / ROLLS
             val fuse = easeInOut(clamp01((time - T_FUSE0) / (T_FUSE1 - T_FUSE0)))
+            val turn = easeInOut(clamp01((time - T_TURN0) / (T_TURN1 - T_TURN0)))
             val zoom = clamp01((time - T_ZOOM0) / (1f - T_ZOOM0))
             val fade = 1f - clamp01((zoom - 0.3f) / 0.7f)
             val cam = Cam(
-                // The view settles into the isometric one while the cube is built.
-                yaw = -(PI / 4).toFloat() - 0.18f * (1f - easeInOut(clamp01(time / T_FILL1))),
-                pitch = 0.6155f,   // 35.264 degrees: the isometric view
-                s = min(size.width, size.height) * 0.095f * (1f + 3f * easeIn(zoom)),
+                // The view settles into the isometric one (pitch 35.264 degrees) while the cube is built, then the
+                // Box turns until the +z face looks straight at the viewer.
+                yaw = (-(PI / 4).toFloat() - 0.18f * (1f - easeInOut(clamp01(time / T_FILL1)))) * (1f - turn),
+                pitch = 0.6155f * (1f - turn),
+                s = min(size.width, size.height) * 0.095f * (1f + 5f * easeIn(zoom)),
                 cx = size.width / 2f, cy = size.height * 0.47f,
                 f = (N - 1) / 2f,
             )
@@ -335,14 +348,14 @@ fun BootAnimation(onDone: () -> Unit, modifier: Modifier = Modifier) {
                 val sc = easeOutBack(clamp01((time - (T_ROLL0 + (p + 0.5f) * rollDur)) / 0.035f))
                 if (sc > 0.001f) {
                     val c = PATH[p]
-                    items.add(Item(cam.depth(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), cubeCorners(c, half * sc), BOX_TINTS, null, true))
+                    items.add(Item(cam.depth(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), cubeCorners(c, half * sc), BOX_TINTS, null, 1f))
                 }
             }
             // The faces filling in, spreading out from the ring.
             SHELL.forEachIndexed { r, c ->
                 val sc = easeOutBack(clamp01((time - (T_FILL0 + r.toFloat() / SHELL.size * 0.12f)) / 0.04f))
                 if (sc > 0.001f) {
-                    items.add(Item(cam.depth(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), cubeCorners(c, half * sc), BOX_TINTS, null, true))
+                    items.add(Item(cam.depth(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), cubeCorners(c, half * sc), BOX_TINTS, null, 1f))
                 }
             }
 
@@ -366,19 +379,21 @@ fun BootAnimation(onDone: () -> Unit, modifier: Modifier = Modifier) {
             var ry = 0f
             var rz = 0f
             for (p in roller) { rx += p[0]; ry += p[1]; rz += p[2] }
-            items.add(Item(cam.depth(rx / 8f, ry / 8f, rz / 8f) + 0.001f, roller, ROLLER_TINTS, Teal, false))
+            // Once the cube is built the roller melts into it, so the Box is one colour per face when it turns.
+            val melt = easeInOut(clamp01((time - T_FUSE0) / (T_FUSE1 - T_FUSE0)))
+            items.add(Item(cam.depth(rx / 8f, ry / 8f, rz / 8f) + 0.001f, roller, ROLLER_TINTS, Teal, melt))
 
             items.sortedBy { it.key }.forEach { drawSolid(cam, it, fade) }
         }
         Text(
-            "Box", color = Color(0xFFE9F5F1), fontSize = 34.sp, fontWeight = FontWeight.Bold,
+            "Bux", color = Color(0xFFE9F5F1), fontSize = 34.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)
-                .graphicsLayer { alpha = clamp01((t.value - 0.58f) / 0.12f) * (1f - clamp01((t.value - 0.86f) / 0.10f)) },
+                .graphicsLayer { alpha = clamp01((t.value - 0.50f) / 0.10f) * (1f - clamp01((t.value - T_ZOOM0) / 0.08f)) },
         )
         Text(
             "Starting desktop", color = Mint, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
-                .graphicsLayer { alpha = clamp01((t.value - 0.62f) / 0.12f) * (1f - clamp01((t.value - 0.86f) / 0.10f)) },
+                .graphicsLayer { alpha = clamp01((t.value - 0.54f) / 0.10f) * (1f - clamp01((t.value - T_ZOOM0) / 0.08f)) },
         )
     }
 }
