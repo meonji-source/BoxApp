@@ -100,8 +100,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
+  # The service supervisor: unit tests, a real run against sample units, and the static binary for the app.
+  boxd:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-unknown-linux-musl
+      - run: cargo test --manifest-path boxd/Cargo.toml --locked
+      - name: Build static binary
+        run: |
+          cargo build --manifest-path boxd/Cargo.toml --release --locked --target aarch64-unknown-linux-musl
+          mkdir -p out && cp boxd/target/aarch64-unknown-linux-musl/release/boxd out/libboxd.so
+          file out/libboxd.so | grep -q "statically linked" || { file out/libboxd.so; echo "::error::boxd is not static"; exit 1; }
+      - name: Integration test (natively)
+        run: sh boxd/tests/integration.sh out/libboxd.so
+      - name: Integration test (inside Alpine, the guest's libc)
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh -c 'apk add -q procps-ng >/dev/null; sh boxd/tests/integration.sh out/libboxd.so'
+      - uses: actions/upload-artifact@v4
+        with: { name: boxd-aarch64, path: out/libboxd.so }
+
   build:
-    needs: [native, wayland-test]
+    needs: [native, wayland-test, boxd]
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
@@ -149,9 +169,11 @@ jobs:
         with: { gradle-version: 8.7 }
       - uses: actions/download-artifact@v4
         with: { name: native-aarch64, path: app/src/main/jniLibs/arm64-v8a }
+      - uses: actions/download-artifact@v4
+        with: { name: boxd-aarch64, path: app/src/main/jniLibs/arm64-v8a }
       - name: Verify helpers are present (fatal)
         run: |
-          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so libgputest_sigdump.so; do
+          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so libgputest_sigdump.so libboxd.so; do
             test -s app/src/main/jniLibs/arm64-v8a/$f || { echo "::error::$f missing"; exit 1; }
             chmod +x app/src/main/jniLibs/arm64-v8a/$f
           done

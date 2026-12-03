@@ -16,7 +16,7 @@ android {
         }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
-    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += listOf("**/libproot.so", "**/libbench.so", "**/libgputest_*.so") } }
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += listOf("**/libproot.so", "**/libbench.so", "**/libboxd.so", "**/libgputest_*.so") } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }

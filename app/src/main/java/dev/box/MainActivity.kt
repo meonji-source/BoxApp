@@ -117,6 +117,39 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun installDesktop() = task("Installing desktop...") { requireSystem(); run("apk add labwc foot xkeyboard-config font-dejavu") }
 
+    override fun servicesToggle() {
+        if (!installed()) { toast("Install a system first"); return }
+        if (!File(Guest.proot(this).parentFile, "libboxd.so").exists()) { toast("This build has no service supervisor"); return }
+        if (ServicesService.running) ServicesService.stop(this) else ServicesService.start(this)
+    }
+
+    override fun servicesRefresh() {
+        state.servicesOn = ServicesService.running
+        if (!ServicesService.running) { state.services = emptyList(); return }
+        Thread {
+            try {
+                val p = Guest.process(this, "/nb/libboxd.so systemctl list-plain").start()
+                p.outputStream.close()
+                val rows = p.inputStream.bufferedReader().readLines().mapNotNull {
+                    val f = it.split('\t'); if (f.size >= 4) Svc(f[0], f[1], f[2], f[3]) else null
+                }
+                p.waitFor()
+                runOnUiThread { state.services = rows }
+            } catch (_: Throwable) {}
+        }.start()
+    }
+
+    override fun serviceAction(verb: String, name: String) {
+        Thread {
+            val p = Guest.process(this, "/nb/libboxd.so systemctl $verb $name").start()
+            p.outputStream.close()
+            val out = p.inputStream.bufferedReader().readText().trim()
+            p.waitFor()
+            if (out.isNotEmpty()) say(out)
+            servicesRefresh()
+        }.start()
+    }
+
     override fun show(command: String, fullscreen: Boolean) {
         if (!installed() || !alpine()) toast("Install the Alpine system first")
         else if (busy) toast("Still working, please wait")

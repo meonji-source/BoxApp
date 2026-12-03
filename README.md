@@ -18,7 +18,7 @@ Not done or not tested:
 - [ ] Real workloads and performance (the tests below are small correctness checks)
 - [ ] Desktop OpenGL through Zink (only OpenGL ES has been tested)
 - [ ] Display surface
-- [ ] Service supervisor
+- [x] Service supervisor (`boxd`: reads systemd unit files, provides `systemctl` and `journalctl`, runs as an Android foreground service; see boxd/README.md)
 - [ ] Debian trixie and the glibc driver on the device
 
 ## Build and install the app

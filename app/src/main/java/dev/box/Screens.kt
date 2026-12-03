@@ -36,7 +36,11 @@ data class Health(
     val desktop: Boolean = false,
 )
 
+data class Svc(val name: String, val active: String, val sub: String, val description: String)
+
 class BoxState {
+    var services by mutableStateOf(emptyList<Svc>())
+    var servicesOn by mutableStateOf(false)
     var log by mutableStateOf("")
     var busy by mutableStateOf(false)
     var status by mutableStateOf("")
@@ -58,6 +62,9 @@ interface BoxController {
     fun installGpuDemo()
     fun installDesktop()
     fun startDesktop()
+    fun servicesToggle()
+    fun servicesRefresh()
+    fun serviceAction(verb: String, name: String)
     fun show(command: String, fullscreen: Boolean = false)
     fun showOpenGlTriangle()
     fun useCommand(kind: Int)
@@ -160,7 +167,7 @@ private fun ScrollPage(modifier: Modifier, content: @Composable ColumnScope.() -
 
 // ---------------------------------------------------------------- app shell: text navigation, no icons
 
-private val tabLabels = listOf("Home", "Set up", "Run", "Diagnostics")
+private val tabLabels = listOf("Home", "Set up", "Run", "Services", "Diagnostics")
 
 @Composable
 fun BoxApp(c: BoxController) {
@@ -229,6 +236,7 @@ private fun Section(c: BoxController, tab: Int, modifier: Modifier) {
     when (tab) {
         1 -> SetUpScreen(c, modifier)
         2 -> RunScreen(c, modifier)
+        3 -> ServicesScreen(c, modifier)
         else -> DiagnosticsScreen(c, modifier)
     }
 }
@@ -389,6 +397,35 @@ private fun RunScreen(c: BoxController, modifier: Modifier) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Primary("Run", enabled = !s.busy, modifier = Modifier.weight(1f)) { c.runCommand() }
                 Secondary("Run on screen", enabled = !s.busy, modifier = Modifier.weight(1f)) { c.runOnScreen() }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Services
+
+@Composable
+private fun ServicesScreen(c: BoxController, modifier: Modifier) {
+    val s = c.state
+    LaunchedEffect(s.servicesOn) {
+        while (true) { c.servicesRefresh(); kotlinx.coroutines.delay(2000) }
+    }
+    ScrollPage(modifier) {
+        Header("Services", s)
+        Panel("Supervisor", if (s.servicesOn) "Running. Android shows a notification while it is up." else "Stopped. Start it to run the services you enabled in Linux.") {
+            Primary(if (s.servicesOn) "Stop all services" else "Start services", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.servicesToggle() }
+        }
+        if (s.servicesOn && s.services.isEmpty()) Text("No unit files found. Add some to /etc/systemd/system in the Linux system, then use `systemctl enable --now name`.", fontSize = 14.sp, color = Muted)
+        for (u in s.services) {
+            val up = u.active == "active"
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(if (up) Ok else if (u.active == "failed") Color(0xFFC0392B) else Line))
+                Column(Modifier.weight(1f)) {
+                    Text(u.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(listOf(u.active + " (" + u.sub + ")", u.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 13.sp, color = Muted)
+                }
+                if (up) Secondary("Stop", enabled = true) { c.serviceAction("stop", u.name) } else Secondary("Start", enabled = true) { c.serviceAction("start", u.name) }
+                if (up) Secondary("Restart", enabled = true) { c.serviceAction("restart", u.name) }
             }
         }
     }
