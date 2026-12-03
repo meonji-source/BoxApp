@@ -160,6 +160,7 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a
           cp wayland/target/aarch64-linux-android/release/libboxwl.so app/src/main/jniLibs/arm64-v8a/
           $TOOLS/aarch64-linux-android26-clang -O2 -Wall tests/gpu/android_vk.c -o app/src/main/jniLibs/arm64-v8a/libvkprobe.so -lvulkan
+          $TOOLS/aarch64-linux-android26-clang -O2 -Wall tests/gpu/ahb_server.c -o app/src/main/jniLibs/arm64-v8a/libahbserver.so -landroid -lEGL -lGLESv2
           # Fail here, not on the tablet: JNI entry points must be exported and xkbcommon linked in.
           SO=app/src/main/jniLibs/arm64-v8a/libboxwl.so
           $TOOLS/llvm-readelf -d $SO | grep NEEDED

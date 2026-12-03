@@ -211,6 +211,22 @@ class MainActivity : ComponentActivity(), BoxController {
         say("exit ${p.waitFor()}")
     }
 
+    // Android allocates a hardware buffer and hands it to the Linux GPU driver, which draws into it; Android then reads it back.
+    override fun diagZeroCopy() = task("Zero-copy test...") {
+        requireSystem()
+        val server = File(applicationInfo.nativeLibraryDir, "libahbserver.so")
+        if (!server.exists()) { say("libahbserver.so missing from this build"); return@task }
+        val shm = File(cacheDir, "shm").apply { mkdirs() }
+        val sock = File(shm, "ahb.sock")
+        val p = ProcessBuilder(server.path, sock.path).redirectErrorStream(true).start()
+        val reader = Thread { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } }.also { it.start() }
+        for (i in 0 until 50) { if (sock.exists()) break; Thread.sleep(100) }
+        run("/nb/libgputest_ahbclient.so /dev/shm/ahb.sock")
+        reader.join(20000)
+        say("android side exit ${if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) p.exitValue() else "timeout"}")
+        p.destroy()
+    }
+
     override fun diagEgl() = task("Querying EGL...") {
         val d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
         val v = IntArray(2)
