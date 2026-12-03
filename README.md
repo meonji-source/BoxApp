@@ -36,7 +36,7 @@ Open **Home**. It lists four components, each marked *Installed*, *Ready* or *No
 
 Tap **Install everything**. It installs whatever is missing, in order: the system (the only download), the desktop,
 then both GPU drivers. The drivers are bundled in the APK (CI downloads them from the `turnip-latest` release when it
-builds), so there is no browser step. When the desktop is installed, **Start desktop** plays a short roll-out animation (a cube rolls across a grid and lays tiles that rise into the ">_" prompt)
+builds), so there is no browser step. When the desktop is installed, **Start desktop** plays a short animation (a cube tumbles around the outline of a bigger cube, the faces fill in with little cubes, and it zooms into the desktop)
 (skipped when the system animation scale is off, or tap to skip) and opens the desktop.
 
 **Update a driver:** tap its card. The page shows what is installed (version and source: bundled, file or link),

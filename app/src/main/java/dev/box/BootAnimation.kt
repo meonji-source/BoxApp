@@ -31,53 +31,69 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /*
- * Start-desktop animation: "roll-out".
+ * Start-desktop animation: "tumble".
  *
- * A small cube drops onto a floor grid and rolls, edge over edge, along a path. Every cell it leaves keeps a tile,
- * and the tiles trace the terminal prompt ">_" (the Box mark). When the roll ends the camera swings round to face
- * the prompt, the tiles on the corners of the ">" rise out of the floor one after another into solid blocks while the
- * tiles in between sink away, the roller stays where it stopped and blinks as the block cursor, and finally the
- * camera zooms through the screen into the desktop.
+ * A small bright cube pops in and tumbles, edge over edge, around the outline of a big cube seen in isometric view,
+ * along all three axes (across the top, down the side, along the bottom, up the other side). Every cell it leaves
+ * keeps a cube, so a ring of little cubes with one gap is left behind. The roller closes the gap and keeps going
+ * into the middle. Then the three visible faces fill in with little cubes, spreading out from the ring, the seams
+ * between them close until it is one solid Box, and the camera zooms through it into the desktop.
  *
- * Everything is real 3D (orthographic projection) drawn with the painter's algorithm; the roller is rotated
- * with exact 90-degree matrices so its corners land on the grid after every roll.
+ * Everything is real 3D (orthographic projection) drawn with the painter's algorithm; the roller is turned with
+ * exact quarter-turn matrices so its corners land on the grid after every roll.
  */
 
 private val Night = Color(0xFF0E1A1A)
 private val Mint = Color(0xFFA8F0DC)
 private val Teal = Color(0xFF19A58B)
 private val Deep = Color(0xFF0B4F4A)
+private val Glow = Color(0xFFE9F5F1)
 
-private const val DURATION_MS = 3800
+private const val DURATION_MS = 4800
 
 // Timeline, as fractions of DURATION_MS.
-private const val T_ROLL0 = 0.08f   // the drop-in ends and the rolling starts
-private const val T_ROLL1 = 0.50f   // the last roll ends
-private const val T_RISE0 = 0.50f   // tiles start to rise, the camera starts to swing
-private const val T_RISE1 = 0.76f   // the swing is done
-private const val T_ZOOM0 = 0.84f   // zoom through the screen
+private const val T_ROLL0 = 0.06f   // the roller has popped in and starts to roll
+private const val T_ROLL1 = 0.54f   // the last roll ends
+private const val T_FILL0 = 0.54f   // the faces start to fill in
+private const val T_FILL1 = 0.74f   // the camera has settled
+private const val T_FUSE0 = 0.72f   // the seams between the cubes close
+private const val T_FUSE1 = 0.82f
+private const val T_ZOOM0 = 0.86f   // zoom through the screen
 
-private const val HALF = 0.47f      // half the width of a tile (cells are 1 apart, so there is a thin seam)
-private const val SLAB = 0.12f      // height of a freshly laid tile
-private const val TALL = 0.80f      // height of a ">" block
-private const val LOW = 0.24f       // height of an "_" block
+private const val N = 4             // the big cube is N x N x N little cubes
+private const val HALF = 0.47f      // half the width of a little cube (cells are 1 apart, so there is a thin seam)
 
-/** The cells (column, row) the roller visits, one roll between neighbours. */
-private val PATH = listOf(
-    0 to 0, 1 to 0, 1 to 1, 2 to 1, 2 to 2, 2 to 3, 1 to 3, 1 to 4, 0 to 4,   // the ">" (indexes 0..8)
-    0 to 5, 1 to 5, 2 to 5, 3 to 5,                                           // travel along the bottom edge
-    3 to 4, 4 to 4, 5 to 4,                                                   // the "_" (13, 14), then the cursor (15)
-)
+/** The cells (x, y, z) the roller visits, one roll between neighbours: round the outline of the cube, then into the middle. */
+private val PATH: List<IntArray> = run {
+    val out = ArrayList<IntArray>()
+    var x = N - 1
+    var y = N - 1
+    var z = 0
+    out.add(intArrayOf(x, y, z))
+    fun go(dx: Int, dy: Int, dz: Int) {
+        repeat(N - 1) { x += dx; y += dy; z += dz; out.add(intArrayOf(x, y, z)) }
+    }
+    go(-1, 0, 0); go(0, 0, 1); go(0, -1, 0); go(1, 0, 0); go(0, 0, -1); go(0, 1, 0)   // the hexagon, back to the start cell
+    go(0, 0, 1)                                                                       // on to the near corner
+    out
+}
 private val ROLLS = PATH.size - 1
 
-/** Path indexes whose cell keeps a tile, in the order they are laid. */
-private val INK = listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 14)
-private const val CHEVRON_TILES = 9
+/** The cells of the three visible faces that the roller did not visit, nearest to its path first. */
+private val SHELL: List<IntArray> = run {
+    val onPath = PATH.map { listOf(it[0], it[1], it[2]) }.toSet()
+    val cells = ArrayList<IntArray>()
+    for (x in 0 until N) for (y in 0 until N) for (z in 0 until N) {
+        if ((x == N - 1 || y == N - 1 || z == N - 1) && listOf(x, y, z) !in onPath) cells.add(intArrayOf(x, y, z))
+    }
+    cells.sortedBy { c -> PATH.minOf { abs(it[0] - c[0]) + abs(it[1] - c[1]) + abs(it[2] - c[2]) } }
+}
 
 // ---------------------------------------------------------------------------------------------- small maths
 
@@ -86,17 +102,6 @@ private fun easeOutBack(x: Float): Float { val c1 = 1.70158f; val t = x - 1f; re
 private fun easeInOut(x: Float): Float = if (x < 0.5f) 4f * x * x * x else 1f - (-2f * x + 2f).pow(3) / 2f
 private fun easeIn(x: Float) = x * x * x
 private fun smooth(x: Float) = x * x * (3f - 2f * x)
-
-private fun bounce(x: Float): Float {
-    val n1 = 7.5625f
-    val d1 = 2.75f
-    return when {
-        x < 1f / d1 -> n1 * x * x
-        x < 2f / d1 -> { val t = x - 1.5f / d1; n1 * t * t + 0.75f }
-        x < 2.5f / d1 -> { val t = x - 2.25f / d1; n1 * t * t + 0.9375f }
-        else -> { val t = x - 2.625f / d1; n1 * t * t + 0.984375f }
-    }
-}
 
 /** Row-major 3x3 matrix turning by an angle (given as [c] = cos, [s] = sin) around the unit axis (ax, ay, az). */
 private fun rotAbout(ax: Float, ay: Float, az: Float, c: Float, s: Float): FloatArray {
@@ -120,15 +125,30 @@ private fun apply(m: FloatArray, x: Float, y: Float, z: Float) = floatArrayOf(
     m[6] * x + m[7] * y + m[8] * z,
 )
 
-/** How the roller is turned after [k] rolls. Rolling towards d = (dx, 0, dz) is a quarter turn around up x d. */
+/** The direction of roll number [k]. */
+private fun dirOf(k: Int) = intArrayOf(PATH[k + 1][0] - PATH[k][0], PATH[k + 1][1] - PATH[k][1], PATH[k + 1][2] - PATH[k][2])
+
+/** The side the roller bulges out to while it tips over (up for sideways rolls, towards the viewer for vertical ones). */
+private fun bulgeOf(d: IntArray) = if (d[1] != 0) intArrayOf(0, 0, 1) else intArrayOf(0, 1, 0)
+
+/** The axis of a roll in direction [d]: bulge x direction. */
+private fun axisOf(d: IntArray): FloatArray {
+    val n = bulgeOf(d)
+    return floatArrayOf(
+        (n[1] * d[2] - n[2] * d[1]).toFloat(),
+        (n[2] * d[0] - n[0] * d[2]).toFloat(),
+        (n[0] * d[1] - n[1] * d[0]).toFloat(),
+    )
+}
+
+/** How the roller is turned after [k] rolls. */
 private val ORIENT: List<FloatArray> = run {
     val out = ArrayList<FloatArray>()
     var m = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
     out.add(m)
     for (k in 0 until ROLLS) {
-        val dx = (PATH[k + 1].first - PATH[k].first).toFloat()
-        val dz = (PATH[k + 1].second - PATH[k].second).toFloat()
-        m = mul(rotAbout(dz, 0f, -dx, 0f, 1f), m)
+        val a = axisOf(dirOf(k))
+        m = mul(rotAbout(a[0], a[1], a[2], 0f, 1f), m)
         out.add(m)
     }
     out
@@ -136,27 +156,27 @@ private val ORIENT: List<FloatArray> = run {
 
 // ---------------------------------------------------------------------------------------------- camera
 
-/** Orthographic camera: turn by [yaw] around the vertical axis, tilt down by [pitch], look at the floor point (fx, fz). */
-private class Cam(val yaw: Float, val pitch: Float, val s: Float, val cx: Float, val cy: Float, val fx: Float, val fz: Float) {
+/** Orthographic camera: turn by [yaw] around the vertical axis, tilt down by [pitch], look at the point (f, f, f). */
+private class Cam(val yaw: Float, val pitch: Float, val s: Float, val cx: Float, val cy: Float, val f: Float) {
     private val cp = cos(pitch)
     private val sp = sin(pitch)
     private val cw = cos(yaw)
     private val sw = sin(yaw)
 
     fun pt(x: Float, y: Float, z: Float): Offset {
-        val x0 = x - fx
-        val z0 = z - fz
+        val x0 = x - f
+        val z0 = z - f
         val x1 = x0 * cw + z0 * sw
         val z1 = -x0 * sw + z0 * cw
-        return Offset(cx + x1 * s, cy - (y * cp - z1 * sp) * s)
+        return Offset(cx + x1 * s, cy - ((y - f) * cp - z1 * sp) * s)
     }
 
     /** Bigger is nearer to the viewer. */
     fun depth(x: Float, y: Float, z: Float): Float {
-        val x0 = x - fx
-        val z0 = z - fz
+        val x0 = x - f
+        val z0 = z - f
         val z1 = -x0 * sw + z0 * cw
-        return y * sp + z1 * cp
+        return (y - f) * sp + z1 * cp
     }
 
     /** A direction in camera space: (right, up, towards the viewer). */
@@ -169,7 +189,7 @@ private class Cam(val yaw: Float, val pitch: Float, val s: Float, val cx: Float,
 
 // ---------------------------------------------------------------------------------------------- drawing
 
-/** The eight corners of a cube/box: bit 0 is x, bit 1 is y, bit 2 is z (set = the larger side). */
+/** The eight corners of a cube: bit 0 is x, bit 1 is y, bit 2 is z (set = the larger side). Faces by corner index. */
 private val FACE_IDX = arrayOf(
     intArrayOf(2, 3, 7, 6),  // up
     intArrayOf(0, 1, 5, 4),  // down
@@ -179,17 +199,17 @@ private val FACE_IDX = arrayOf(
     intArrayOf(0, 1, 3, 2),  // -z
 )
 
-private val FLAT_MINT = List(6) { Mint }
-private val FLAT_TEAL = List(6) { Teal }
-private val ROLLER_TINTS = listOf(Mint, Teal, Teal, Mint, Teal, Mint)
+/** The colours of the Box: bright on top, teal on the left face (+z), deep on the right face (+x). In FACE_IDX order. */
+private val BOX_TINTS = listOf(Mint, Mint, Deep, Deep, Teal, Teal)
+private val ROLLER_TINTS = List(6) { Glow }
 
-private class Item(val key: Float, val corners: Array<FloatArray>, val tints: List<Color>, val marker: Color?, val bright: Float)
+private class Item(val key: Float, val corners: Array<FloatArray>, val tints: List<Color>, val marker: Color?, val flat: Boolean)
 
-private fun boxCorners(cx: Float, cz: Float, h: Float): Array<FloatArray> = Array(8) { i ->
+private fun cubeCorners(c: IntArray, half: Float): Array<FloatArray> = Array(8) { i ->
     floatArrayOf(
-        if ((i and 1) != 0) cx + HALF else cx - HALF,
-        if ((i and 2) != 0) h else 0f,
-        if ((i and 4) != 0) cz + HALF else cz - HALF,
+        c[0] + if ((i and 1) != 0) half else -half,
+        c[1] + if ((i and 2) != 0) half else -half,
+        c[2] + if ((i and 4) != 0) half else -half,
     )
 }
 
@@ -206,7 +226,7 @@ private fun DrawScope.fillQuad(a: Offset, b: Offset, c: Offset, d: Offset, color
     drawPath(p, color)
 }
 
-/** Draws the faces of a cube/box that point at the viewer, lit from above and the left. */
+/** Draws the faces of a cube that point at the viewer. A [Item.flat] cube is one colour per face, the roller is lit. */
 private fun DrawScope.drawSolid(cam: Cam, it: Item, alpha: Float) {
     val c = it.corners
     var mx = 0f
@@ -231,7 +251,7 @@ private fun DrawScope.drawSolid(cam: Cam, it: Item, alpha: Float) {
         nx /= len; ny /= len; nz /= len
         val n = cam.dir(nx, ny, nz)
         if (n[2] <= 0.001f) continue
-        val lum = (0.42f + 0.58f * (1.1f * ny - 0.45f * n[0] + 0.2f * nz).coerceIn(0f, 1f)) * it.bright
+        val lum = if (it.flat) 1f else 0.62f + 0.38f * (1.1f * ny - 0.45f * n[0] + 0.2f * nz).coerceIn(0f, 1f)
         val q0 = cam.pt(c[idx[0]][0], c[idx[0]][1], c[idx[0]][2])
         val q1 = cam.pt(c[idx[1]][0], c[idx[1]][1], c[idx[1]][2])
         val q2 = cam.pt(c[idx[2]][0], c[idx[2]][1], c[idx[2]][2])
@@ -248,36 +268,35 @@ private fun DrawScope.drawSolid(cam: Cam, it: Item, alpha: Float) {
     }
 }
 
-/** The roller after [k] finished rolls plus a turn of [theta] around the edge it is tipping over, lifted by [lift]. */
-private fun rollerCorners(k: Int, theta: Float, lift: Float): Array<FloatArray> {
+/** The roller after [k] finished rolls plus a turn of [theta] around the edge it is tipping over, grown to [scale]. */
+private fun rollerCorners(k: Int, theta: Float, scale: Float): Array<FloatArray> {
     val m = ORIENT[k]
-    val ci = PATH[k].first.toFloat()
-    val cj = PATH[k].second.toFloat()
+    val c = PATH[k]
     var rot: FloatArray? = null
     var px = 0f
+    var py = 0f
     var pz = 0f
     if (theta > 0f && k < ROLLS) {
-        val dx = (PATH[k + 1].first - PATH[k].first).toFloat()
-        val dz = (PATH[k + 1].second - PATH[k].second).toFloat()
-        rot = rotAbout(dz, 0f, -dx, cos(theta), sin(theta))
-        px = ci + dx * 0.5f
-        pz = cj + dz * 0.5f
+        val d = dirOf(k)
+        val n = bulgeOf(d)
+        val a = axisOf(d)
+        rot = rotAbout(a[0], a[1], a[2], cos(theta), sin(theta))
+        // The edge it tips over: the bottom edge on the side it moves to (the bulge side is "up").
+        px = c[0] + (d[0] - n[0]) * 0.5f
+        py = c[1] + (d[1] - n[1]) * 0.5f
+        pz = c[2] + (d[2] - n[2]) * 0.5f
     }
+    val h = 0.5f * scale
     return Array(8) { i ->
-        val w = apply(
-            m,
-            if ((i and 1) != 0) 0.5f else -0.5f,
-            if ((i and 2) != 0) 0.5f else -0.5f,
-            if ((i and 4) != 0) 0.5f else -0.5f,
-        )
-        var x = w[0] + ci
-        var y = w[1] + 0.5f
-        var z = w[2] + cj
+        val w = apply(m, if ((i and 1) != 0) h else -h, if ((i and 2) != 0) h else -h, if ((i and 4) != 0) h else -h)
+        var x = w[0] + c[0]
+        var y = w[1] + c[1]
+        var z = w[2] + c[2]
         if (rot != null) {
-            val r = apply(rot, x - px, y, z - pz)
-            x = px + r[0]; y = r[1]; z = pz + r[2]
+            val r = apply(rot, x - px, y - py, z - pz)
+            x = px + r[0]; y = py + r[1]; z = pz + r[2]
         }
-        floatArrayOf(x, y + lift, z)
+        floatArrayOf(x, y, z)
     }
 }
 
@@ -296,91 +315,70 @@ fun BootAnimation(onDone: () -> Unit, modifier: Modifier = Modifier) {
         Canvas(Modifier.fillMaxSize()) {
             val time = t.value
             val rollDur = (T_ROLL1 - T_ROLL0) / ROLLS
-            val swing = easeInOut(clamp01((time - T_RISE0) / (T_RISE1 - T_RISE0)))
+            val fuse = easeInOut(clamp01((time - T_FUSE0) / (T_FUSE1 - T_FUSE0)))
             val zoom = clamp01((time - T_ZOOM0) / (1f - T_ZOOM0))
             val fade = 1f - clamp01((zoom - 0.3f) / 0.7f)
-            val base = min(size.width, size.height) * 0.092f * (1f + 0.10f * swing)
             val cam = Cam(
-                yaw = 0.62f + (0.12f - 0.62f) * swing,
-                pitch = 0.62f + (0.95f - 0.62f) * swing,
-                s = base * (1f + 3f * easeIn(zoom)),
-                cx = size.width / 2f, cy = size.height * 0.46f,
-                fx = 2.5f, fz = 2.5f,
+                // The view settles into the isometric one while the cube is built.
+                yaw = -(PI / 4).toFloat() - 0.18f * (1f - easeInOut(clamp01(time / T_FILL1))),
+                pitch = 0.6155f,   // 35.264 degrees: the isometric view
+                s = min(size.width, size.height) * 0.095f * (1f + 3f * easeIn(zoom)),
+                cx = size.width / 2f, cy = size.height * 0.47f,
+                f = (N - 1) / 2f,
             )
+            val half = HALF + 0.03f * fuse
+            val items = ArrayList<Item>()
 
-            // The floor: a faint grid the roller rolls on.
-            for (i in 0..5) for (j in 0..5) {
-                fillQuad(
-                    cam.pt(i - HALF, 0f, j - HALF), cam.pt(i + HALF, 0f, j - HALF),
-                    cam.pt(i + HALF, 0f, j + HALF), cam.pt(i - HALF, 0f, j + HALF),
-                    Teal.copy(alpha = 0.10f * fade),
-                )
+            // The cubes left behind: one for every cell the roller has left (not the one it started from, so the
+            // ring has a gap until the roller comes back round to it).
+            for (p in 1 until ROLLS) {
+                val sc = easeOutBack(clamp01((time - (T_ROLL0 + (p + 0.5f) * rollDur)) / 0.035f))
+                if (sc > 0.001f) {
+                    val c = PATH[p]
+                    items.add(Item(cam.depth(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), cubeCorners(c, half * sc), BOX_TINTS, null, true))
+                }
+            }
+            // The faces filling in, spreading out from the ring.
+            SHELL.forEachIndexed { r, c ->
+                val sc = easeOutBack(clamp01((time - (T_FILL0 + r.toFloat() / SHELL.size * 0.12f)) / 0.04f))
+                if (sc > 0.001f) {
+                    items.add(Item(cam.depth(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), cubeCorners(c, half * sc), BOX_TINTS, null, true))
+                }
             }
 
-            // Where the roller is: how many rolls are done, how far into the next one, how high above the floor.
+            // The roller: pops in, rolls, and stays in the middle of the finished Box.
             val rolling = (time - T_ROLL0) / (T_ROLL1 - T_ROLL0) * ROLLS
             val k: Int
             var theta = 0f
-            var lift = 0f
+            var scale = 1f
             if (time < T_ROLL0) {
                 k = 0
-                lift = 4f * (1f - bounce(clamp01(time / T_ROLL0)))
+                scale = easeOutBack(clamp01(time / T_ROLL0))
             } else if (rolling >= ROLLS) {
                 k = ROLLS
             } else {
                 k = rolling.toInt()
-                theta = (PI / 2).toFloat() * smooth(rolling - k)
+                val f = rolling - k
+                theta = (PI / 2).toFloat() * (0.35f * f + 0.65f * smooth(f))
             }
-            val roller = rollerCorners(k, theta, lift)
-
-            // Its shadow on the floor, fading as it is lifted.
+            val roller = rollerCorners(k, theta, scale)
             var rx = 0f
+            var ry = 0f
             var rz = 0f
-            for (p in roller) { rx += p[0]; rz += p[2] }
-            rx /= 8f; rz /= 8f
-            val shadow = 0.34f * fade * (1f - clamp01(lift / 4f))
-            fillQuad(
-                cam.pt(rx - 0.5f, 0.004f, rz - 0.5f), cam.pt(rx + 0.5f, 0.004f, rz - 0.5f),
-                cam.pt(rx + 0.5f, 0.004f, rz + 0.5f), cam.pt(rx - 0.5f, 0.004f, rz + 0.5f),
-                Color.Black.copy(alpha = shadow),
-            )
-
-            // The tiles laid behind the roller, rising into blocks after the roll.
-            val items = ArrayList<Item>()
-            INK.forEachIndexed { rank, pathIndex ->
-                val born = T_ROLL0 + (pathIndex + 0.5f) * rollDur
-                val slab = SLAB * easeOutBack(clamp01((time - born) / 0.04f))
-                if (slab > 0.001f) {
-                    val chevron = rank < CHEVRON_TILES
-                    val keeper = !chevron || pathIndex % 2 == 0   // the corners of the ">" and the "_" stay
-                    val cx = PATH[pathIndex].first.toFloat()
-                    val cz = PATH[pathIndex].second.toFloat()
-                    val h = if (keeper) {
-                        val rise = easeOutBack(clamp01((time - T_RISE0 - rank * 0.014f) / 0.09f))
-                        slab + ((if (chevron) TALL else LOW) - SLAB) * rise
-                    } else {
-                        slab * (1f - smooth(clamp01((time - T_RISE0 - rank * 0.014f) / 0.08f)))
-                    }
-                    if (h > 0.001f) {
-                        items.add(Item(cam.depth(cx, 0f, cz), boxCorners(cx, cz, h), if (chevron) FLAT_MINT else FLAT_TEAL, null, 1f))
-                    }
-                }
-            }
-            // After the swing the roller blinks like a block cursor.
-            val blinkOn = time < T_RISE1 || ((time * DURATION_MS / 380f).toInt() % 2 == 0)
-            items.add(Item(cam.depth(rx, 0f, rz) + 0.001f, roller, ROLLER_TINTS, Deep, if (blinkOn) 1f else 0.55f))
+            for (p in roller) { rx += p[0]; ry += p[1]; rz += p[2] }
+            items.add(Item(cam.depth(rx / 8f, ry / 8f, rz / 8f) + 0.001f, roller, ROLLER_TINTS, Teal, false))
 
             items.sortedBy { it.key }.forEach { drawSolid(cam, it, fade) }
         }
         Text(
             "Box", color = Color(0xFFE9F5F1), fontSize = 34.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)
-                .graphicsLayer { alpha = clamp01((t.value - 0.56f) / 0.12f) * (1f - clamp01((t.value - 0.84f) / 0.12f)) },
+                .graphicsLayer { alpha = clamp01((t.value - 0.58f) / 0.12f) * (1f - clamp01((t.value - 0.86f) / 0.10f)) },
         )
         Text(
             "Starting desktop", color = Mint, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
-                .graphicsLayer { alpha = clamp01((t.value - 0.60f) / 0.12f) * (1f - clamp01((t.value - 0.84f) / 0.12f)) },
+                .graphicsLayer { alpha = clamp01((t.value - 0.62f) / 0.12f) * (1f - clamp01((t.value - 0.86f) / 0.10f)) },
         )
     }
 }
