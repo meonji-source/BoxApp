@@ -84,6 +84,19 @@ jobs:
           cp out/faccessat2_test "$R/t"
           out/libproot.so --link2symlink -0 -r "$R" /t /etc/alpine-release
           rm out/faccessat2_test
+          # The desktop (labwc) must start under this proot with the app's bind setup: it needs shm files
+          # (keymap), /proc links and a writable runtime dir. Headless backend: no display here.
+          cp /etc/resolv.conf "$R/etc/resolv.conf"
+          mkdir -p "$R/tmp/shm" "$R/tmp/rt"; chmod 700 "$R/tmp/rt"
+          P="out/libproot.so --link2symlink -0 -r $R -w /root -b /dev -b $R/tmp/shm:/dev/shm -b /proc -b /sys"
+          $P /sbin/apk add -q labwc foot xkeyboard-config font-dejavu
+          set +e
+          $P /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin XDG_RUNTIME_DIR=/tmp/rt \
+            WLR_BACKENDS=headless WLR_RENDERER=pixman LIBSEAT_BACKEND=noop XKB_DEFAULT_LAYOUT=us \
+            timeout -s KILL 8 labwc -s foot > /tmp/labwc.log 2>&1
+          echo "labwc exit code $?"; cat /tmp/labwc.log
+          set -e
+          if grep -q -E "ERROR|Assertion|Aborted" /tmp/labwc.log; then echo "::error::labwc failed to start under proot"; exit 1; fi
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
