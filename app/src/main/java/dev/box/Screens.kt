@@ -89,6 +89,7 @@ interface BoxController {
     fun runOnScreen()
     fun diagProbe()
     fun diagEgl()
+    fun diagAndroidVulkan()
     fun diagSeccomp()
     fun diagBench()
     fun diagBenchNative()
@@ -573,6 +574,7 @@ private fun ToolsScreen(c: BoxController, wide: Boolean, modifier: Modifier) {
             }
             Secondary("Probe device", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagProbe() }
             Secondary("Android EGL extensions (dma-buf)", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagEgl() }
+            Secondary("Android Vulkan extensions (dma-buf)", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagAndroidVulkan() }
             Secondary("Seccomp trap speed", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagSeccomp() }
             Secondary("Benchmark proot syscalls", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagBench() }
             Secondary("Benchmark native vs proot", enabled = !s.busy, modifier = Modifier.fillMaxWidth()) { c.diagBenchNative() }

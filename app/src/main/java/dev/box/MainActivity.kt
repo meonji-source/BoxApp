@@ -203,6 +203,14 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun runCommand() { val c = state.cmd; task("Running command...") { say("$ $c"); run(c) } }
     override fun runOnScreen() = show(state.cmd)
 
+    override fun diagAndroidVulkan() = task("Querying Android Vulkan...") {
+        val exe = File(applicationInfo.nativeLibraryDir, "libvkprobe.so")
+        if (!exe.exists()) { say("libvkprobe.so missing from this build"); return@task }
+        val p = ProcessBuilder(exe.path).redirectErrorStream(true).start()
+        p.inputStream.bufferedReader().forEachLine { say(it) }
+        say("exit ${p.waitFor()}")
+    }
+
     override fun diagEgl() = task("Querying EGL...") {
         val d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
         val v = IntArray(2)
