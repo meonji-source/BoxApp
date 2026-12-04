@@ -16,6 +16,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
@@ -58,12 +60,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.clipRect
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -72,7 +73,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.platform.LocalContentColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -163,14 +163,14 @@ private enum class Kind { Plain, Ok, Warn, Bad, Dim }
 
 private fun Kind.color() = when (this) { Kind.Plain -> Mint; Kind.Ok -> Mint; Kind.Warn -> Amber; Kind.Bad -> Coral; Kind.Dim -> Dim }
 
-private sealed class Item
-private class Head(val title: String) : Item()
-private class Line(val text: String, val kind: Kind = Kind.Dim) : Item()
-private class Bar(val value: Float, val label: String) : Item()
+private sealed class BiosItem
+private class Head(val title: String) : BiosItem()
+private class Line(val text: String, val kind: Kind = Kind.Dim) : BiosItem()
+private class Bar(val value: Float, val label: String) : BiosItem()
 private class Entry(
     val label: String, val value: String = "", val kind: Kind = Kind.Plain, val help: String = "",
     val enabled: Boolean = true, val action: (() -> Unit)? = null,
-) : Item()
+) : BiosItem()
 
 private class Option(val label: String, val action: () -> Unit)
 
@@ -178,7 +178,7 @@ private sealed class Popup
 private class Menu(val title: String, val message: String, val options: List<Option>) : Popup()
 private class Prompt(val title: String, val message: String, val initial: String, val onOk: (String) -> Unit) : Popup()
 
-private class Ui(val popup: (Popup) -> Unit, val tab: (String) -> Unit)
+private class Nav(val popup: (Popup) -> Unit, val tab: (String) -> Unit)
 
 private const val T_INSTALL = "Install"
 private const val T_INFO = "System Info"
@@ -254,7 +254,7 @@ private fun SetupShell(c: BoxController) {
         tabName = name
     }
     fun shift(d: Int) { val n = tabIndex + d; if (n in tabs.indices) goTab(tabs[n]) }
-    val ui = Ui(popup = { popup = it; popupSel = 0 }, tab = { goTab(it) })
+    val ui = Nav(popup = { popup = it; popupSel = 0 }, tab = { goTab(it) })
     val items = buildItems(tab, c, ui)
 
     fun selectable(i: Int) = i in items.indices && (items[i] as? Entry)?.enabled == true
@@ -352,7 +352,7 @@ private fun TabBar(tabs: List<String>, selected: Int, reduce: Boolean, onSelect:
 }
 
 @Composable
-private fun ItemList(items: List<Item>, cur: Int, tab: String, dir: Int, reduce: Boolean, onTap: (Int) -> Unit, modifier: Modifier) {
+private fun ItemList(items: List<BiosItem>, cur: Int, tab: String, dir: Int, reduce: Boolean, onTap: (Int) -> Unit, modifier: Modifier) {
     val state = rememberLazyListState()
     LaunchedEffect(cur, tab) {
         if (cur >= 0 && state.layoutInfo.visibleItemsInfo.none { it.index == cur }) state.animateScrollToItem((cur - 2).coerceAtLeast(0))
@@ -462,9 +462,9 @@ private fun PopupLayer(p: Popup, sel: Int, onSel: (Int) -> Unit, onClose: () -> 
 
 // ---------------------------------------------------------------- the content of each tab
 
-private fun progressItems(s: BoxState): List<Item> {
+private fun progressItems(s: BoxState): List<BiosItem> {
     if (!s.busy && s.step.isEmpty()) return emptyList()
-    val out = ArrayList<Item>()
+    val out = ArrayList<BiosItem>()
     out.add(Head("Progress"))
     out.add(Line(s.step.ifEmpty { s.status }, Kind.Plain))
     if (s.progress >= 0f) out.add(Bar(s.progress, "${(s.progress * 100).toInt()}%"))
@@ -477,7 +477,7 @@ private fun partLabel(installed: Boolean, ready: Boolean, ok: String, readyText:
 
 private fun sourceText(s: String) = when (s) { "bundled" -> "bundled"; "file" -> "from file"; "link" -> "from link"; else -> "source unknown" }
 
-private fun driverEntry(d: Driver, c: BoxController, ui: Ui): Entry {
+private fun driverEntry(d: Driver, c: BoxController, ui: Nav): Entry {
     val h = c.state.health
     val p = h.part(d)
     val b = h.bundled(d)
@@ -501,11 +501,11 @@ private fun driverEntry(d: Driver, c: BoxController, ui: Ui): Entry {
     }
 }
 
-private fun buildItems(tab: String, c: BoxController, ui: Ui): List<Item> {
+private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
     val s = c.state
     val h = s.health
     val i = s.info
-    val out = ArrayList<Item>()
+    val out = ArrayList<BiosItem>()
     when (tab) {
         T_INSTALL -> {
             out.add(Line("No system found.", Kind.Warn))
