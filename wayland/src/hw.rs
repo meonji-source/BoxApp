@@ -1,0 +1,116 @@
+//! Window buffers the compositor allocates itself (Android hardware buffers), shared with clients as dma-bufs.
+//! A client whose GPU driver can import dma-bufs draws straight into them and this process's GPU samples them:
+//! no pixel is copied. See protocol/box-buffers-v1.xml.
+
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use std::{ffi::c_void, sync::Arc};
+
+/// An Android AHardwareBuffer (RGBA8888, linear, CPU+GPU usable).
+pub struct Ahb {
+    pub ptr: *mut c_void,
+    pub width: usize,
+    pub height: usize,
+    pub stride_px: usize,
+}
+// SAFETY: AHardwareBuffer is reference counted and thread safe.
+unsafe impl Send for Ahb {}
+unsafe impl Sync for Ahb {}
+
+/// The buffer a window currently shows, held (unreleased) until the client attaches another.
+pub struct HwFrame {
+    pub buffer: WlBuffer,
+    pub ahb: Arc<Ahb>,
+    /// The client's pixels are B,G,R,A in memory (wl_shm argb/xrgb); the texture sees them as R,G,B,A.
+    pub swap: bool,
+}
+
+pub struct BoxBufferData {
+    pub ahb: Arc<Ahb>,
+    pub swap: bool,
+}
+
+use crate::State;
+use smithay::reexports::wayland_server::{
+    protocol::wl_buffer, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+};
+use std::os::fd::{AsFd, OwnedFd};
+
+#[cfg(target_os = "android")]
+mod ffi;
+#[cfg(not(target_os = "android"))]
+mod ffi {
+    use super::*;
+    impl Ahb {
+        pub fn alloc(_: usize, _: usize) -> Option<Ahb> {
+            None
+        }
+        pub fn dma_buf(&self) -> Option<OwnedFd> {
+            None
+        }
+    }
+}
+
+impl Drop for Ahb {
+    fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        if !self.ptr.is_null() {
+            ffi::release(self.ptr);
+        }
+    }
+}
+
+mod proto {
+    use smithay::reexports::wayland_server::{self, protocol::*};
+    #[allow(unused_imports)]
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::{backend as wayland_backend, protocol::__interfaces::*};
+        wayland_scanner::generate_interfaces!("protocol/box-buffers-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_server_code!("protocol/box-buffers-v1.xml");
+}
+use proto::box_buffers_v1::{self, BoxBuffersV1};
+
+pub fn create_global(dh: &DisplayHandle) {
+    dh.create_global::<State, BoxBuffersV1, ()>(1, ());
+}
+
+impl GlobalDispatch<BoxBuffersV1, ()> for State {
+    fn bind(_: &mut State, _: &DisplayHandle, _: &Client, resource: New<BoxBuffersV1>, _: &(), init: &mut DataInit<'_, State>) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<BoxBuffersV1, ()> for State {
+    fn request(_: &mut State, _: &Client, resource: &BoxBuffersV1, request: box_buffers_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, State>) {
+        match request {
+            box_buffers_v1::Request::GetStride { width, height } => {
+                let bytes = Ahb::alloc(width.max(0) as usize, height.max(0) as usize).map(|a| (a.stride_px * 4) as i32).unwrap_or(0);
+                resource.stride(width, height, bytes);
+            }
+            box_buffers_v1::Request::CreateBuffer { id, width, height, format } => {
+                let made = Ahb::alloc(width.max(0) as usize, height.max(0) as usize).and_then(|a| a.dma_buf().map(|fd: OwnedFd| (a, fd)));
+                match made {
+                    Some((ahb, fd)) => {
+                        let (stride, size) = ((ahb.stride_px * 4) as i32, (ahb.stride_px * 4 * ahb.height) as i32);
+                        // wl_shm Argb8888 = 0, Xrgb8888 = 1: bytes B,G,R,A. Anything else is taken as R,G,B,A.
+                        let swap = matches!(format, 0 | 1);
+                        let buffer = init.init(id, BoxBufferData { ahb: Arc::new(ahb), swap });
+                        resource.buffer_fd(&buffer, fd.as_fd(), stride, size);
+                    }
+                    None => {
+                        // The client's object must exist; it is told, and clients fall back to shared memory.
+                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0 }), swap: false });
+                        resource.post_error(0u32, "cannot allocate a hardware buffer".to_string());
+                    }
+                }
+            }
+            box_buffers_v1::Request::Destroy => {}
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, BoxBufferData> for State {
+    fn request(_: &mut State, _: &Client, _: &wl_buffer::WlBuffer, _: wl_buffer::Request, _: &BoxBufferData, _: &DisplayHandle, _: &mut DataInit<'_, State>) {}
+}

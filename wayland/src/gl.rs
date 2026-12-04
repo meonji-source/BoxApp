@@ -52,6 +52,30 @@ extern "C" {
     fn eglDestroySurface(display: Ptr, surface: Ptr) -> u32;
     fn eglDestroyContext(display: Ptr, context: Ptr) -> u32;
     fn eglTerminate(display: Ptr) -> u32;
+    fn eglGetProcAddress(name: *const c_char) -> *const c_void;
+}
+
+const EGL_NATIVE_BUFFER_ANDROID: u32 = 0x3140;
+const EGL_IMAGE_PRESERVED_KHR: i32 = 0x30D2;
+const EGL_TRUE: i32 = 1;
+type GetNativeClientBuffer = unsafe extern "C" fn(Ptr) -> Ptr;
+type CreateImage = unsafe extern "C" fn(Ptr, Ptr, u32, Ptr, *const i32) -> Ptr;
+type DestroyImage = unsafe extern "C" fn(Ptr, Ptr) -> u32;
+type ImageTarget = unsafe extern "C" fn(u32, Ptr);
+
+/// The extension entry points for showing hardware buffers without copying them.
+struct HwExt {
+    client_buffer: GetNativeClientBuffer,
+    create: CreateImage,
+    destroy: DestroyImage,
+    target: ImageTarget,
+}
+
+/// A hardware buffer as a texture, kept while windows keep showing it.
+struct HwTexture {
+    image: Ptr,
+    id: u32,
+    seen: u64,
 }
 
 #[cfg_attr(target_os = "android", link(name = "GLESv2"))]
@@ -73,6 +97,7 @@ extern "C" {
     fn glGetUniformLocation(program: u32, name: *const c_char) -> i32;
     fn glUniform4f(location: i32, x: f32, y: f32, z: f32, w: f32);
     fn glUniform1i(location: i32, v: i32);
+    fn glUniform1f(location: i32, v: f32);
     fn glGenTextures(n: i32, textures: *mut u32);
     fn glDeleteTextures(n: i32, textures: *const u32);
     fn glBindTexture(target: u32, texture: u32);
@@ -87,8 +112,8 @@ extern "C" {
 
 const VERTEX: &str = "attribute vec2 pos; uniform vec4 rect; varying vec2 uv;
 void main() { gl_Position = vec4(mix(rect.x, rect.z, pos.x), mix(rect.y, rect.w, pos.y), 0.0, 1.0); uv = pos; }";
-const FRAGMENT: &str = "precision mediump float; varying vec2 uv; uniform sampler2D tex;
-void main() { gl_FragColor = vec4(texture2D(tex, uv).rgb, 1.0); }";
+const FRAGMENT: &str = "precision mediump float; varying vec2 uv; uniform sampler2D tex; uniform float swap;
+void main() { vec3 c = texture2D(tex, uv).rgb; gl_FragColor = vec4(swap > 0.5 ? c.bgr : c, 1.0); }";
 
 struct Texture {
     id: u32,
@@ -102,7 +127,34 @@ pub struct Gl {
     surface: Ptr,
     context: Ptr,
     rect: i32,
+    swap: i32,
     textures: HashMap<u64, Texture>,
+    hw: Option<HwExt>,
+    hw_textures: HashMap<usize, HwTexture>,
+    frame: u64,
+}
+
+impl Gl {
+    /// Whether windows can show hardware buffers directly (the extensions are there).
+    pub fn has_hw_buffers(&self) -> bool {
+        self.hw.is_some()
+    }
+}
+
+fn load_ext() -> Option<HwExt> {
+    // SAFETY: eglGetProcAddress returns the function with the signature of the extension, or null.
+    unsafe {
+        let get = |n: &std::ffi::CStr| {
+            let p = eglGetProcAddress(n.as_ptr());
+            (!p.is_null()).then_some(p)
+        };
+        Some(HwExt {
+            client_buffer: std::mem::transmute::<*const c_void, GetNativeClientBuffer>(get(c"eglGetNativeClientBufferANDROID")?),
+            create: std::mem::transmute::<*const c_void, CreateImage>(get(c"eglCreateImageKHR")?),
+            destroy: std::mem::transmute::<*const c_void, DestroyImage>(get(c"eglDestroyImageKHR")?),
+            target: std::mem::transmute::<*const c_void, ImageTarget>(get(c"glEGLImageTargetTexture2DOES")?),
+        })
+    }
 }
 
 fn compile(kind: u32, source: &str) -> Result<u32, String> {
@@ -150,7 +202,7 @@ impl Gl {
                 eglDestroySurface(display, surface);
                 return Err("EGL: no OpenGL ES 2 context".into());
             }
-            let mut gl = Gl { display, surface, context, rect: 0, textures: HashMap::new() };
+            let mut gl = Gl { display, surface, context, rect: 0, swap: 0, textures: HashMap::new(), hw: load_ext(), hw_textures: HashMap::new(), frame: 0 };
             let program = glCreateProgram();
             glAttachShader(program, compile(GL_VERTEX_SHADER, VERTEX)?);
             glAttachShader(program, compile(GL_FRAGMENT_SHADER, FRAGMENT)?);
@@ -162,6 +214,7 @@ impl Gl {
             }
             glUseProgram(program);
             gl.rect = glGetUniformLocation(program, c"rect".as_ptr());
+            gl.swap = glGetUniformLocation(program, c"swap".as_ptr());
             glUniform1i(glGetUniformLocation(program, c"tex".as_ptr()), 0);
             // One unit square, drawn as a strip; the vertex shader places it.
             static CORNERS: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -193,7 +246,35 @@ impl Gl {
                 keep
             });
 
+            self.frame += 1;
             for window in scene {
+                if let (Some((ahb, swap)), Some(ext)) = (window.hw, self.hw.as_ref()) {
+                    let frame = self.frame;
+                    let display = self.display;
+                    let entry = self.hw_textures.entry(ahb as usize).or_insert_with(|| {
+                        let attribs = [EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE];
+                        let image = (ext.create)(display, ptr::null_mut(), EGL_NATIVE_BUFFER_ANDROID, (ext.client_buffer)(ahb), attribs.as_ptr());
+                        let mut id = 0;
+                        glGenTextures(1, &mut id);
+                        glBindTexture(GL_TEXTURE_2D, id);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                        if !image.is_null() {
+                            (ext.target)(GL_TEXTURE_2D, image);
+                        }
+                        HwTexture { image, id, seen: frame }
+                    });
+                    entry.seen = frame;
+                    glBindTexture(GL_TEXTURE_2D, entry.id);
+                    glUniform1f(self.swap, if swap { 1.0 } else { 0.0 });
+                    let (lw, lh) = (logical.0 as f32, logical.1 as f32);
+                    glUniform4f(self.rect, window.x as f32 / lw * 2.0 - 1.0, 1.0 - window.y as f32 / lh * 2.0, (window.x as f32 + window.width as f32) / lw * 2.0 - 1.0, 1.0 - (window.y as f32 + window.height as f32) / lh * 2.0);
+                    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                    continue;
+                }
+                glUniform1f(self.swap, 0.0);
                 let texture = self.textures.entry(window.id).or_insert_with(|| {
                     let mut id = 0;
                     glGenTextures(1, &mut id);
@@ -222,6 +303,21 @@ impl Gl {
                 let bottom = 1.0 - (window.y as f32 + window.height as f32) / lh * 2.0;
                 glUniform4f(self.rect, left, top, right, bottom);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            // Forget buffers no window shows any more.
+            if let Some(ext) = self.hw.as_ref() {
+                let frame = self.frame;
+                let display = self.display;
+                self.hw_textures.retain(|_, t| {
+                    let keep = t.seen == frame;
+                    if !keep {
+                        glDeleteTextures(1, &t.id);
+                        if !t.image.is_null() {
+                            (ext.destroy)(display, t.image);
+                        }
+                    }
+                    keep
+                });
             }
             eglSwapBuffers(self.display, self.surface);
         }

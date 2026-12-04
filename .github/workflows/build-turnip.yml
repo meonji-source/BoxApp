@@ -17,7 +17,7 @@ jobs:
       - name: Build Turnip in Debian trixie
         run: |
           mkdir -p out
-          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/debian:trixie bash -eu -c '
+          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" -v "$PWD:/w:ro" arm64v8/debian:trixie bash -eu -c '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends git ca-certificates build-essential meson ninja-build pkgconf \
@@ -26,6 +26,7 @@ jobs:
             git clone --depth 1 --branch "$MESA_BRANCH" "$MESA_REPO" /src
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
+            python3 /w/tools/turnip/apply_wsi.py /src   # Box: draw into compositor-allocated buffers (no-op without the compositor protocol)
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
               -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
@@ -53,7 +54,7 @@ jobs:
       - name: Build Turnip in Alpine 3.22 (same release as the guest)
         run: |
           mkdir -p out
-          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -eu -c '
+          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" -v "$PWD:/w:ro" arm64v8/alpine:3.22 sh -eu -c '
             apk add --no-cache git build-base meson samurai python3 py3-mako py3-yaml flex bison
             for p in py3-packaging py3-ply py3-pycparser glslang libdrm-dev expat-dev zlib-dev zstd-dev \
                      elfutils-dev vulkan-headers spirv-tools-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers pkgconf bash; do
@@ -63,6 +64,7 @@ jobs:
             git clone --depth 1 --branch "$MESA_BRANCH" "$MESA_REPO" /src
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
+            python3 /w/tools/turnip/apply_wsi.py /src   # Box: draw into compositor-allocated buffers (no-op without the compositor protocol)
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
               -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \

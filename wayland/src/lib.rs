@@ -14,6 +14,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
+            Resource,
             protocol::{wl_buffer, wl_callback, wl_seat, wl_shm, wl_surface::WlSurface},
             Client, Display, ListeningSocket,
         },
@@ -32,6 +33,7 @@ use std::{io, os::fd::AsRawFd, path::Path, sync::Arc, time::Instant};
 #[cfg(target_os = "android")]
 mod android;
 mod gl;
+mod hw;
 
 const BACKGROUND: u32 = rgba(30, 34, 46);
 /// The same colour for the GPU renderer.
@@ -52,6 +54,8 @@ struct Window {
     px_height: usize,
     scale: usize,
     pixels: Vec<u32>,
+    /// Instead of `pixels`: a hardware buffer the client drew into, sampled by the GPU in place.
+    hw: Option<hw::HwFrame>,
     /// Identifies the window for a renderer; `generation` changes whenever `pixels` does.
     id: u64,
     generation: u64,
@@ -68,6 +72,15 @@ pub struct SceneWindow<'a> {
     pub px_width: usize,
     pub px_height: usize,
     pub pixels: &'a [u32],
+    /// Set for windows backed by a hardware buffer (then `pixels` is empty): AHardwareBuffer pointer, and whether
+    /// the texture's red and blue must be swapped.
+    pub hw: Option<(*mut std::ffi::c_void, bool)>,
+}
+
+impl Window {
+    fn has_content(&self) -> bool {
+        !self.pixels.is_empty() || self.hw.is_some()
+    }
 }
 
 struct State {
@@ -196,6 +209,12 @@ impl Server {
 
     /// Windows opened from now on are told to fill the whole screen. Used to run a desktop session
     /// (a compositor of its own) as the only window.
+    /// Offers clients buffers allocated by the compositor (box_buffers_v1). Only call when a GPU renderer draws the
+    /// scene: those buffers are sampled by the GPU and cannot be drawn by the CPU renderer.
+    pub fn enable_hw_buffers(&mut self) {
+        hw::create_global(&self.display.handle());
+    }
+
     pub fn set_fullscreen(&mut self, on: bool) {
         self.state.fullscreen = on;
     }
@@ -211,16 +230,16 @@ impl Server {
             .windows
             .iter()
             .enumerate()
-            .filter(|(_, w)| !w.pixels.is_empty())
+            .filter(|(_, w)| w.has_content())
             .map(|(index, w)| {
                 let (x, y) = self.state.origin(index);
-                SceneWindow { id: w.id, generation: w.generation, x, y, width: w.width, height: w.height, px_width: w.px_width, px_height: w.px_height, pixels: &w.pixels }
+                SceneWindow { id: w.id, generation: w.generation, x, y, width: w.width, height: w.height, px_width: w.px_width, px_height: w.px_height, pixels: &w.pixels, hw: w.hw.as_ref().map(|f| (f.ahb.ptr, f.swap)) }
             })
             .collect()
     }
 
     pub fn window_count(&self) -> usize {
-        self.state.windows.iter().filter(|w| !w.pixels.is_empty()).count()
+        self.state.windows.iter().filter(|w| w.has_content()).count()
     }
 
     /// Pointer moved to (x, y) in screen pixels. Sends enter/leave/motion to whichever window is under it.
@@ -296,6 +315,9 @@ impl Server {
         let (sw, sh) = self.state.size;
         self.frame.fill(BACKGROUND);
         for (index, win) in self.state.windows.iter().enumerate() {
+            if win.pixels.is_empty() {
+                continue;
+            }
             let (x0, y0) = self.state.origin(index);
             for row in 0..win.height {
                 let y = y0 + row as isize;
@@ -365,7 +387,7 @@ impl State {
             let win = &self.windows[index];
             let (x0, y0) = self.origin(index);
             let inside = x >= x0 as f64 && y >= y0 as f64 && x < (x0 + win.width as isize) as f64 && y < (y0 + win.height as isize) as f64;
-            (inside && !win.pixels.is_empty()).then(|| (win.toplevel.wl_surface().clone(), (x0 as f64, y0 as f64).into()))
+            (inside && win.has_content()).then(|| (win.toplevel.wl_surface().clone(), (x0 as f64, y0 as f64).into()))
         })
     }
 }
@@ -397,7 +419,29 @@ impl CompositorHandler for State {
         let window = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface);
         match buffer {
             Some(BufferAssignment::NewBuffer(buffer)) => {
+                if let Some(data) = buffer.data::<hw::BoxBufferData>() {
+                    // A hardware buffer: nothing is copied. It stays ours (unreleased) until the window shows another.
+                    match window {
+                        Some(window) if !data.ahb.ptr.is_null() => {
+                            if let Some(old) = window.hw.take() {
+                                old.buffer.release();
+                            }
+                            (window.px_width, window.px_height) = (data.ahb.width, data.ahb.height);
+                            window.scale = buffer_scale;
+                            (window.width, window.height) = (data.ahb.width / buffer_scale, data.ahb.height / buffer_scale);
+                            window.pixels = Vec::new();
+                            window.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap });
+                            window.generation += 1;
+                            self.dirty = true;
+                        }
+                        _ => buffer.release(),
+                    }
+                    return;
+                }
                 if let (Some(window), Some((width, height, pixels))) = (window, read_shm(&buffer)) {
+                    if let Some(old) = window.hw.take() {
+                        old.buffer.release();
+                    }
                     (window.px_width, window.px_height, window.pixels) = (width, height, pixels);
                     window.scale = buffer_scale;
                     (window.width, window.height) = (width / buffer_scale, height / buffer_scale);
@@ -410,6 +454,9 @@ impl CompositorHandler for State {
                 if let Some(window) = window {
                     (window.width, window.height, window.px_width, window.px_height) = (0, 0, 0, 0);
                     window.pixels.clear();
+                    if let Some(old) = window.hw.take() {
+                        old.buffer.release();
+                    }
                     window.generation += 1;
                     self.dirty = true;
                 }
@@ -436,7 +483,7 @@ impl XdgShellHandler for State {
         let surface = toplevel.wl_surface().clone();
         let id = self.next_window_id;
         self.next_window_id += 1;
-        self.windows.push(Window { toplevel, width: 0, height: 0, px_width: 0, px_height: 0, scale: 1, pixels: Vec::new(), id, generation: 0 });
+        self.windows.push(Window { toplevel, width: 0, height: 0, px_width: 0, px_height: 0, scale: 1, pixels: Vec::new(), hw: None, id, generation: 0 });
         // New windows get the keyboard, like most desktops. Clicking another window moves it.
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
