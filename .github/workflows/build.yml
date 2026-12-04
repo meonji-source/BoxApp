@@ -197,10 +197,10 @@ jobs:
           $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs Box.apk
       - name: Check the APK carries the GPU drivers (fatal)
         run: |
-          N=$(ls app/src/main/assets/drivers/*.tar.gz 2>/dev/null | wc -l)
+          N=$(ls app/src/main/assets/drivers/*.bin 2>/dev/null | wc -l)
           unzip -l Box.apk | grep "assets/drivers/" | tee /tmp/apk-drivers
-          echo "drivers in the assets folder: $N; in the APK: $(grep -c 'tar.gz' /tmp/apk-drivers)"
-          test "$(grep -c 'tar.gz' /tmp/apk-drivers)" -eq "$N" || { echo "::error::the APK is missing bundled drivers"; exit 1; }
+          echo "drivers in the assets folder: $N; in the APK: $(grep -c '\.bin' /tmp/apk-drivers)"
+          test "$(grep -c '\.bin' /tmp/apk-drivers)" -eq "$N" || { echo "::error::the APK is missing bundled drivers"; exit 1; }
           if [ "$N" -eq 0 ]; then echo "::warning::this APK has no bundled GPU drivers (no turnip-latest release)"; fi
       # archive: false uploads the file as-is (no zip); the artifact is named after the file.
       - uses: actions/upload-artifact@v7
