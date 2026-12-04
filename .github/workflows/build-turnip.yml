@@ -146,7 +146,8 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           ls -l dist
-          gh release delete turnip-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create turnip-latest dist/*.tar.gz --repo "$GITHUB_REPOSITORY" \
-            --target "${{ github.sha }}" --title "Turnip (Adreno 8xx, KGSL)" \
-            --notes "Built from whitebelyash/mesa-unified turnip/gen8. glibc = Debian trixie arm64, musl = Alpine edge arm64."
+          # Keep what earlier runs published: a failed job must not remove its archive from the release.
+          gh release view turnip-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create turnip-latest --repo "$GITHUB_REPOSITORY" --target "${{ github.sha }}" \
+              --title "Turnip (Adreno 8xx, KGSL)" --notes "Built from whitebelyash/mesa-unified turnip/gen8. glibc = Debian trixie arm64, musl = Alpine arm64."
+          gh release upload turnip-latest dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
