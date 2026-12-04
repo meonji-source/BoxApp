@@ -23,6 +23,7 @@ android {
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }   // matches Kotlin 1.9.24
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("org.apache.commons:commons-compress:1.26.2")
     implementation("org.tukaani:xz:1.9")
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))

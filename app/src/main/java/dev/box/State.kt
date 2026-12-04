@@ -1,0 +1,91 @@
+package dev.box
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** What is installed, read from the system's files. */
+data class Health(
+    val system: Boolean = false,
+    val name: String = "",
+    val alpine: Boolean = false,
+    val desktop: Boolean = false,
+    val turnip: Part = Part(),
+    val zink: Part = Part(),
+    /** Version label of the copy shipped in the APK; null when this build has none. */
+    val bundledTurnip: String? = null,
+    val bundledZink: String? = null,
+) {
+    fun part(d: Driver) = if (d == Driver.TURNIP) turnip else zink
+    fun bundled(d: Driver) = if (d == Driver.TURNIP) bundledTurnip else bundledZink
+    val ready get() = system && desktop
+    val installedCount get() = listOf(system, desktop, turnip.installed, zink.installed).count { it }
+}
+
+data class Svc(val name: String, val active: String, val sub: String, val description: String)
+
+/** Read from the device, shown on the System Info screen and the launch screen. */
+data class SysInfo(
+    val model: String = "",
+    val soc: String = "",
+    val android: String = "",
+    val kernel: String = "",
+    val cores: Int = 0,
+    val memory: String = "",
+    val storage: String = "",
+    val display: String = "",
+    val gpu: String = "",
+    val version: String = "",
+    val systemSize: String = "",
+    val freeStorage: String = "",
+)
+
+/** The launch screen runs first and boots the desktop; Setup opens only when asked for, or when nothing can boot. */
+enum class Screen { LAUNCH, SETUP }
+
+class BoxState {
+    var screen by mutableStateOf(Screen.LAUNCH)
+    var info by mutableStateOf(SysInfo())
+    var services by mutableStateOf(emptyList<Svc>())
+    var servicesOn by mutableStateOf(false)
+    var log by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var step by mutableStateOf("")
+    var progress by mutableFloatStateOf(-1f)   // -1: no known end
+    var health by mutableStateOf(Health())
+    var url by mutableStateOf("")
+    var driverUrl by mutableStateOf("")
+    var verbose by mutableStateOf(false)
+}
+
+interface BoxController {
+    val state: BoxState
+    val terminal: TerminalSession
+    val reduceMotion: Boolean
+    fun usePreset(alpine: Boolean)
+    fun installEverything()
+    fun installSystem()
+    fun pickSystemFile()
+    fun installDesktop()
+    fun installBundled(d: Driver)
+    fun pickDriver(d: Driver)
+    fun installDriverFromUrl(d: Driver)
+    fun openDriverPage()
+    fun show(command: String, fullscreen: Boolean = false)
+    fun showOpenGlTriangle()
+    /** Types [command] into the terminal. */
+    fun terminalRun(command: String)
+    /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot, 4 Android EGL, 5 Android Vulkan, 6 zero-copy buffer test. Output goes to the terminal. */
+    fun diagnostics(kind: Int)
+    fun testGpu()
+    fun startDesktop()
+    fun launchDone()
+    fun closeBox()
+    fun refreshInfo()
+    fun copyReport()
+    fun servicesToggle()
+    fun servicesRefresh()
+    fun serviceAction(verb: String, name: String)
+}
