@@ -21,6 +21,16 @@ jobs:
           $SM "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
-      - run: |
-          set -o pipefail
-          gradle :app:compileDebugKotlin --no-daemon --stacktrace 2>&1 | tail -150
+      - name: Compile
+        run: |
+          set +e
+          gradle :app:compileDebugKotlin --no-daemon --stacktrace > build.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            # Compiler errors as one annotation, readable through the API without downloading logs.
+            { grep -E '^e: ' build.log | sed 's#file:///home/runner/work/BoxApp/BoxApp/##' | head -60;
+              grep -A12 'What went wrong' build.log | head -30; } > errors.txt
+            msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' errors.txt)
+            echo "::error title=compile errors::$msg"
+          fi
+          exit $code
