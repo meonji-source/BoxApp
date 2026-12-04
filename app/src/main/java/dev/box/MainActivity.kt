@@ -23,11 +23,15 @@ private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/release
 private const val PICK_ADDON = 1
 /** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
 private fun apkAdd(pkgs: String) =
-    // fc-cache cannot write its cache here and its failing trigger makes every later apk run exit 1,
-    // so once fontconfig is present it is replaced by a no-op (fontconfig builds its cache per user instead).
+    // fc-cache cannot write its cache here; apk records the failed trigger and then ends every later run
+    // with "1 error" (exit 1). So: stub fc-cache, and count the
+    // job as done when every requested package is installed (the leftover error is only that trigger).
+    "have() { m=; for p in $pkgs; do apk info -e \$p >/dev/null 2>&1 || m=1; done; [ -z \"\$m\" ]; }; " +
     "for i in 1 2 3 4 5; do " +
     "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
-    "apk update >/dev/null 2>&1; apk add $pkgs && exit 0; echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
+    "apk update >/dev/null 2>&1; apk add $pkgs && exit 0; " +
+    "if have; then echo 'packages installed (ignoring the font-cache trigger error)'; exit 0; fi; " +
+    "echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
 
 private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
 
