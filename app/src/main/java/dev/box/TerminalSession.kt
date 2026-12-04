@@ -14,6 +14,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,7 +58,8 @@ class TerminalSession(private val ctx: Context) {
     fun start(): Boolean {
         if (running) return true
         val root = Guest.rootfs(ctx)
-        if (!File(root, "bin/sh").exists()) { print("No system installed. Install one from Setup first.\n"); return false }
+        // NOFOLLOW: on Alpine bin/sh is an absolute symlink (/bin/busybox) that only resolves inside the guest.
+        if (!Files.exists(File(root, "bin/sh").toPath(), LinkOption.NOFOLLOW_LINKS)) { print("No system installed. Install one from Setup first.\n"); return false }
         val (argv, env) = Guest.shell(ctx)
         val r = try { Pty.nativeOpen(argv.toTypedArray(), env.toTypedArray(), "/", rows, cols) } catch (e: Throwable) { null }
         if (r == null) { print("Could not open a terminal on this device.\n"); return false }
