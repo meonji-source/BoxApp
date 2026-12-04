@@ -21,7 +21,11 @@ private const val ALPINE_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.22/rele
 private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz"
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
-private const val DESKTOP_CMD = "apk add labwc foot xkeyboard-config font-dejavu weston-clients coreutils"
+/** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
+private fun apkAdd(pkgs: String) =
+    "for i in 1 2 3 4 5; do apk update >/dev/null 2>&1; apk add $pkgs && exit 0; echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
+
+private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
 
 /** The screens live in Screens.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
@@ -294,7 +298,7 @@ class MainActivity : ComponentActivity(), BoxController {
         say("Unpacked $n entries.")
         if (!File(rootfs, d.marker).exists()) throw IOException("That is not a ${d.title} build (${d.marker} is missing).")
         DriverStore.write(rootfs, d, version, source)
-        if (alpine()) { say("Installing the libraries ${d.title} needs"); run("apk add ${DriverStore.ALPINE_PACKAGES}") }
+        if (alpine()) { say("Installing the libraries ${d.title} needs"); run(apkAdd(DriverStore.ALPINE_PACKAGES)) }
     }
 
     private fun requireAlpine() {
