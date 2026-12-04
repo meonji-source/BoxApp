@@ -93,7 +93,7 @@ patch("wsi_common_wayland.c", [
      "   case WSI_WL_BUFFER_BOX:\n      loader_wayland_wrap_buffer(&image->wayland_buffer, image->box_buffer);\n      break;\n\n   case WSI_WL_BUFFER_NATIVE: {\n      assert(display->wl_dmabuf);\n"),
     ("      if (wsi_device->has_import_memory_host &&\n          !(WSI_DEBUG & WSI_DEBUG_NOSHM)) {",
      "      int box_stride = 0;\n      if (wsi_wl_surface->display->box_buffers)\n         box_stride = wsi_wl_box_stride(wsi_wl_surface->display, pCreateInfo->imageExtent.width,\n                                        pCreateInfo->imageExtent.height);\n"
-     "      if (box_stride > 0) {\n         buffer_type = WSI_WL_BUFFER_BOX;\n         cpu_image_params.alloc_dmabuf = wsi_wl_alloc_image_box;\n         cpu_image_params.linear_stride = box_stride;\n"
+     "      if (box_stride > 0) {\n         fprintf(stderr, \"box: window buffers shared with the compositor (zero-copy, row %d bytes)\\n\", box_stride);\n         buffer_type = WSI_WL_BUFFER_BOX;\n         cpu_image_params.alloc_dmabuf = wsi_wl_alloc_image_box;\n         cpu_image_params.linear_stride = box_stride;\n"
      "      } else if (wsi_device->has_import_memory_host &&\n          !(WSI_DEBUG & WSI_DEBUG_NOSHM)) {"),
 ])
 print("patched", root)
