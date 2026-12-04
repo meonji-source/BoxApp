@@ -34,7 +34,7 @@ class TerminalEmulatorTest {
         val e = emu(); e.feedText("abc\u001b[2D\u001b[P")
         assertEquals("ac", e.row(0))
         e.feedText("\u001b[@X")
-        assertEquals("Xac", e.row(0))
+        assertEquals("aXc", e.row(0))
     }
 
     @Test fun colours() {
@@ -59,7 +59,7 @@ class TerminalEmulatorTest {
     }
 
     @Test fun alternateScreenRestoresTheNormalOne() {
-        val e = emu(); e.feedText("main\u001b[?1049h\u001b[2JALT")
+        val e = emu(); e.feedText("main\u001b[?1049h\u001b[2J\u001b[HALT")
         assertEquals("ALT", e.row(0)); assertTrue(e.altScreen)
         e.feedText("\u001b[?1049l")
         assertEquals("main", e.row(0)); assertTrue(!e.altScreen)

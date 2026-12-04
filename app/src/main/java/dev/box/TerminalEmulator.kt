@@ -305,7 +305,7 @@ class TerminalEmulator(cols: Int, rows: Int, private val respond: (String) -> Un
         val gone = screen[top]
         System.arraycopy(screen, top + 1, screen, top, bottom - top)
         screen[bottom] = Line(cols).also { l -> if (bg != 0) for (i in 0 until cols) l.bg[i] = bg }
-        if (keep && top == 0 && primary == null) {
+        if (keep && top == 0 && bottom == rows - 1 && primary == null) {
             scrollback.addLast(gone)
             while (scrollback.size > MAX_SCROLLBACK) scrollback.removeFirst()
         }
