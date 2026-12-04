@@ -30,25 +30,35 @@ first, which erases the installed system. Anyone with this repo can sign with th
 private before publishing the app or the repo.
 
 ## Set up and use
-Open **Home**. It lists four components, each marked *Installed*, *Ready* or *Not installed*:
-- **System** (Alpine 3.22) and **Desktop** (labwc, foot, fonts)
-- **Turnip** (Vulkan on the Adreno 825) and **Zink** (OpenGL on top of Vulkan)
+Box starts like a PC. A normal launch plays the start-up screen (a cube tumbles around the outline of a bigger cube,
+the faces fill in with little cubes, the Box turns a face to the screen) with a short report of the device and the
+installed pieces, then **boots the desktop**. Tap to skip the animation. Back from the desktop closes Box.
 
-Tap **Install everything**. It installs whatever is missing, in order: the system (the only download), the desktop,
-then both GPU drivers. The drivers are bundled in the APK (CI downloads them from the `turnip-latest` release when it
-builds), so there is no browser step. When the desktop is installed, **Start desktop** plays a short animation (a cube tumbles around the outline of a bigger cube, the faces fill in with little cubes, the Box turns a face to the screen and it zooms into the desktop)
-(skipped when the system animation scale is off, or tap to skip) and opens the desktop.
+**Setup** is a BIOS-style configuration screen. It opens only when you ask for it: press **F2** or hold **both volume
+keys** during the start-up screen. If nothing can boot yet (no system, or no desktop) Setup opens by itself. Leaving
+Setup (**F10**, Esc, or the Exit tab) boots the desktop right away. Setup has nothing to save: installs and driver
+updates apply as you make them.
 
-**Update a driver:** tap its card. The page shows what is installed (version and source: bundled, file or link),
-the bundled copy for comparison, and these ways to update it: **Downloaded file**, **Link** to an archive, or the
-**Download page** (the repo is private, so the app cannot fetch the release itself). **Reinstall bundled** goes back
-to the shipped copy. Turnip and Zink update separately.
-
-**Tools** has the command runner, the demos (Terminal, Vulkan cube, OpenGL triangle, Moving shapes, Flower, Input
-test), **Test the GPU**, diagnostics, and under **Advanced** another system (Debian is untested) or your own image URL.
+Tabs (arrow keys or touch; the tab block and rows animate on a change, unless the system animation scale is off):
+- **Install** (only without a system): Alpine 3.22 (download), an image file or an image link. It then installs the
+  desktop and both GPU drivers.
+- **System Info**: model, SoC, Android, kernel, CPU cores, memory, storage, display, GPU, Box version, installed
+  components, supervisor state. **Copy report** puts it on the clipboard for bug reports.
+- **Components**: System, Desktop, Turnip (Vulkan) and Zink (OpenGL), each *Installed*, *Ready* or *Not installed*
+  with version and source. **F9 Install everything** installs whatever is missing, in order (the system is the only
+  download). The drivers are bundled in the APK (CI downloads them from the `turnip-latest` release when it builds).
+  Open a driver for **Reinstall bundled copy**, **Update from file**, **Update from link** or **Open download page**;
+  Turnip and Zink update separately.
+- **Tools**: quick commands (System info, GPU check, Test the GPU) that run in the Terminal tab, Run on screen,
+  the demos, Diagnostics, and Advanced (another system: Debian is untested, a link, or a file).
+- **Terminal**: a real interactive shell inside the system on a pseudo-terminal (colours, vim, htop, Ctrl+C, window
+  resize, scrollback). On-screen keys for Esc, Tab, Ctrl, arrows, `|`, `/`, `~`, `-`, Paste and Copy. Alt+Left and
+  Alt+Right switch tab. Shift+PageUp/PageDown scroll back; dragging scrolls too.
+- **Services**: the `boxd` supervisor and its units.
+- **Exit**: Exit and start desktop, Close Box, Install everything.
 
 A new system replaces the old one only after it unpacks completely, and it removes the desktop and drivers with it;
-run **Install everything** again afterwards.
+Install everything puts them back.
 
 ## GPU drivers (experimental)
 1. Actions -> **build-turnip** -> Run workflow. It publishes release `turnip-latest` with Turnip (musl and glibc) and
@@ -61,7 +71,7 @@ run **Install everything** again afterwards.
    shows the tests work but says nothing about the Adreno.
 
 The musl driver is built on Alpine edge but runs on 3.22, so a later driver build could stop loading there.
-Space Grotesk (the app font, SIL OFL) is in `app/src/main/res/font`; its licence is in `licenses/`.
+VT323 (the app font, SIL OFL) is in `app/src/main/res/font`; its licence is in `licenses/`.
 
 ## Wayland screen (experimental)
 Step 1 of showing Linux apps on screen. The compositor is in `wayland/` (Rust, Smithay).
