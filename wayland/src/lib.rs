@@ -519,7 +519,8 @@ impl State {
         let (sw, sh) = self.size;
         let win = &self.windows[index].content;
         let step = index as isize * 32;
-        ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
+        // Centred, but never with the top-left corner (title bar, menus) pushed off the screen.
+        (((sw as isize - win.width as isize) / 2 + step).max(0), ((sh as isize - win.height as isize) / 2 + step).max(0))
     }
 
     /// What window `index` shows, bottom to top: its own surface and its subsurfaces.
@@ -597,6 +598,14 @@ impl CompositorHandler for State {
             Some(BufferAssignment::NewBuffer(buffer)) => content.attach(&buffer, buffer_scale),
             Some(BufferAssignment::Removed) => content.detach(),
             None => {}
+        }
+        // A window bigger than the screen (a browser's saved size, a wide dialog) is asked to fit it.
+        let (screen_w, screen_h) = self.size;
+        let (width, height) = (window.content.width, window.content.height);
+        if surface == &root && (width > screen_w || height > screen_h) {
+            let fit = (width.min(screen_w) as i32, height.min(screen_h) as i32);
+            window.toplevel.with_pending_state(|state| state.size = Some(fit.into()));
+            window.toplevel.send_pending_configure();
         }
         // A commit with no buffer can still move a subsurface or reorder the stack.
         self.dirty = true;
