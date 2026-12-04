@@ -34,3 +34,15 @@ jobs:
             echo "::error title=compile errors::$msg"
           fi
           exit $code
+      - name: Unit tests
+        run: |
+          set +e
+          gradle :app:testDebugUnitTest --no-daemon > test.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            { grep -E 'FAILED|AssertionError|expected:|Exception' test.log | head -40;
+              grep -A12 'What went wrong' test.log | head -20; } > terrors.txt
+            msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' terrors.txt)
+            echo "::error title=unit tests::$msg"
+          fi
+          exit $code
