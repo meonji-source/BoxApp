@@ -37,6 +37,9 @@ const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_FLOAT: u32 = 0x1406;
 const GL_TRIANGLE_STRIP: u32 = 5;
+const GL_BLEND: u32 = 0x0BE2;
+const GL_ONE: u32 = 1;
+const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
 
 #[cfg_attr(target_os = "android", link(name = "EGL"))]
@@ -83,6 +86,8 @@ extern "C" {
     fn glViewport(x: i32, y: i32, w: i32, h: i32);
     fn glClearColor(r: f32, g: f32, b: f32, a: f32);
     fn glClear(mask: u32);
+    fn glEnable(cap: u32);
+    fn glBlendFunc(src: u32, dst: u32);
     fn glCreateShader(kind: u32) -> u32;
     fn glShaderSource(shader: u32, count: i32, source: *const *const c_char, length: *const i32);
     fn glCompileShader(shader: u32);
@@ -112,8 +117,9 @@ extern "C" {
 
 const VERTEX: &str = "attribute vec2 pos; uniform vec4 rect; varying vec2 uv;
 void main() { gl_Position = vec4(mix(rect.x, rect.z, pos.x), mix(rect.y, rect.w, pos.y), 0.0, 1.0); uv = pos; }";
-const FRAGMENT: &str = "precision mediump float; varying vec2 uv; uniform sampler2D tex; uniform float swap;
-void main() { vec3 c = texture2D(tex, uv).rgb; gl_FragColor = vec4(swap > 0.5 ? c.bgr : c, 1.0); }";
+// Shared-memory surfaces carry premultiplied alpha (window shadows, translucent terminals); hardware buffers are opaque.
+const FRAGMENT: &str = "precision mediump float; varying vec2 uv; uniform sampler2D tex; uniform float swap; uniform float opaque;
+void main() { vec4 t = texture2D(tex, uv); vec3 c = swap > 0.5 ? t.bgr : t.rgb; gl_FragColor = vec4(c, opaque > 0.5 ? 1.0 : t.a); }";
 
 struct Texture {
     id: u32,
@@ -128,6 +134,7 @@ pub struct Gl {
     context: Ptr,
     rect: i32,
     swap: i32,
+    opaque: i32,
     textures: HashMap<u64, Texture>,
     hw: Option<HwExt>,
     hw_textures: HashMap<usize, HwTexture>,
@@ -202,7 +209,7 @@ impl Gl {
                 eglDestroySurface(display, surface);
                 return Err("EGL: no OpenGL ES 2 context".into());
             }
-            let mut gl = Gl { display, surface, context, rect: 0, swap: 0, textures: HashMap::new(), hw: load_ext(), hw_textures: HashMap::new(), frame: 0 };
+            let mut gl = Gl { display, surface, context, rect: 0, swap: 0, opaque: 0, textures: HashMap::new(), hw: load_ext(), hw_textures: HashMap::new(), frame: 0 };
             let program = glCreateProgram();
             glAttachShader(program, compile(GL_VERTEX_SHADER, VERTEX)?);
             glAttachShader(program, compile(GL_FRAGMENT_SHADER, FRAGMENT)?);
@@ -215,6 +222,7 @@ impl Gl {
             glUseProgram(program);
             gl.rect = glGetUniformLocation(program, c"rect".as_ptr());
             gl.swap = glGetUniformLocation(program, c"swap".as_ptr());
+            gl.opaque = glGetUniformLocation(program, c"opaque".as_ptr());
             glUniform1i(glGetUniformLocation(program, c"tex".as_ptr()), 0);
             // One unit square, drawn as a strip; the vertex shader places it.
             static CORNERS: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -236,6 +244,8 @@ impl Gl {
             glViewport(0, 0, w, h);
             glClearColor(background[0], background[1], background[2], 1.0);
             glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
             let live: Vec<u64> = scene.iter().map(|s| s.id).collect();
             self.textures.retain(|id, texture| {
@@ -269,12 +279,14 @@ impl Gl {
                     entry.seen = frame;
                     glBindTexture(GL_TEXTURE_2D, entry.id);
                     glUniform1f(self.swap, if swap { 1.0 } else { 0.0 });
+                    glUniform1f(self.opaque, 1.0);
                     let (lw, lh) = (logical.0 as f32, logical.1 as f32);
                     glUniform4f(self.rect, window.x as f32 / lw * 2.0 - 1.0, 1.0 - window.y as f32 / lh * 2.0, (window.x as f32 + window.width as f32) / lw * 2.0 - 1.0, 1.0 - (window.y as f32 + window.height as f32) / lh * 2.0);
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                     continue;
                 }
                 glUniform1f(self.swap, 0.0);
+                glUniform1f(self.opaque, 0.0);
                 let texture = self.textures.entry(window.id).or_insert_with(|| {
                     let mut id = 0;
                     glGenTextures(1, &mut id);

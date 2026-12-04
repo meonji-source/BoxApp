@@ -13,7 +13,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason},
+            backend::{ClientData, ClientId, DisconnectReason, ObjectId},
             Resource,
             protocol::{wl_buffer, wl_callback, wl_seat, wl_shm, wl_surface::WlSurface},
             Client, Display, ListeningSocket,
@@ -22,13 +22,16 @@ use smithay::{
     utils::{Point, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
-        compositor::{with_states, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes},
+        compositor::{
+            get_parent, with_states, with_surface_tree_upward, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
+        },
         output::OutputHandler,
         shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState},
         shm::{with_buffer_contents, ShmHandler, ShmState},
     },
 };
-use std::{io, os::fd::AsRawFd, path::Path, sync::Arc, time::Instant};
+use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time::Instant};
 
 #[cfg(target_os = "android")]
 mod android;
@@ -44,8 +47,13 @@ const fn rgba(r: u8, g: u8, b: u8) -> u32 {
     u32::from_le_bytes([r, g, b, 255])
 }
 
-struct Window {
-    toplevel: ToplevelSurface,
+/// Like `rgba`, with the alpha of a premultiplied Argb8888 pixel.
+const fn rgba_a(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    u32::from_le_bytes([r, g, b, a])
+}
+
+/// What one surface shows: its size, and either its pixels or a hardware buffer.
+struct Content {
     /// Size in the compositor's logical coordinates (buffer pixels / scale).
     width: usize,
     height: usize,
@@ -53,12 +61,76 @@ struct Window {
     px_width: usize,
     px_height: usize,
     scale: usize,
+    /// Premultiplied RGBA, memory order R, G, B, A.
     pixels: Vec<u32>,
     /// Instead of `pixels`: a hardware buffer the client drew into, sampled by the GPU in place.
     hw: Option<hw::HwFrame>,
-    /// Identifies the window for a renderer; `generation` changes whenever `pixels` does.
+    /// Identifies the surface for a renderer; `generation` changes whenever `pixels` does.
     id: u64,
     generation: u64,
+}
+
+impl Content {
+    fn new(id: u64) -> Content {
+        Content { width: 0, height: 0, px_width: 0, px_height: 0, scale: 1, pixels: Vec::new(), hw: None, id, generation: 0 }
+    }
+
+    fn has_content(&self) -> bool {
+        !self.pixels.is_empty() || self.hw.is_some()
+    }
+
+    fn drop_hw(&mut self) {
+        if let Some(old) = self.hw.take() {
+            old.buffer.release();
+        }
+    }
+
+    /// The surface committed a new buffer. A shared-memory buffer is copied (and released at once); a hardware
+    /// buffer is kept, unreleased, until the surface shows another.
+    fn attach(&mut self, buffer: &wl_buffer::WlBuffer, scale: usize) {
+        if let Some(data) = buffer.data::<hw::BoxBufferData>() {
+            if data.ahb.ptr.is_null() {
+                buffer.release();
+                return;
+            }
+            self.drop_hw();
+            (self.px_width, self.px_height) = (data.ahb.width, data.ahb.height);
+            self.scale = scale;
+            (self.width, self.height) = (data.ahb.width / scale, data.ahb.height / scale);
+            self.pixels = Vec::new();
+            self.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap });
+            self.generation += 1;
+            return;
+        }
+        if let Some((width, height, pixels)) = read_shm(buffer) {
+            self.drop_hw();
+            (self.px_width, self.px_height, self.pixels) = (width, height, pixels);
+            self.scale = scale;
+            (self.width, self.height) = (width / scale, height / scale);
+            self.generation += 1;
+        }
+        buffer.release(); // we copied it, so the client may reuse it
+    }
+
+    /// The surface committed no buffer: it shows nothing.
+    fn detach(&mut self) {
+        (self.width, self.height, self.px_width, self.px_height) = (0, 0, 0, 0);
+        self.pixels.clear();
+        self.drop_hw();
+        self.generation += 1;
+    }
+}
+
+/// A subsurface (a child surface drawn on top of or beneath its parent, like the page area of a browser).
+struct Sub {
+    surface: WlSurface,
+    content: Content,
+}
+
+struct Window {
+    toplevel: ToplevelSurface,
+    content: Content,
+    subs: HashMap<ObjectId, Sub>,
 }
 
 /// One window as a renderer sees it: where it goes (logical coordinates) and its pixels (RGBA).
@@ -79,7 +151,7 @@ pub struct SceneWindow<'a> {
 
 impl Window {
     fn has_content(&self) -> bool {
-        !self.pixels.is_empty() || self.hw.is_some()
+        self.content.has_content()
     }
 }
 
@@ -197,6 +269,13 @@ impl Server {
     pub fn tick(&mut self) -> io::Result<bool> {
         let before = self.state.windows.len();
         self.state.windows.retain(|w| w.toplevel.alive());
+        for window in &mut self.state.windows {
+            let before = window.subs.len();
+            window.subs.retain(|_, sub| sub.surface.is_alive());
+            if window.subs.len() != before {
+                self.state.dirty = true;
+            }
+        }
         let changed = self.state.dirty || before != self.state.windows.len();
         self.state.dirty = false;
         let time = self.started.elapsed().as_millis() as u32;
@@ -224,16 +303,13 @@ impl Server {
         self.state.size
     }
 
-    /// The windows to draw, bottom to top.
+    /// The surfaces to draw, bottom to top: each window, then its subsurfaces in stacking order.
     pub fn scene(&self) -> Vec<SceneWindow<'_>> {
-        self.state
-            .windows
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.has_content())
-            .map(|(index, w)| {
-                let (x, y) = self.state.origin(index);
-                SceneWindow { id: w.id, generation: w.generation, x, y, width: w.width, height: w.height, px_width: w.px_width, px_height: w.px_height, pixels: &w.pixels, hw: w.hw.as_ref().map(|f| (f.ahb.ptr, f.swap)) }
+        (0..self.state.windows.len())
+            .flat_map(|index| self.state.layers(index))
+            .map(|l| {
+                let c = l.content;
+                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap)) }
             })
             .collect()
     }
@@ -265,7 +341,7 @@ impl Server {
         let pointer = self.state.pointer.clone();
         if pressed {
             let (x, y) = self.state.pointer_pos;
-            let target = self.state.window_at(x, y).map(|(surface, _)| surface);
+            let target = self.state.window_at(x, y).map(|(surface, _)| root_surface(&surface));
             if let Some(keyboard) = self.state.seat.get_keyboard() {
                 keyboard.set_focus(&mut self.state, target, serial);
             }
@@ -301,9 +377,9 @@ impl Server {
 
     /// Screen rectangle (x, y, width, height) of the topmost window, for tests.
     pub fn top_window_rect(&self) -> Option<(isize, isize, usize, usize)> {
-        let index = self.state.windows.iter().rposition(|w| !w.pixels.is_empty())?;
+        let index = self.state.windows.iter().rposition(|w| !w.content.pixels.is_empty())?;
         let (x, y) = self.state.origin(index);
-        Some((x, y, self.state.windows[index].width, self.state.windows[index].height))
+        Some((x, y, self.state.windows[index].content.width, self.state.windows[index].content.height))
     }
 
     fn time(&self) -> u32 {
@@ -314,44 +390,61 @@ impl Server {
     fn draw(&mut self) {
         let (sw, sh) = self.state.size;
         self.frame.fill(BACKGROUND);
-        for (index, win) in self.state.windows.iter().enumerate() {
-            if win.pixels.is_empty() {
-                continue;
-            }
-            let (x0, y0) = self.state.origin(index);
-            for row in 0..win.height {
-                let y = y0 + row as isize;
-                if y < 0 || y >= sh as isize {
-                    continue;
-                }
-                let skip = (-x0).max(0) as usize;
-                let left = x0.max(0) as usize;
-                if skip >= win.width || left >= sw {
-                    continue;
-                }
-                let len = (win.width - skip).min(sw - left);
-                let target = y as usize * sw + left;
-                if win.scale == 1 {
-                    let source = row * win.width + skip;
-                    self.frame[target..target + len].copy_from_slice(&win.pixels[source..source + len]);
-                } else {
-                    // Picture drawn at a higher scale: take every scale-th pixel.
-                    let source = row * win.scale * win.px_width;
-                    for i in 0..len {
-                        self.frame[target + i] = win.pixels[source + (skip + i) * win.scale];
-                    }
-                }
+        for index in 0..self.state.windows.len() {
+            for layer in self.state.layers(index) {
+                blit(&mut self.frame, (sw, sh), layer.content, layer.x, layer.y);
             }
         }
     }
 }
 
+/// Draws one surface's pixels onto the frame at (x0, y0), blending by its (premultiplied) alpha.
+/// Surfaces held in hardware buffers are only drawn by the GPU renderer.
+fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0: isize) {
+    if c.pixels.is_empty() {
+        return;
+    }
+    for row in 0..c.height {
+        let y = y0 + row as isize;
+        if y < 0 || y >= sh as isize {
+            continue;
+        }
+        let skip = (-x0).max(0) as usize;
+        let left = x0.max(0) as usize;
+        if skip >= c.width || left >= sw {
+            continue;
+        }
+        let len = (c.width - skip).min(sw - left);
+        let target = y as usize * sw + left;
+        // A picture drawn at a higher scale: take every scale-th pixel.
+        let source = row * c.scale * c.px_width;
+        for i in 0..len {
+            let src = c.pixels[source + (skip + i) * c.scale];
+            let alpha = src >> 24;
+            frame[target + i] = if alpha == 255 { src } else { over(src, frame[target + i], alpha) };
+        }
+    }
+}
+
+/// Premultiplied `src` over `dst` (both R, G, B, A in memory order), `alpha` being src's alpha 0..=255.
+fn over(src: u32, dst: u32, alpha: u32) -> u32 {
+    let inv = 255 - alpha;
+    let channel = |shift: u32| {
+        let s = (src >> shift) & 255;
+        let d = (dst >> shift) & 255;
+        (s + d * inv / 255).min(255) << shift
+    };
+    channel(0) | channel(8) | channel(16) | (255 << 24)
+}
+
 /// Copies a shared-memory buffer into tightly packed, opaque RGBA. None for unsupported or inconsistent buffers.
 fn read_shm(buffer: &wl_buffer::WlBuffer) -> Option<(usize, usize, Vec<u32>)> {
     with_buffer_contents(buffer, |ptr, len, data| {
-        if !matches!(data.format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888) {
-            return None;
-        }
+        let has_alpha = match data.format {
+            wl_shm::Format::Argb8888 => true,
+            wl_shm::Format::Xrgb8888 => false,
+            _ => return None,
+        };
         let (width, height) = (usize::try_from(data.width).ok()?, usize::try_from(data.height).ok()?);
         let (stride, offset) = (usize::try_from(data.stride).ok()?, usize::try_from(data.offset).ok()?);
         let row_bytes = width.checked_mul(4)?;
@@ -364,7 +457,7 @@ fn read_shm(buffer: &wl_buffer::WlBuffer) -> Option<(usize, usize, Vec<u32>)> {
             // SAFETY: the range was checked against the pool length above. The client can still
             // write to the memory while we copy, which at worst tears the picture.
             let bytes = unsafe { std::slice::from_raw_parts(ptr.add(offset + row * stride), row_bytes) };
-            pixels.extend(bytes.chunks_exact(4).map(|p| rgba(p[2], p[1], p[0])));
+            pixels.extend(bytes.chunks_exact(4).map(|p| if has_alpha { rgba_a(p[2], p[1], p[0], p[3]) } else { rgba(p[2], p[1], p[0]) }));
         }
         Some((width, height, pixels))
     })
@@ -372,22 +465,79 @@ fn read_shm(buffer: &wl_buffer::WlBuffer) -> Option<(usize, usize, Vec<u32>)> {
     .flatten()
 }
 
+/// One surface of a window with where it goes on the screen.
+struct Layer<'a> {
+    surface: WlSurface,
+    content: &'a Content,
+    x: isize,
+    y: isize,
+}
+
+/// A window's surface tree, bottom to top, with each surface's offset from the window's own surface.
+fn surface_stack(root: &WlSurface) -> Vec<(WlSurface, (i32, i32))> {
+    let mut out = Vec::new();
+    let location = |states: &smithay::wayland::compositor::SurfaceData| {
+        let loc = states.cached_state.get::<SubsurfaceCachedState>().current().location;
+        (loc.x, loc.y)
+    };
+    with_surface_tree_upward(
+        root,
+        (0, 0),
+        |_, states, &(px, py)| {
+            let (x, y) = location(states);
+            TraversalAction::DoChildren((px + x, py + y))
+        },
+        |surface, states, &(px, py)| {
+            let (x, y) = location(states);
+            out.push((surface.clone(), (px + x, py + y)));
+        },
+        |_, _, _| true,
+    );
+    out
+}
+
+/// The window's own surface that clients commit to, which may be a subsurface's parent chain's root.
+fn root_surface(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
+}
+
 impl State {
     /// Top-left corner of window `index` on the screen.
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
-        let win = &self.windows[index];
+        let win = &self.windows[index].content;
         let step = index as isize * 32;
         ((sw as isize - win.width as isize) / 2 + step, (sh as isize - win.height as isize) / 2 + step)
     }
 
-    /// The topmost window under (x, y), with the window's origin (what smithay needs as the focus location).
+    /// What window `index` shows, bottom to top: its own surface and its subsurfaces.
+    fn layers(&self, index: usize) -> Vec<Layer<'_>> {
+        let win = &self.windows[index];
+        if !win.has_content() {
+            return Vec::new();
+        }
+        let (x0, y0) = self.origin(index);
+        let root = win.toplevel.wl_surface();
+        surface_stack(root)
+            .into_iter()
+            .filter_map(|(surface, (dx, dy))| {
+                let content = if &surface == root { &win.content } else { &win.subs.get(&surface.id())?.content };
+                content.has_content().then(|| Layer { surface, content, x: x0 + dx as isize, y: y0 + dy as isize })
+            })
+            .collect()
+    }
+
+    /// The topmost surface under (x, y), with that surface's origin (what smithay needs as the focus location).
     fn window_at(&self, x: f64, y: f64) -> Option<(WlSurface, Point<f64, smithay::utils::Logical>)> {
         (0..self.windows.len()).rev().find_map(|index| {
-            let win = &self.windows[index];
-            let (x0, y0) = self.origin(index);
-            let inside = x >= x0 as f64 && y >= y0 as f64 && x < (x0 + win.width as isize) as f64 && y < (y0 + win.height as isize) as f64;
-            (inside && win.has_content()).then(|| (win.toplevel.wl_surface().clone(), (x0 as f64, y0 as f64).into()))
+            self.layers(index).into_iter().rev().find_map(|l| {
+                let inside = x >= l.x as f64 && y >= l.y as f64 && x < (l.x + l.content.width as isize) as f64 && y < (l.y + l.content.height as isize) as f64;
+                inside.then(|| (l.surface, (l.x as f64, l.y as f64).into()))
+            })
         })
     }
 }
@@ -416,53 +566,32 @@ impl CompositorHandler for State {
             }
         }
 
-        let window = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface);
+        // Which window does this surface belong to? A subsurface belongs to the window of its root surface.
+        let root = root_surface(surface);
+        let Some(window) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &root) else {
+            // Cursor images and other surfaces we do not draw yet: let the client reuse the buffer.
+            if let Some(BufferAssignment::NewBuffer(buffer)) = buffer {
+                buffer.release();
+            }
+            return;
+        };
+        let content = if surface == &root {
+            &mut window.content
+        } else {
+            let new_id = self.next_window_id;
+            let sub = window.subs.entry(surface.id()).or_insert_with(|| Sub { surface: surface.clone(), content: Content::new(new_id) });
+            if sub.content.id == new_id {
+                self.next_window_id += 1;
+            }
+            &mut sub.content
+        };
         match buffer {
-            Some(BufferAssignment::NewBuffer(buffer)) => {
-                if let Some(data) = buffer.data::<hw::BoxBufferData>() {
-                    // A hardware buffer: nothing is copied. It stays ours (unreleased) until the window shows another.
-                    match window {
-                        Some(window) if !data.ahb.ptr.is_null() => {
-                            if let Some(old) = window.hw.take() {
-                                old.buffer.release();
-                            }
-                            (window.px_width, window.px_height) = (data.ahb.width, data.ahb.height);
-                            window.scale = buffer_scale;
-                            (window.width, window.height) = (data.ahb.width / buffer_scale, data.ahb.height / buffer_scale);
-                            window.pixels = Vec::new();
-                            window.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap });
-                            window.generation += 1;
-                            self.dirty = true;
-                        }
-                        _ => buffer.release(),
-                    }
-                    return;
-                }
-                if let (Some(window), Some((width, height, pixels))) = (window, read_shm(&buffer)) {
-                    if let Some(old) = window.hw.take() {
-                        old.buffer.release();
-                    }
-                    (window.px_width, window.px_height, window.pixels) = (width, height, pixels);
-                    window.scale = buffer_scale;
-                    (window.width, window.height) = (width / buffer_scale, height / buffer_scale);
-                    window.generation += 1;
-                    self.dirty = true;
-                }
-                buffer.release(); // we copied it, so the client may reuse it
-            }
-            Some(BufferAssignment::Removed) => {
-                if let Some(window) = window {
-                    (window.width, window.height, window.px_width, window.px_height) = (0, 0, 0, 0);
-                    window.pixels.clear();
-                    if let Some(old) = window.hw.take() {
-                        old.buffer.release();
-                    }
-                    window.generation += 1;
-                    self.dirty = true;
-                }
-            }
+            Some(BufferAssignment::NewBuffer(buffer)) => content.attach(&buffer, buffer_scale),
+            Some(BufferAssignment::Removed) => content.detach(),
             None => {}
         }
+        // A commit with no buffer can still move a subsurface or reorder the stack.
+        self.dirty = true;
     }
 }
 
@@ -483,7 +612,7 @@ impl XdgShellHandler for State {
         let surface = toplevel.wl_surface().clone();
         let id = self.next_window_id;
         self.next_window_id += 1;
-        self.windows.push(Window { toplevel, width: 0, height: 0, px_width: 0, px_height: 0, scale: 1, pixels: Vec::new(), hw: None, id, generation: 0 });
+        self.windows.push(Window { toplevel, content: Content::new(id), subs: HashMap::new() });
         // New windows get the keyboard, like most desktops. Clicking another window moves it.
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
