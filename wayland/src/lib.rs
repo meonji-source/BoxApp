@@ -23,7 +23,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            get_parent, with_states, with_surface_tree_upward, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            get_parent, send_surface_state, with_states, with_surface_tree_upward, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
         },
         output::OutputHandler,
@@ -165,6 +165,9 @@ struct State {
     shm: ShmState,
     data_device: DataDeviceState,
     display_handle: DisplayHandle,
+    /// The one output, and its integer scale: every surface is told it is on it (wl_surface.enter, preferred scale).
+    output: Output,
+    scale: i32,
     seat_state: SeatState<State>,
     seat: Seat<State>,
     pointer: PointerHandle<State>,
@@ -216,12 +219,23 @@ impl Server {
         // (point XKB_CONFIG_ROOT at the installed system's /usr/share/X11/xkb before calling).
         seat.add_keyboard(XkbConfig::default(), 400, 30)
             .map_err(|e| io::Error::other(format!("keyboard layout unavailable ({e}); install xkeyboard-config")))?;
+        let output = Output::new(
+            "box-0".into(),
+            PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Box".into(), model: "Android".into() },
+        );
+        output.create_global::<State>(&dh);
+        let mode = Mode { size: (physical_w as i32, physical_h as i32).into(), refresh: 60_000 };
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(scale as i32)), Some((0, 0).into()));
+        output.set_preferred(mode);
+
         let state = State {
             compositor: CompositorState::new::<State>(&dh),
             xdg: XdgShellState::new::<State>(&dh),
             shm: ShmState::new::<State>(&dh, vec![]),
             data_device: DataDeviceState::new::<State>(&dh),
             display_handle: dh.clone(),
+            output: output.clone(),
+            scale: scale as i32,
             seat_state,
             seat,
             pointer,
@@ -233,15 +247,6 @@ impl Server {
             next_window_id: 1,
             fullscreen: false,
         };
-        let output = Output::new(
-            "box-0".into(),
-            PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Box".into(), model: "Android".into() },
-        );
-        output.create_global::<State>(&dh);
-        let mode = Mode { size: (physical_w as i32, physical_h as i32).into(), refresh: 60_000 };
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(scale as i32)), Some((0, 0).into()));
-        output.set_preferred(mode);
-
         // A socket left behind by a killed app would make bind fail.
         let _ = std::fs::remove_file(socket_path);
         let socket = ListeningSocket::bind_absolute(socket_path.to_path_buf()).map_err(io::Error::other)?;
@@ -514,6 +519,12 @@ fn root_surface(surface: &WlSurface) -> WlSurface {
 }
 
 impl State {
+    /// Tells a surface which output it is on and the scale to draw at; clients (browsers) size their buffers by it.
+    fn announce_surface(&self, surface: &WlSurface) {
+        self.output.enter(surface);
+        with_states(surface, |data| send_surface_state(surface, data, self.scale, Transform::Normal));
+    }
+
     /// Top-left corner of window `index` on the screen.
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
@@ -584,6 +595,7 @@ impl CompositorHandler for State {
             }
             return;
         };
+        let mut created = false;
         let content = if surface == &root {
             &mut window.content
         } else {
@@ -591,6 +603,7 @@ impl CompositorHandler for State {
             let sub = window.subs.entry(surface.id()).or_insert_with(|| Sub { surface: surface.clone(), content: Content::new(new_id) });
             if sub.content.id == new_id {
                 self.next_window_id += 1;
+                created = true;
             }
             &mut sub.content
         };
@@ -606,6 +619,9 @@ impl CompositorHandler for State {
             let fit = (width.min(screen_w) as i32, height.min(screen_h) as i32);
             window.toplevel.with_pending_state(|state| state.size = Some(fit.into()));
             window.toplevel.send_pending_configure();
+        }
+        if created {
+            self.announce_surface(surface);
         }
         // A commit with no buffer can still move a subsurface or reorder the stack.
         self.dirty = true;
@@ -630,6 +646,7 @@ impl XdgShellHandler for State {
         let id = self.next_window_id;
         self.next_window_id += 1;
         self.windows.push(Window { toplevel, content: Content::new(id), subs: HashMap::new() });
+        self.announce_surface(&surface);
         // New windows get the keyboard, like most desktops. Clicking another window moves it.
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
