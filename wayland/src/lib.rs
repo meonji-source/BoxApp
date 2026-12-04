@@ -2,7 +2,7 @@
 //! This file has no Android code, so it can be run and tested on any Linux machine.
 
 use smithay::{
-    delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
@@ -16,7 +16,7 @@ use smithay::{
             backend::{ClientData, ClientId, DisconnectReason, ObjectId},
             Resource,
             protocol::{wl_buffer, wl_callback, wl_seat, wl_shm, wl_surface::WlSurface},
-            Client, Display, ListeningSocket,
+            Client, Display, DisplayHandle, ListeningSocket,
         },
     },
     utils::{Point, Serial, Transform, SERIAL_COUNTER},
@@ -28,6 +28,10 @@ use smithay::{
         },
         output::OutputHandler,
         shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState},
+        selection::{
+            data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
+            SelectionHandler,
+        },
         shm::{with_buffer_contents, ShmHandler, ShmState},
     },
 };
@@ -159,6 +163,8 @@ struct State {
     compositor: CompositorState,
     xdg: XdgShellState,
     shm: ShmState,
+    data_device: DataDeviceState,
+    display_handle: DisplayHandle,
     seat_state: SeatState<State>,
     seat: Seat<State>,
     pointer: PointerHandle<State>,
@@ -214,6 +220,8 @@ impl Server {
             compositor: CompositorState::new::<State>(&dh),
             xdg: XdgShellState::new::<State>(&dh),
             shm: ShmState::new::<State>(&dh, vec![]),
+            data_device: DataDeviceState::new::<State>(&dh),
+            display_handle: dh.clone(),
             seat_state,
             seat,
             pointer,
@@ -637,7 +645,25 @@ impl SeatHandler for State {
     fn seat_state(&mut self) -> &mut SeatState<State> {
         &mut self.seat_state
     }
+
+    // The clipboard follows the keyboard: the focused window's client may read the selection.
+    fn focus_changed(&mut self, seat: &Seat<State>, focused: Option<&WlSurface>) {
+        set_data_device_focus(&self.display_handle, seat, focused.and_then(|surface| surface.client()));
+    }
 }
+
+// Clipboard and drag and drop between clients (GTK needs the global to set up its seat at all). Clients
+// exchange the data themselves; the compositor only introduces them.
+impl SelectionHandler for State {
+    type SelectionUserData = ();
+}
+impl DataDeviceHandler for State {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device
+    }
+}
+impl ClientDndGrabHandler for State {}
+impl ServerDndGrabHandler for State {}
 impl BufferHandler for State {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
 }
@@ -653,3 +679,4 @@ delegate_xdg_shell!(State);
 delegate_shm!(State);
 delegate_output!(State);
 delegate_seat!(State);
+delegate_data_device!(State);
