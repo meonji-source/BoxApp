@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Writes drivers.json next to the bundled driver archives: file name and Mesa version of each.
+The archives are renamed to <name>.bin (see below).
 
 usage: manifest.py <dir containing turnip-musl-aarch64.tar.gz and mesa-zink-musl-aarch64.tar.gz>
 The version is read from the shared libraries inside the archive; if none is found it is left empty.
@@ -29,7 +30,11 @@ def main(d):
     for key, (name, hints) in DRIVERS.items():
         p = os.path.join(d, name)
         if os.path.exists(p):
-            out[key] = {"file": name, "version": version_of(p, hints), "bytes": os.path.getsize(p)}
+            version = version_of(p, hints)
+            # The Android build unpacks and renames assets ending in .gz, so ship them under a neutral name.
+            shipped = name + ".bin"
+            os.replace(p, os.path.join(d, shipped))
+            out[key] = {"file": shipped, "version": version, "bytes": os.path.getsize(os.path.join(d, shipped))}
     json.dump(out, open(os.path.join(d, "drivers.json"), "w"), indent=1)
     print(json.dumps(out, indent=1))
 

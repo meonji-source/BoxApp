@@ -14,10 +14,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v4
       - name: Build Turnip in Debian trixie
         run: |
           mkdir -p out
-          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/debian:trixie bash -eu -c '
+          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" -v "$PWD:/w:ro" arm64v8/debian:trixie bash -eu -c '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends git ca-certificates build-essential meson ninja-build pkgconf \
@@ -26,6 +27,7 @@ jobs:
             git clone --depth 1 --branch "$MESA_BRANCH" "$MESA_REPO" /src
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
+            python3 /w/tools/turnip/apply_wsi.py /src   # Box: draw into compositor-allocated buffers (no-op without the compositor protocol)
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
               -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
@@ -50,10 +52,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v4
       - name: Build Turnip in Alpine 3.22 (same release as the guest)
         run: |
           mkdir -p out
-          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" arm64v8/alpine:3.22 sh -eu -c '
+          docker run --rm -e MESA_REPO -e MESA_BRANCH -v "$PWD/out:/out" -v "$PWD:/w:ro" arm64v8/alpine:3.22 sh -eu -c '
             apk add --no-cache git build-base meson samurai python3 py3-mako py3-yaml flex bison
             for p in py3-packaging py3-ply py3-pycparser glslang libdrm-dev expat-dev zlib-dev zstd-dev \
                      elfutils-dev vulkan-headers spirv-tools-dev wayland-dev wayland-protocols linux-headers bsd-compat-headers pkgconf bash; do
@@ -63,6 +66,7 @@ jobs:
             git clone --depth 1 --branch "$MESA_BRANCH" "$MESA_REPO" /src
             cd /src
             git log -1 --format="mesa source: %h %cs %s"; cat VERSION
+            python3 /w/tools/turnip/apply_wsi.py /src   # Box: draw into compositor-allocated buffers (no-op without the compositor protocol)
             meson setup build -Dbuildtype=release -Dprefix=/opt/turnip \
               -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=wayland \
               -Dllvm=disabled -Dopengl=false -Degl=disabled -Dgbm=disabled -Dglx=disabled \
@@ -142,7 +146,8 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           ls -l dist
-          gh release delete turnip-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create turnip-latest dist/*.tar.gz --repo "$GITHUB_REPOSITORY" \
-            --target "${{ github.sha }}" --title "Turnip (Adreno 8xx, KGSL)" \
-            --notes "Built from whitebelyash/mesa-unified turnip/gen8. glibc = Debian trixie arm64, musl = Alpine edge arm64."
+          # Keep what earlier runs published: a failed job must not remove its archive from the release.
+          gh release view turnip-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create turnip-latest --repo "$GITHUB_REPOSITORY" --target "${{ github.sha }}" \
+              --title "Turnip (Adreno 8xx, KGSL)" --notes "Built from whitebelyash/mesa-unified turnip/gen8. glibc = Debian trixie arm64, musl = Alpine arm64."
+          gh release upload turnip-latest dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"

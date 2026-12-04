@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="box_buffers_v1">
+  <copyright>Box. GPL-3.0-or-later.</copyright>
+  <description summary="window buffers allocated by the compositor">
+    The compositor allocates window buffers (Android hardware buffers) and shares them as dma-bufs, so a GPU
+    driver that can import dma-bufs draws straight into memory the compositor's GPU reads. No copy is made.
+    Pixels are 4 bytes each, in the byte order of the wl_shm format given at creation (argb8888 or xrgb8888).
+    The client must finish all drawing (GPU included) before it commits a buffer.
+  </description>
+  <interface name="box_buffers_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="get_stride">
+      <description summary="ask the row size buffers of this size get"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+    <event name="stride">
+      <description summary="bytes per row (0: buffers of this size cannot be made)"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="bytes" type="int"/>
+    </event>
+    <request name="create_buffer">
+      <description summary="make a buffer; buffer_fd follows for it"/>
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="format" type="uint" summary="wl_shm format"/>
+    </request>
+    <event name="buffer_fd">
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+      <arg name="fd" type="fd"/>
+      <arg name="stride_bytes" type="int"/>
+      <arg name="size" type="int"/>
+    </event>
+  </interface>
+</protocol>

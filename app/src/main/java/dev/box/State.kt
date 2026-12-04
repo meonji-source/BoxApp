@@ -77,7 +77,7 @@ interface BoxController {
     fun showOpenGlTriangle()
     /** Types [command] into the terminal. */
     fun terminalRun(command: String)
-    /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot. Output goes to the terminal. */
+    /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot, 4 Android EGL, 5 Android Vulkan, 6 zero-copy buffer test. Output goes to the terminal. */
     fun diagnostics(kind: Int)
     fun testGpu()
     fun startDesktop()

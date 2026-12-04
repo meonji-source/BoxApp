@@ -8,7 +8,10 @@ glslang -V --vn spv -o /tmp/compute.spv.h tests/gpu/compute.comp
 gcc -O2 -Wall -I/tmp tests/gpu/gputest_vk.c -o out/libgputest_vk.so -lvulkan
 gcc -O2 -Wall tests/gpu/gputest_gl.c -o out/libgputest_gl.so -lEGL -lGLESv2
 gcc -O2 -Wall -shared -fPIC tests/gpu/sigdump.c -o out/libgputest_sigdump.so
-chmod 755 out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
+gcc -O2 -Wall -I/tmp tests/gpu/dmabuf_vk.c -o out/libgputest_dmabuf.so -lvulkan
+gcc -O2 -Wall -I/tmp tests/gpu/ahb_client.c -o out/libgputest_ahbclient.so -lvulkan
+gcc -O2 -Wall tests/gpu/dmaheap.c -o out/libgputest_dmaheap.so
+chmod 755 out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
 export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
 out/libgputest_vk.so
 LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink out/libgputest_gl.so

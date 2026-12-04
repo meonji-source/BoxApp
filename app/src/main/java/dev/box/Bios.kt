@@ -576,7 +576,7 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
             out.add(Head("More"))
             out.add(Entry("Diagnostics", "Show ▸", Kind.Dim, "Probes and benchmarks. Their output prints in the Terminal tab.", !s.busy) {
                 fun d(n: Int) = { c.diagnostics(n); ui.tab(T_TERMINAL) }
-                ui.popup(Menu("Diagnostics", "", listOf(Option("Probe device", d(0)), Option("Seccomp trap speed", d(1)), Option("Benchmark proot syscalls", d(2)), Option("Benchmark native vs proot", d(3)), Option("Cancel") {})))
+                ui.popup(Menu("Diagnostics", "", listOf(Option("Probe device", d(0)), Option("Android EGL extensions (dma-buf)", d(4)), Option("Android Vulkan extensions (dma-buf)", d(5)), Option("Zero-copy buffer test", d(6)), Option("Seccomp trap speed", d(1)), Option("Benchmark proot syscalls", d(2)), Option("Benchmark native vs proot", d(3)), Option("Cancel") {})))
             })
             out.add(Entry("Advanced", "Show ▸", Kind.Dim, "Install another system, or your own image. This replaces the current system.", !s.busy) {
                 ui.popup(Menu("Install another system", "Replaces the current system.", listOf(

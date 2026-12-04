@@ -23,7 +23,19 @@ private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
 private const val PICK_SYSTEM = 2
-private const val DESKTOP_CMD = "apk add labwc foot xkeyboard-config font-dejavu weston-clients coreutils"
+/** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
+private fun apkAdd(pkgs: String) =
+    // fc-cache cannot write its cache here; apk records the failed trigger and then ends every later run
+    // with "1 error" (exit 1). So: stub fc-cache, and count the
+    // job as done when every requested package is installed (the leftover error is only that trigger).
+    "have() { m=; for p in $pkgs; do apk info -e \$p >/dev/null 2>&1 || m=1; done; [ -z \"\$m\" ]; }; " +
+    "for i in 1 2 3 4 5; do " +
+    "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
+    "apk update >/dev/null 2>&1; apk add $pkgs && exit 0; " +
+    "if have; then echo 'packages installed (ignoring the font-cache trigger error)'; exit 0; fi; " +
+    "echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
+
+private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
 
 /** The screens live in Bios.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
@@ -253,13 +265,53 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun terminalRun(command: String) { terminal.run(command) }
 
-    override fun diagnostics(kind: Int) = termTask(if (kind < 2) "Probing..." else "Benchmarking...") {
+    override fun diagnostics(kind: Int) = termTask(if (kind == 2 || kind == 3) "Benchmarking..." else "Probing...") {
         when (kind) {
             0 -> say(probe())
             1 -> say(probe2())
             2 -> { requireSystem(); bench() }
-            else -> { requireSystem(); bench3() }
+            3 -> { requireSystem(); bench3() }
+            4 -> eglInfo()
+            5 -> androidVulkan()
+            else -> zeroCopy()
         }
+    }
+
+    private fun androidVulkan() {
+        val exe = File(applicationInfo.nativeLibraryDir, "libvkprobe.so")
+        if (!exe.exists()) { say("libvkprobe.so missing from this build"); return }
+        val p = ProcessBuilder(exe.path).redirectErrorStream(true).start()
+        p.inputStream.bufferedReader().forEachLine { say(it) }
+        say("exit ${p.waitFor()}")
+    }
+
+
+    // Android allocates a hardware buffer and hands it to the Linux GPU driver, which draws into it; Android then reads it back.
+    private fun zeroCopy() {
+        requireSystem()
+        val server = File(applicationInfo.nativeLibraryDir, "libahbserver.so")
+        if (!server.exists()) { say("libahbserver.so missing from this build"); return }
+        val shm = File(cacheDir, "shm").apply { mkdirs() }
+        val sock = File(shm, "ahb.sock")
+        val p = ProcessBuilder(server.path, sock.path).redirectErrorStream(true).start()
+        val reader = Thread { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } }.also { it.start() }
+        for (i in 0 until 50) { if (sock.exists()) break; Thread.sleep(100) }
+        run("/nb/libgputest_ahbclient.so /dev/shm/ahb.sock")
+        reader.join(20000)
+        say("android side exit ${if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) p.exitValue() else "timeout"}")
+        p.destroy()
+    }
+
+    private fun eglInfo() {
+        val d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
+        val v = IntArray(2)
+        android.opengl.EGL14.eglInitialize(d, v, 0, v, 1)
+        val ext = android.opengl.EGL14.eglQueryString(d, android.opengl.EGL14.EGL_EXTENSIONS).split(' ').filter { it.isNotBlank() }
+        say("EGL ${v[0]}.${v[1]}, ${ext.size} extensions")
+        for (k in listOf("EGL_EXT_image_dma_buf_import", "EGL_EXT_image_dma_buf_import_modifiers", "EGL_ANDROID_image_native_buffer",
+            "EGL_KHR_image_base", "EGL_ANDROID_native_fence_sync", "EGL_KHR_fence_sync", "EGL_EXT_protected_content"))
+            say("  ${if (k in ext) "yes" else "NO "} $k")
+        say("all: " + ext.joinToString(" "))
     }
 
     override fun copyReport() {
@@ -324,7 +376,7 @@ class MainActivity : ComponentActivity(), BoxController {
         say("Unpacked $n entries.")
         if (!File(rootfs, d.marker).exists()) throw IOException("That is not a ${d.title} build (${d.marker} is missing).")
         DriverStore.write(rootfs, d, version, source)
-        if (alpine()) { say("Installing the libraries ${d.title} needs"); run("apk add ${DriverStore.ALPINE_PACKAGES}") }
+        if (alpine()) { say("Installing the libraries ${d.title} needs"); run(apkAdd(DriverStore.ALPINE_PACKAGES)) }
     }
 
     private fun requireAlpine() {
