@@ -42,7 +42,10 @@ data class SysInfo(
 )
 
 /** The launch screen runs first and boots the desktop; Setup opens only when asked for, or when nothing can boot. */
-enum class Screen { LAUNCH, SETUP }
+enum class Screen { LAUNCH, SETUP, INSTALLER }
+
+/** Where the installer gets the Linux system from. */
+enum class InstallSource { ALPINE, FILE, LINK }
 
 class BoxState {
     var screen by mutableStateOf(Screen.LAUNCH)
@@ -56,6 +59,8 @@ class BoxState {
     var progress by mutableFloatStateOf(-1f)   // -1: no known end
     var health by mutableStateOf(Health())
     var url by mutableStateOf("")
+    /** Name of the image file chosen in the installer; empty until one is picked. */
+    var mediaName by mutableStateOf("")
     var driverUrl by mutableStateOf("")
     var profile by mutableStateOf(Profile())
     /** True while a password is waiting to be applied; the password itself is never kept in the UI state. */
@@ -74,6 +79,14 @@ interface BoxController {
     /** Applies hostname, timezone, user and password to the installed system. */
     fun applyAccount()
     fun installSystem()
+    /** The guided installer: opens it, leaves it for Setup, and picks the image file it installs from. */
+    fun openInstaller()
+    fun closeInstaller()
+    fun pickInstallMedia()
+    /** Installs the system from [source], sets up the account, installs the desktop and the chosen GPU [drivers]. */
+    fun runInstall(source: InstallSource, drivers: Set<Driver>)
+    /** Back to the start-up screen, which boots the desktop. */
+    fun restart()
     fun pickSystemFile()
     fun installDesktop()
     fun installBundled(d: Driver)

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -23,6 +24,7 @@ private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
 private const val PICK_SYSTEM = 2
+private const val PICK_MEDIA = 3
 /** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
 private fun apkAdd(pkgs: String) =
     // fc-cache cannot write its cache here; apk records the failed trigger and then ends every later run
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity(), BoxController {
     private var counting = false
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
+    private var mediaUri: Uri? = null           // the image file chosen in the installer
     private val rootfs get() = Guest.rootfs(this)
 
     private fun say(s: String) {
@@ -197,6 +200,57 @@ class MainActivity : ComponentActivity(), BoxController {
         }
         runOnUiThread { state.progress = 1f; state.step = "Done" }
         say("All set.")
+    }
+
+    // ---- The guided installer ----
+
+    override fun openInstaller() { state.screen = Screen.INSTALLER }
+
+    override fun closeInstaller() { state.screen = Screen.SETUP }
+
+    /** The finished install boots like any other launch: the start-up screen, then the desktop. */
+    override fun restart() { setupRequested = false; state.screen = Screen.LAUNCH }
+
+    override fun pickInstallMedia() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        runCatching { startActivityForResult(i, PICK_MEDIA) }.onFailure { toast("No file picker found on this device") }
+    }
+
+    private fun displayName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment ?: "image"
+
+    /** Like Install everything, but always from a fresh system, and only the drivers that were chosen. */
+    override fun runInstall(source: InstallSource, drivers: Set<Driver>) {
+        var fileOpen: (() -> InputStream)? = null
+        if (source == InstallSource.FILE) {
+            val uri = mediaUri
+            if (uri == null) { toast("Choose an image file first"); return }
+            fileOpen = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
+        }
+        val link = if (source == InstallSource.LINK) state.url.trim() else ALPINE_URL
+        if (link.isEmpty()) { toast("Paste a link first"); return }
+        val open = fileOpen
+        state.log = ""
+        task("Installing Box...") {
+            val plan = ArrayList<Pair<String, () -> Unit>>()
+            plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
+            plan.add("Account" to { applyProfile() })
+            plan.add("Desktop" to { run(DESKTOP_CMD) })
+            for (d in Driver.values()) {
+                if (d !in drivers) continue
+                if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; skipped."); continue }
+                plan.add(d.title to { installDriver(d) })
+            }
+            plan.forEachIndexed { i, (label, work) ->
+                runOnUiThread { state.step = "Step ${i + 1} of ${plan.size}: $label"; state.progress = i / plan.size.toFloat() }
+                work()
+            }
+            runOnUiThread { state.progress = 1f; state.step = "Done" }
+            say("All set.")
+        }
     }
 
     override fun setProfile(p: Profile) {
@@ -396,6 +450,7 @@ class MainActivity : ComponentActivity(), BoxController {
         val open = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
         when (request) {
             PICK_SYSTEM -> everything(open)
+            PICK_MEDIA -> { mediaUri = uri; state.mediaName = displayName(uri) }
             PICK_ADDON -> { val d = pendingDriver; task("Installing ${d.title}...") { installDriver(d, "file", open) } }
         }
     }

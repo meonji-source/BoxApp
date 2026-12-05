@@ -219,7 +219,11 @@ private const val T_EXIT = "Exit"
 fun BoxApp(c: BoxController) {
     BoxTheme {
         Box(Modifier.fillMaxSize().background(Night)) {
-            if (c.state.screen == Screen.LAUNCH) LaunchScreen(c) else SetupShell(c)
+            when (c.state.screen) {
+                Screen.LAUNCH -> LaunchScreen(c)
+                Screen.SETUP -> SetupShell(c)
+                Screen.INSTALLER -> InstallerScreen(c)
+            }
         }
     }
 }
@@ -561,6 +565,9 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
         T_INSTALL -> {
             out.add(Line("No system found.", Kind.Warn))
             out.add(Line("Box needs a Linux system before it can start the desktop.", Kind.Dim))
+            out.add(Head("Guided installer"))
+            out.add(Entry("Start the installer", "[Enter]  recommended", Kind.Ok,
+                "Walks you through it: where the system comes from, keyboard, account, timezone, desktop and GPU drivers. Then it installs everything and asks you to restart.", !s.busy) { c.openInstaller() })
             out.add(Head("Install a system"))
             out.add(Entry("Alpine Linux 3.22  (recommended)", "download · needs Wi-Fi", Kind.Plain,
                 "Downloads Alpine Linux 3.22 for arm64, unpacks it, sets up the account below, then installs the desktop and both GPU drivers. The drivers are already in the app.\n\nSet the account first if you want one. Keep Box open until it finishes.",
