@@ -71,6 +71,8 @@ while [ $try -le 4 ]; do
   echo "plasmashell try $try failed, starting it again" >>/tmp/plasma-retry.log
   cp /tmp/plasma.log /tmp/plasma.try$try.log
   kill $PL 2>/dev/null; sleep 2
+  # A failed start can save a layout with no panel in it, and the next start would reuse it.
+  rm -f "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
   try=$((try + 1))
 done
 wait $KWIN
