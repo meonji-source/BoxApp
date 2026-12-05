@@ -97,6 +97,17 @@ jobs:
           echo "labwc exit code $?"; cat /tmp/labwc.log
           set -e
           if grep -q -E "ERROR|Assertion|Aborted" /tmp/labwc.log; then echo "::error::labwc failed to start under proot"; exit 1; fi
+      # apk makes hard links (gcc, binutils, tzdata ...) and Qt/KDE save files with rename; under proot's
+      # --link2symlink these failed on a device ("Failed to create ...: No such file or directory").
+      - name: Hard links and renames under proot
+        continue-on-error: true
+        run: |
+          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
+          gcc -static -O2 tools/proot/link_test.c -o "$R/l"
+          cp /etc/resolv.conf "$R/etc/resolv.conf"
+          echo "== link test (app options)"; out/libproot.so --link2symlink -0 -r "$R" -w /root /l || true
+          echo "== apk add build-base (app options)"
+          out/libproot.so --link2symlink -0 -r "$R" -w /root /sbin/apk add build-base 2>&1 | grep -E "ERROR|errors|OK:" | head -20 || true
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
