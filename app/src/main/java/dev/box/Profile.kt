@@ -16,7 +16,7 @@ object ProfileRules {
     private val TZ = Regex("[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}")
 
     fun hostname(s: String): String =
-        s.trim().lowercase().replace(Regex("[^a-z0-9-]"), "").trim('-').take(63).ifEmpty { "box" }
+        s.trim().lowercase().replace(Regex("[\\s_]+"), "-").replace(Regex("[^a-z0-9-]"), "").trim('-').take(63).ifEmpty { "box" }
 
     /** A Linux login name: starts with a letter or underscore, then letters, digits, `_` or `-`. */
     fun username(s: String): String {

@@ -7,7 +7,7 @@ import org.junit.Test
 
 class ProfileRulesTest {
     @Test fun hostnameKeepsLettersDigitsAndHyphens() {
-        assertEquals("my-pad8", ProfileRules.hostname("  My Pad_8!! "))
+        assertEquals("my-pad-8", ProfileRules.hostname("  My Pad_8!! "))
         assertEquals("box", ProfileRules.hostname("???"))
         assertEquals("box", ProfileRules.hostname("---"))
         assertEquals(63, ProfileRules.hostname("a".repeat(100)).length)
