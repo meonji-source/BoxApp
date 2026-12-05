@@ -72,6 +72,10 @@ impl Window {
 /// Input from the UI thread, applied on the compositor thread.
 enum Input {
     Motion(f64, f64),
+    /// Movement of a captured mouse, in logical pixels.
+    Relative(f64, f64),
+    /// Android has started or stopped capturing the mouse.
+    Capture(bool),
     Button(u32, bool),
     Axis(f64, f64),
     Key(u32, bool),
@@ -89,6 +93,8 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
     while let Ok(event) = queue.try_recv() {
         match event {
             Input::Motion(x, y) => server.pointer_motion(x, y),
+            Input::Relative(dx, dy) => server.pointer_relative(dx, dy),
+            Input::Capture(on) => server.set_captured(on),
             Input::Button(code, pressed) => server.pointer_button(code, pressed),
             Input::Axis(dx, dy) => server.pointer_axis(dx, dy),
             Input::Key(code, pressed) => server.key(code, pressed),
@@ -209,6 +215,18 @@ fn send(handle: jlong, event: Input) {
 #[no_mangle]
 pub extern "system" fn Java_dev_box_WaylandActivity_nativeMotion<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, x: f32, y: f32) {
     send(handle, Input::Motion(x as f64, y as f64));
+}
+
+/// Movement (dx, dy) of a captured mouse, in compositor pixels (screen pixels divided by the scale).
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeRelative<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
+    send(handle, Input::Relative(dx as f64, dy as f64));
+}
+
+/// Tells the compositor that the mouse is now (or no longer) captured, so motion arrives as `nativeRelative`.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeCapture<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, on: jboolean) {
+    send(handle, Input::Capture(on != 0));
 }
 
 #[no_mangle]

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -255,6 +256,16 @@ class MainActivity : ComponentActivity(), BoxController {
     }
 
     override fun closeBox() = finishAffinity()
+
+    override fun onResume() {
+        super.onResume()
+        state.keyCapture = KeyGrabService.enabled(this)   // may have been changed in Settings
+    }
+
+    override fun openKeyCaptureSettings() {
+        toast("Turn on \"Box key capture\"")
+        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }.onFailure { toast("Open Settings > Accessibility") }
+    }
 
     // OpenGL goes through Zink (OpenGL on top of Vulkan).
     override fun showOpenGlTriangle() {

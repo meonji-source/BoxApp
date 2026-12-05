@@ -599,6 +599,9 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
             out.add(Entry("Moving shapes", "[Enter]", help = "Software-drawn test window.") { c.show("weston-simple-shm") })
             out.add(Entry("Flower", "[Enter]", help = "Software-drawn test window.") { c.show("weston-flower") })
             out.add(Entry("Input test", "[Enter]", help = "Shows keyboard and touch events.") { c.show("stdbuf -oL weston-eventdemo") })
+            out.add(Head("Input"))
+            out.add(Entry("Keyboard capture", if (s.keyCapture) "[On]" else "[Off]", if (s.keyCapture) Kind.Ok else Kind.Warn,
+                "Lets the desktop receive Alt+Tab and the Windows key instead of Android. Turn on \"Box key capture\" in Accessibility settings (if it is greyed out: App info, the three dots, Allow restricted settings). In the desktop, Ctrl+Alt+G captures the mouse for games and releases it.") { c.openKeyCaptureSettings() })
             out.add(Head("More"))
             out.add(Entry("Diagnostics", "Show ▸", Kind.Dim, "Probes and benchmarks. Their output prints in the Terminal tab.", !s.busy) {
                 fun d(n: Int) = { c.diagnostics(n); ui.tab(T_TERMINAL) }
