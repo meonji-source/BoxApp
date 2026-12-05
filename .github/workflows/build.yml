@@ -106,8 +106,12 @@ jobs:
           gcc -static -O2 tools/proot/link_test.c -o "$R/l"
           cp /etc/resolv.conf "$R/etc/resolv.conf"
           echo "== link test (app options)"; out/libproot.so --link2symlink -0 -r "$R" -w /root /l || true
+          gcc -static -O2 tools/proot/apk_like_test.c -o "$R/a"
+          echo "== apk-like hard link sequence"; out/libproot.so --link2symlink -0 -r "$R" -w /root /a || true
+          echo "== files left in /d/bin"; ls -la "$R/d/bin" || true
           echo "== apk add build-base (app options)"
           out/libproot.so --link2symlink -0 -r "$R" -w /root /sbin/apk add build-base 2>&1 | grep -E "ERROR|errors|OK:" | head -20 || true
+          echo "== left in usr/bin"; ls -la "$R/usr/bin" | grep -E " (ar|as|nm|ld|\\.apk.*|\\.l2s.*ar.*)( |$)" | head -20 || true
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
