@@ -102,6 +102,8 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
     // Bind before returning, so the client can connect as soon as it is launched.
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);
+    // A red ring where the compositor thinks the pointer is: a finger leaves no cursor, and this shows input offsets.
+    server.show_pointer(true);
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     let gpu = Arc::new(AtomicBool::new(false));

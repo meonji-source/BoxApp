@@ -213,6 +213,8 @@ impl ClientData for ClientState {
 }
 
 pub struct Server {
+    /// A small ring drawn where the compositor believes the pointer is (for finding input offsets).
+    marker: Option<Vec<u32>>,
     display: Display<State>,
     socket: ListeningSocket,
     state: State,
@@ -276,7 +278,7 @@ impl Server {
         // A socket left behind by a killed app would make bind fail.
         let _ = std::fs::remove_file(socket_path);
         let socket = ListeningSocket::bind_absolute(socket_path.to_path_buf()).map_err(io::Error::other)?;
-        Ok(Server { display, socket, state, frame: vec![BACKGROUND; width * height], started: Instant::now(), _output: output })
+        Ok(Server { marker: None, display, socket, state, frame: vec![BACKGROUND; width * height], started: Instant::now(), _output: output })
     }
 
     /// Waits up to `timeout_ms` for client traffic and handles it.
@@ -352,7 +354,30 @@ impl Server {
                 let c = l.content;
                 SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap)) }
             })
+            .chain(self.marker.as_ref().map(|px| {
+                let (x, y) = self.state.pointer_pos;
+                SceneWindow { id: u64::MAX, generation: 0, x: x as isize - 12, y: y as isize - 12, width: 25, height: 25, px_width: 25, px_height: 25, pixels: px, hw: None }
+            }))
             .collect()
+    }
+
+    /// Draw a ring at the pointer position on top of everything (GPU renderer only).
+    pub fn show_pointer(&mut self, on: bool) {
+        const SIZE: usize = 25;
+        self.marker = on.then(|| {
+            let mut px = vec![0u32; SIZE * SIZE];
+            let c = (SIZE / 2) as f32;
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+                    if (9.0..=12.0).contains(&d) || d <= 1.5 {
+                        px[y * SIZE + x] = rgba_a(255, 40, 40, 255);
+                    }
+                }
+            }
+            px
+        });
+        self.state.dirty = true;
     }
 
     pub fn window_count(&self) -> usize {
@@ -363,6 +388,9 @@ impl Server {
     pub fn pointer_motion(&mut self, x: f64, y: f64) {
         let (sw, sh) = self.state.size;
         self.state.pointer_pos = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
+        if self.marker.is_some() {
+            self.state.dirty = true;
+        }
         if self.state.drag() {
             return;
         }
