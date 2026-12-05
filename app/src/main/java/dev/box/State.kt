@@ -2,6 +2,7 @@ package dev.box
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -42,7 +43,10 @@ data class SysInfo(
 )
 
 /** The launch screen runs first and boots the desktop; Setup opens only when asked for, or when nothing can boot. */
-enum class Screen { LAUNCH, SETUP }
+enum class Screen { LAUNCH, SETUP, INSTALLER }
+
+/** Where the installer gets the Linux system from. */
+enum class InstallSource { ALPINE, FILE, LINK }
 
 class BoxState {
     var screen by mutableStateOf(Screen.LAUNCH)
@@ -56,7 +60,14 @@ class BoxState {
     var progress by mutableFloatStateOf(-1f)   // -1: no known end
     var health by mutableStateOf(Health())
     var url by mutableStateOf("")
+    /** Name of the image file chosen in the installer; empty until one is picked. */
+    var mediaName by mutableStateOf("")
+    /** How the last install ended: 0 running or not started, 1 finished, -1 failed. Set by the job, not guessed from the log. */
+    var installResult by mutableIntStateOf(0)
     var driverUrl by mutableStateOf("")
+    var profile by mutableStateOf(Profile())
+    /** True while a password is waiting to be applied; the password itself is never kept in the UI state. */
+    var passwordSet by mutableStateOf(false)
     var verbose by mutableStateOf(false)
 }
 
@@ -66,7 +77,19 @@ interface BoxController {
     val reduceMotion: Boolean
     fun usePreset(alpine: Boolean)
     fun installEverything()
+    fun setProfile(p: Profile)
+    fun setPassword(pw: String)
+    /** Applies hostname, timezone, user and password to the installed system. */
+    fun applyAccount()
     fun installSystem()
+    /** The guided installer: opens it, leaves it for Setup, and picks the image file it installs from. */
+    fun openInstaller()
+    fun closeInstaller()
+    fun pickInstallMedia()
+    /** Installs the system from [source], sets up the account, installs the desktop and the chosen GPU [drivers]. */
+    fun runInstall(source: InstallSource, drivers: Set<Driver>)
+    /** Back to the start-up screen, which boots the desktop. */
+    fun restart()
     fun pickSystemFile()
     fun installDesktop()
     fun installBundled(d: Driver)

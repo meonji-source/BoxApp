@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -23,6 +24,7 @@ private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
 private const val PICK_SYSTEM = 2
+private const val PICK_MEDIA = 3
 /** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
 private fun apkAdd(pkgs: String) =
     // fc-cache cannot write its cache here; apk records the failed trigger and then ends every later run
@@ -50,9 +52,12 @@ class MainActivity : ComponentActivity(), BoxController {
     private var setupRequested = false      // F2 or both volume keys during launch
     private val held = HashSet<Int>()
     private var rootBytes: Long? = null
+    private var password = ""              // typed in Setup, used once, never stored
+    private val prefs by lazy { getSharedPreferences("box", MODE_PRIVATE) }
     private var counting = false
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
+    private var mediaUri: Uri? = null           // the image file chosen in the installer
     private val rootfs get() = Guest.rootfs(this)
 
     private fun say(s: String) {
@@ -118,6 +123,9 @@ class MainActivity : ComponentActivity(), BoxController {
         window.navigationBarColor = 0xFF0E1A1A.toInt()
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = 0
+        state.profile = ProfileRules.clean(Profile(
+            prefs.getString("hostname", "") ?: "", prefs.getString("username", "") ?: "",
+            prefs.getString("timezone", "") ?: "", prefs.getString("keyboard", "") ?: ""))
         refreshStatus()
         refreshInfo()
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
@@ -178,6 +186,7 @@ class MainActivity : ComponentActivity(), BoxController {
         val fresh = system != null || !installed()   // a new system starts empty, so everything after it is needed
         val plan = ArrayList<Pair<String, () -> Unit>>()
         if (fresh) plan.add("Linux system" to { if (system != null) installFrom(system) else install(state.url.trim().ifEmpty { ALPINE_URL }) })
+        if (fresh) plan.add("Account" to { applyProfile() })
         if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { run(DESKTOP_CMD) })
         for (d in Driver.values()) {
             if (!fresh && File(rootfs, d.marker).exists()) continue
@@ -191,6 +200,96 @@ class MainActivity : ComponentActivity(), BoxController {
         }
         runOnUiThread { state.progress = 1f; state.step = "Done" }
         say("All set.")
+    }
+
+    // ---- The guided installer ----
+
+    override fun openInstaller() { state.screen = Screen.INSTALLER }
+
+    override fun closeInstaller() { state.screen = Screen.SETUP }
+
+    /** The finished install boots like any other launch: the start-up screen, then the desktop. */
+    override fun restart() { setupRequested = false; state.screen = Screen.LAUNCH }
+
+    override fun pickInstallMedia() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        runCatching { startActivityForResult(i, PICK_MEDIA) }.onFailure { toast("No file picker found on this device") }
+    }
+
+    private fun displayName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment ?: "image"
+
+    /** Like Install everything, but always from a fresh system, and only the drivers that were chosen. */
+    override fun runInstall(source: InstallSource, drivers: Set<Driver>) {
+        var fileOpen: (() -> InputStream)? = null
+        if (source == InstallSource.FILE) {
+            val uri = mediaUri
+            if (uri == null) { toast("Choose an image file first"); return }
+            fileOpen = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
+        }
+        val link = if (source == InstallSource.LINK) state.url.trim() else ALPINE_URL
+        if (link.isEmpty()) { toast("Paste a link first"); return }
+        val open = fileOpen
+        state.log = ""
+        state.installResult = 0
+        task("Installing Box...") {
+          try {
+            val plan = ArrayList<Pair<String, () -> Unit>>()
+            plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
+            plan.add("Account" to { applyProfile() })
+            plan.add("Desktop" to { run(DESKTOP_CMD) })
+            for (d in Driver.values()) {
+                if (d !in drivers) continue
+                if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; skipped."); continue }
+                plan.add(d.title to { installDriver(d) })
+            }
+            plan.forEachIndexed { i, (label, work) ->
+                runOnUiThread { state.step = "Step ${i + 1} of ${plan.size}: $label"; state.progress = i / plan.size.toFloat() }
+                work()
+            }
+            runOnUiThread { state.progress = 1f; state.step = "Done"; state.installResult = 1 }
+            say("All set.")
+          } catch (e: Throwable) {
+            runOnUiThread { state.installResult = -1 }
+            throw e   // task() prints it in the log
+          }
+        }
+    }
+
+    override fun setProfile(p: Profile) {
+        val c = ProfileRules.clean(p)
+        state.profile = c
+        prefs.edit().putString("hostname", c.hostname).putString("username", c.username)
+            .putString("timezone", c.timezone).putString("keyboard", c.keyboard).apply()
+    }
+
+    override fun setPassword(pw: String) { password = pw; state.passwordSet = pw.isNotEmpty() }
+
+    override fun applyAccount() = task("Applying account...") { requireSystem(); applyProfile() }
+
+    /**
+     * Hostname, timezone, the user and the password, inside the system. The password goes through a private
+     * file that `chpasswd` reads and deletes, so it is never on a command line or in the log.
+     */
+    private fun applyProfile() {
+        val p = state.profile
+        if (!alpine()) { say("Account setup works with the Alpine system; skipped."); return }
+        say("Setting up ${p.username.ifEmpty { "root" }}@${p.hostname}")
+        if (p.timezone != "UTC" && !File(rootfs, "usr/share/zoneinfo/${p.timezone}").exists()) run(apkAdd("tzdata"), quiet = true)
+        val pw = password
+        val file = File(rootfs, ProfileRules.PASSWORD_FILE.trimStart('/'))
+        try {
+            if (pw.isNotEmpty()) {
+                file.parentFile?.mkdirs()
+                file.writeText("${ProfileRules.passwordTarget(p)}:$pw\n")
+                file.setReadable(false, false); file.setReadable(true, true)
+            }
+            for (c in ProfileRules.setupCommands(p, pw.isNotEmpty())) run(c, quiet = false)
+            if (pw.isNotEmpty()) runOnUiThread { password = ""; state.passwordSet = false }
+        } finally { file.delete() }
     }
 
     override fun pickSystemFile() {
@@ -245,9 +344,15 @@ class MainActivity : ComponentActivity(), BoxController {
         if (!installed() || !alpine()) { toast("Install the Alpine system first"); return }
         if (busy) { toast("Still working, please wait"); return }
         startActivity(Intent(this, WaylandActivity::class.java)
-            .putExtra(WaylandActivity.COMMAND, "WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot")
+            .putExtra(WaylandActivity.COMMAND, "${keyboardEnv()}WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot")
             .putExtra(WaylandActivity.FULLSCREEN, true))
         finish()
+    }
+
+    /** The chosen keyboard layout for the desktop, if the installed system has it (an unknown one would break typing). */
+    private fun keyboardEnv(): String {
+        val kb = state.profile.keyboard
+        return if (kb != "us" && File(rootfs, "usr/share/X11/xkb/symbols/$kb").exists()) "XKB_DEFAULT_LAYOUT=$kb " else ""
     }
 
     override fun launchDone() {
@@ -351,6 +456,7 @@ class MainActivity : ComponentActivity(), BoxController {
         val open = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
         when (request) {
             PICK_SYSTEM -> everything(open)
+            PICK_MEDIA -> { mediaUri = uri; state.mediaName = displayName(uri) }
             PICK_ADDON -> { val d = pendingDriver; task("Installing ${d.title}...") { installDriver(d, "file", open) } }
         }
     }
