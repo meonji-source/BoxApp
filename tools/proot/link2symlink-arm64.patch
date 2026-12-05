@@ -1,8 +1,49 @@
 diff --git a/src/extension/link2symlink/link2symlink.c b/src/extension/link2symlink/link2symlink.c
-index 3484da5..a80d8a1 100644
+index 3484da5..d535323 100644
 --- a/src/extension/link2symlink/link2symlink.c
 +++ b/src/extension/link2symlink/link2symlink.c
-@@ -531,10 +531,13 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+@@ -1,10 +1,12 @@
++#define _GNU_SOURCE
+ #include <stdio.h>     /* rename(2), */
+ #include <stdlib.h>    /* atoi */
+ #include <unistd.h>    /* symlink(2), symlinkat(2), readlink(2), lstat(2), unlink(2), unlinkat(2)*/
+ #include <string.h>    /* str*, strrchr, strcat, strcpy, strncpy, strncmp */
+ #include <sys/types.h> /* lstat(2), */
+ #include <sys/stat.h>  /* lstat(2), */
+-#include <errno.h>     /* E*, */
++#include <errno.h>
++#include <fcntl.h>     /* E*, */
+ #include <limits.h>    /* PATH_MAX, */
+ 
+ #include "extension/extension.h"
+@@ -435,6 +437,8 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 			{ PR_stat64,		FILTER_SYSEXIT },
+ 			{ PR_rename,		FILTER_SYSEXIT },
+ 			{ PR_renameat,		FILTER_SYSEXIT },
++			{ PR_open,		FILTER_SYSEXIT },
++			{ PR_openat,		FILTER_SYSEXIT },
+ 			FILTERED_SYSNUM_END,
+ 		};
+ 		extension->filtered_sysnums = filtered_sysnums;
+@@ -493,6 +497,17 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 
+ 			break;
+ 
++		case PR_open:
++		case PR_openat:
++			/* O_TMPFILE files only get a name through linkat("/proc/self/fd/N"),
++			 * which cannot be emulated with symlinks.  Refusing O_TMPFILE makes
++			 * programs (Qt's QSaveFile, for one) fall back to a named temporary
++			 * file, as they do on file systems without O_TMPFILE support.  */
++			if ((peek_reg(tracee, CURRENT, get_sysnum(tracee, ORIGINAL) == PR_open ? SYSARG_2 : SYSARG_3)
++			     & O_TMPFILE) == O_TMPFILE)
++				return -EOPNOTSUPP;
++			break;
++
+ 		case PR_link:
+ 			/* Convert:
+ 			 *
+@@ -531,10 +546,13 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
  			if (status < 0)
  				return status;
  
