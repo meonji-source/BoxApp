@@ -12,7 +12,8 @@ gcc -O2 -Wall -I/tmp tests/gpu/dmabuf_vk.c -o out/libgputest_dmabuf.so -lvulkan
 gcc -O2 -Wall -I/tmp tests/gpu/ahb_client.c -o out/libgputest_ahbclient.so -lvulkan
 gcc -O2 -Wall tests/gpu/dmaheap.c -o out/libgputest_dmaheap.so
 gcc -O2 -Wall -I/tmp tests/gpu/egl_dmabuf.c -o out/libgputest_egldmabuf.so -lvulkan -lEGL -lGLESv2
-chmod 755 out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_egldmabuf.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
+gcc -O2 -Wall tests/gpu/gbm_dmabuf.c -o out/libgputest_gbm.so -lEGL -lGLESv2 -ldl
+chmod 755 out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_egldmabuf.so out/libgputest_gbm.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
 export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
 out/libgputest_vk.so
 LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink out/libgputest_gl.so

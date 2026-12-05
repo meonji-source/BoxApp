@@ -544,6 +544,8 @@ class MainActivity : ComponentActivity(), BoxController {
         run("MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gl.so")
         say("--- OpenGL drawing into a shared dma-buf (what a desktop compositor needs) ---")
         run("MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_egldmabuf.so")
+        say("--- GBM device and EGL on it (what nested KWin opens first) ---")
+        run("LD_LIBRARY_PATH=/opt/mesa/lib MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gbm.so")
     }
 
     private fun requireSystem() {
