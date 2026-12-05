@@ -87,6 +87,15 @@ the line at the top shows what Android delivered.
 buttons, wheel, all keys with Shift/Ctrl/Alt). A finger acts as a left-click. Back, Home, volume and power keys stay
 with Android. On-screen keyboard text and real multi-touch are not done yet.
 
+**Games and shortcuts:** press **Ctrl+Alt+G** on the Wayland screen to capture the mouse. Android then hides its own pointer and
+sends movement instead of positions, and the compositor passes it on as relative motion (`zwp_relative_pointer_v1`), which is what
+games and remote desktops need. Press Ctrl+Alt+G again to release it (not Esc, which the desktop uses). The compositor also
+implements pointer lock and confinement (`zwp_pointer_constraints_v1`) for clients that talk to it directly; a lock taken by a program
+running inside labwc is not passed on by labwc, which is why capture is a switch you flip yourself. Android keeps **Alt+Tab** and the
+**Windows key** for itself unless an accessibility service takes them first: turn on **Box key capture** (Tools > Keyboard capture opens
+the settings; on a side-loaded app you may first need App info > Allow restricted settings). The service only acts while the Wayland
+screen has the focus, and it does not read the screen. Android's own mouse pointer is hidden over the Wayland screen, so only the desktop's cursor shows.
+
 Works only with software-drawn (`wl_shm`) windows, at half the screen resolution, with the orientation locked.
 Leaving the screen stops the program. There is no popup menu, on-screen keyboard text or GPU support yet.
 

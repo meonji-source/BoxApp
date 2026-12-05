@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="key_grab_name">Box key capture</string>
+    <string name="key_grab_description">Lets the Box desktop receive Alt+Tab and the Windows key instead of Android. It only acts while the Box desktop is on screen, and it does not read the screen or anything you type.</string>
+</resources>

@@ -2,11 +2,11 @@
 //! This file has no Android code, so it can be run and tested on any Linux machine.
 
 use smithay::{
-    delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_output, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle, RelativeMotionEvent},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -24,6 +24,8 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{with_states, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes},
         output::OutputHandler,
+        pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState},
+        relative_pointer::RelativePointerManagerState,
         shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState},
         shm::{with_buffer_contents, ShmHandler, ShmState},
     },
@@ -94,6 +96,13 @@ struct State {
     frame_callbacks: Vec<wl_callback::WlCallback>,
     size: (usize, usize),
     pointer_pos: (f64, f64),
+    /// Globals for pointer lock/confine and relative motion (games, remote desktops, nested compositors).
+    _pointer_constraints: PointerConstraintsState,
+    _relative_pointer: RelativePointerManagerState,
+    /// Surface whose pointer constraint was last looked at, so it can be released when the pointer leaves.
+    constrained: Option<WlSurface>,
+    /// Last absolute position Android reported; turns absolute motion into deltas while a client holds the pointer locked.
+    last_abs: Option<(f64, f64)>,
     dirty: bool,
     next_window_id: u64,
     /// Ask every new window to fill the screen (for a desktop running as one window).
@@ -149,6 +158,10 @@ impl Server {
             frame_callbacks: Vec::new(),
             size: (width, height),
             pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
+            _pointer_constraints: PointerConstraintsState::new::<State>(&dh),
+            _relative_pointer: RelativePointerManagerState::new::<State>(&dh),
+            constrained: None,
+            last_abs: None,
             dirty: true,
             next_window_id: 1,
             fullscreen: false,
@@ -243,18 +256,110 @@ impl Server {
     }
 
     /// Pointer moved to (x, y) in screen pixels. Sends enter/leave/motion to whichever window is under it.
+    ///
+    /// While a client holds the pointer locked the cursor does not move; the movement is passed on as relative motion instead.
     pub fn pointer_motion(&mut self, x: f64, y: f64) {
         let (sw, sh) = self.state.size;
-        self.state.pointer_pos = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
+        let new = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
+        let delta = self.state.last_abs.map(|(last_x, last_y)| (new.0 - last_x, new.1 - last_y));
+        self.state.last_abs = Some(new);
+        if self.state.pointer_locked() {
+            if let Some(delta) = delta {
+                self.send_relative(delta);
+            }
+            return;
+        }
+        self.state.pointer_pos = self.state.confine(new);
         self.send_pointer_motion();
     }
 
+    /// The pointer moved by (dx, dy) logical pixels (a captured mouse, which has no position of its own).
+    ///
+    /// Relative motion is sent to clients that asked for it. The cursor moves too unless a client holds it locked.
+    /// No absolute motion event is sent unless the pointer enters another window: a nested compositor such as
+    /// wlroots would otherwise apply every movement twice (once as a jump to the position, once as a delta).
+    pub fn pointer_relative(&mut self, dx: f64, dy: f64) {
+        self.state.last_abs = None;
+        if !self.state.pointer_locked() {
+            let (sw, sh) = self.state.size;
+            let (x, y) = self.state.pointer_pos;
+            let moved = ((x + dx).clamp(0.0, sw as f64 - 1.0), (y + dy).clamp(0.0, sh as f64 - 1.0));
+            self.state.pointer_pos = self.state.confine(moved);
+            self.update_focus(false);
+        }
+        self.send_relative((dx, dy));
+    }
+
+    /// The pointer is (or stops being) captured by Android and moved with `pointer_relative`. On release the
+    /// clients' idea of the cursor position is brought back in line with ours.
+    pub fn set_captured(&mut self, on: bool) {
+        self.state.last_abs = None;
+        if !on {
+            self.send_pointer_motion();
+        }
+    }
+
+    /// Where the cursor is, in logical pixels.
+    pub fn pointer_position(&self) -> (f64, f64) {
+        self.state.pointer_pos
+    }
+
     fn send_pointer_motion(&mut self) {
+        self.update_focus(true);
+    }
+
+    /// Gives pointer focus to the window under the cursor. A motion event is sent when the focus changes
+    /// (as the enter event), or always if `always` is set. Then pointer constraints are brought up to date.
+    fn update_focus(&mut self, always: bool) {
         let (x, y) = self.state.pointer_pos;
         let focus = self.state.window_at(x, y);
         let pointer = self.state.pointer.clone();
-        let time = self.time();
-        pointer.motion(&mut self.state, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+        let changed = pointer.current_focus() != focus.as_ref().map(|(surface, _)| surface.clone());
+        if always || changed {
+            let time = self.time();
+            pointer.motion(&mut self.state, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+            pointer.frame(&mut self.state);
+        }
+        self.update_constraints();
+    }
+
+    /// Activates a lock or confinement the focused window asked for, and releases the previous window's.
+    fn update_constraints(&mut self) {
+        let pointer = self.state.pointer.clone();
+        let focus = pointer.current_focus();
+        if let Some(previous) = self.state.constrained.take() {
+            if Some(&previous) != focus.as_ref() {
+                with_pointer_constraint(&previous, &pointer, |constraint| {
+                    if let Some(constraint) = constraint {
+                        if constraint.is_active() {
+                            constraint.deactivate();
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(surface) = focus {
+            let (x, y) = self.state.pointer_pos;
+            let (ox, oy) = self.state.window_origin(&surface);
+            with_pointer_constraint(&surface, &pointer, |constraint| {
+                if let Some(constraint) = constraint {
+                    let inside = constraint.region().map_or(true, |region| region.contains(((x - ox) as i32, (y - oy) as i32)));
+                    if !constraint.is_active() && inside {
+                        constraint.activate();
+                    }
+                }
+            });
+            self.state.constrained = Some(surface);
+        }
+    }
+
+    fn send_relative(&mut self, (dx, dy): (f64, f64)) {
+        let (x, y) = self.state.pointer_pos;
+        let focus = self.state.window_at(x, y);
+        let pointer = self.state.pointer.clone();
+        let utime = self.started.elapsed().as_micros() as u64;
+        let delta = (dx, dy).into();
+        pointer.relative_motion(&mut self.state, focus, &RelativeMotionEvent { delta, delta_unaccel: delta, utime });
         pointer.frame(&mut self.state);
     }
 
@@ -373,6 +478,48 @@ fn read_shm(buffer: &wl_buffer::WlBuffer) -> Option<(usize, usize, Vec<u32>)> {
 }
 
 impl State {
+    /// Whether the window under the pointer holds it locked (the cursor must then stay where it is).
+    fn pointer_locked(&self) -> bool {
+        self.constraint_state().is_some_and(|(locked, active)| locked && active)
+    }
+
+    /// The focused window's constraint, as (is a lock, is active).
+    fn constraint_state(&self) -> Option<(bool, bool)> {
+        let surface = self.pointer.current_focus()?;
+        with_pointer_constraint(&surface, &self.pointer, |constraint| {
+            constraint.map(|c| (matches!(&*c, PointerConstraint::Locked(_)), c.is_active()))
+        })
+    }
+
+    /// Keeps the cursor inside the focused window while that window has it confined.
+    fn confine(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        match (self.constraint_state(), self.pointer.current_focus()) {
+            (Some((false, true)), Some(surface)) => {
+                let index = self.windows.iter().position(|w| w.toplevel.wl_surface() == &surface);
+                match index {
+                    Some(index) => {
+                        let (x0, y0) = self.origin(index);
+                        let win = &self.windows[index];
+                        (x.clamp(x0 as f64, (x0 + win.width as isize - 1).max(x0) as f64), y.clamp(y0 as f64, (y0 + win.height as isize - 1).max(y0) as f64))
+                    }
+                    None => (x, y),
+                }
+            }
+            _ => (x, y),
+        }
+    }
+
+    /// Top-left corner of the window showing `surface` (0, 0 if there is none).
+    fn window_origin(&self, surface: &WlSurface) -> (f64, f64) {
+        match self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) {
+            Some(index) => {
+                let (x, y) = self.origin(index);
+                (x as f64, y as f64)
+            }
+            None => (0.0, 0.0),
+        }
+    }
+
     /// Top-left corner of window `index` on the screen.
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
@@ -509,6 +656,28 @@ impl SeatHandler for State {
         &mut self.seat_state
     }
 }
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        // A lock or confinement takes effect at once if the pointer is already in the window (otherwise when it enters).
+        if pointer.current_focus().as_ref() == Some(surface) {
+            with_pointer_constraint(surface, pointer, |constraint| {
+                if let Some(constraint) = constraint {
+                    constraint.activate();
+                }
+            });
+            self.constrained = Some(surface.clone());
+        }
+    }
+
+    fn cursor_position_hint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>, location: Point<f64, smithay::utils::Logical>) {
+        // Where the window would like the cursor to be once the lock is released.
+        if with_pointer_constraint(surface, pointer, |constraint| constraint.is_some_and(|c| c.is_active())) {
+            let (ox, oy) = self.window_origin(surface);
+            let (sw, sh) = self.size;
+            self.pointer_pos = ((ox + location.x).clamp(0.0, sw as f64 - 1.0), (oy + location.y).clamp(0.0, sh as f64 - 1.0));
+        }
+    }
+}
 impl BufferHandler for State {
     fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
 }
@@ -524,3 +693,5 @@ delegate_xdg_shell!(State);
 delegate_shm!(State);
 delegate_output!(State);
 delegate_seat!(State);
+delegate_pointer_constraints!(State);
+delegate_relative_pointer!(State);

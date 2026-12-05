@@ -58,6 +58,8 @@ class BoxState {
     var url by mutableStateOf("")
     var driverUrl by mutableStateOf("")
     var verbose by mutableStateOf(false)
+    /** The Box key capture accessibility service is on (lets the desktop have Alt+Tab and the Windows key). */
+    var keyCapture by mutableStateOf(false)
 }
 
 interface BoxController {
@@ -85,6 +87,8 @@ interface BoxController {
     fun closeBox()
     fun refreshInfo()
     fun copyReport()
+    /** Opens Android's Accessibility settings, where the key capture service is turned on. */
+    fun openKeyCaptureSettings()
     fun servicesToggle()
     fun servicesRefresh()
     fun serviceAction(verb: String, name: String)

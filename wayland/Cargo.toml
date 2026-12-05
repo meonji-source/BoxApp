@@ -12,6 +12,11 @@ smithay = { version = "0.7", default-features = false, features = ["wayland_fron
 libc = "0.2"
 wayland-scanner = "0.31"
 
+[dev-dependencies]
+# For examples/relative.rs, a small Wayland client that exercises relative pointer motion and pointer lock.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
