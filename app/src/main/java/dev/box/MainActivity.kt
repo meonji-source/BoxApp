@@ -234,7 +234,9 @@ class MainActivity : ComponentActivity(), BoxController {
         if (link.isEmpty()) { toast("Paste a link first"); return }
         val open = fileOpen
         state.log = ""
+        state.installResult = 0
         task("Installing Box...") {
+          try {
             val plan = ArrayList<Pair<String, () -> Unit>>()
             plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
             plan.add("Account" to { applyProfile() })
@@ -248,8 +250,12 @@ class MainActivity : ComponentActivity(), BoxController {
                 runOnUiThread { state.step = "Step ${i + 1} of ${plan.size}: $label"; state.progress = i / plan.size.toFloat() }
                 work()
             }
-            runOnUiThread { state.progress = 1f; state.step = "Done" }
+            runOnUiThread { state.progress = 1f; state.step = "Done"; state.installResult = 1 }
             say("All set.")
+          } catch (e: Throwable) {
+            runOnUiThread { state.installResult = -1 }
+            throw e   // task() prints it in the log
+          }
         }
     }
 

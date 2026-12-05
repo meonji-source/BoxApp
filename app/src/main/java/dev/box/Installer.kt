@@ -28,6 +28,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Typography
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -104,8 +105,8 @@ fun InstallerScreen(c: BoxController) {
     val step = steps[index]
     val source = Sources[sourceIx]
     val finished = started && !s.busy
-    val failed = finished && s.log.contains("ERROR:")
-    val done = finished && !failed
+    val done = finished && s.installResult == 1
+    val failed = finished && !done
     val mismatch = pw != pw2
     val drivers = buildSet { if (turnip) add(Driver.TURNIP); if (zink) add(Driver.ZINK) }
     val canNext = when (step) {
@@ -133,7 +134,7 @@ fun InstallerScreen(c: BoxController) {
         }
     }
 
-    MaterialTheme(colorScheme = lightColorScheme(primary = InAccent, onPrimary = Color.White, background = InPage, surface = InCard, onSurface = InInk, onBackground = InInk)) {
+    MaterialTheme(typography = Typography(), colorScheme = lightColorScheme(primary = InAccent, onPrimary = Color.White, background = InPage, surface = InCard, onSurface = InInk, onBackground = InInk)) {
         CompositionLocalProvider(LocalContentColor provides InInk) {
             BoxWithConstraints(Modifier.fillMaxSize().background(InPage)) {
                 val wide = maxWidth >= 720.dp

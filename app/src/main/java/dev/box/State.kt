@@ -2,6 +2,7 @@ package dev.box
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -61,6 +62,8 @@ class BoxState {
     var url by mutableStateOf("")
     /** Name of the image file chosen in the installer; empty until one is picked. */
     var mediaName by mutableStateOf("")
+    /** How the last install ended: 0 running or not started, 1 finished, -1 failed. Set by the job, not guessed from the log. */
+    var installResult by mutableIntStateOf(0)
     var driverUrl by mutableStateOf("")
     var profile by mutableStateOf(Profile())
     /** True while a password is waiting to be applied; the password itself is never kept in the UI state. */
