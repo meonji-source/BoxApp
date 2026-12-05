@@ -164,7 +164,7 @@ private fun Modifier.scan(key: Any, reduce: Boolean): Modifier {
 
 /** The logo: three faces of an isometric cube with a prompt on the left one (docs/logo.svg). */
 @Composable
-private fun LogoMark(height: Dp) {
+internal fun LogoMark(height: Dp) {
     Canvas(Modifier.size(width = height * 0.8625f, height = height)) {
         val k = size.height / 160f
         fun face(color: Color, vararg p: Float) {
@@ -205,11 +205,9 @@ private class Prompt(
 
 private class Nav(val popup: (Popup) -> Unit, val tab: (String) -> Unit)
 
-private const val T_INSTALL = "Install"
 private const val T_INFO = "System Info"
-private const val T_COMPONENTS = "Components"
-private const val T_TOOLS = "Tools"
-private const val T_TERMINAL = "Terminal"
+private const val T_BOOT = "Boot"
+private const val T_RECOVERY = "Recovery"
 private const val T_SERVICES = "Services"
 private const val T_EXIT = "Exit"
 
@@ -223,6 +221,8 @@ fun BoxApp(c: BoxController) {
                 Screen.LAUNCH -> LaunchScreen(c)
                 Screen.SETUP -> SetupShell(c)
                 Screen.INSTALLER -> InstallerScreen(c)
+                Screen.DIAGNOSTICS -> DiagnosticsScreen(c)
+                Screen.PROMPT -> CommandPromptScreen(c)
             }
         }
     }
@@ -267,9 +267,9 @@ private fun SetupShell(c: BoxController) {
     val s = c.state
     val h = s.health
     val reduce = c.reduceMotion
-    val tabs = if (h.system) listOf(T_INFO, T_COMPONENTS, T_TOOLS, T_TERMINAL, T_SERVICES, T_EXIT) else listOf(T_INSTALL, T_INFO, T_EXIT)
-    var tabName by rememberSaveable { mutableStateOf("") }
-    val tab = if (tabName in tabs) tabName else tabs[0]
+    val tabs = listOf(T_INFO, T_BOOT, T_RECOVERY, T_SERVICES, T_EXIT)
+    // Opens on Boot when there is nothing to boot, so the way forward is the first thing on screen.
+    val tab = if (s.setupTab in tabs) s.setupTab else if (h.ready) T_INFO else T_BOOT
     val tabIndex = tabs.indexOf(tab)
     var dir by remember { mutableIntStateOf(1) }
     val sel = remember { mutableStateMapOf<String, Int>() }
@@ -280,7 +280,7 @@ private fun SetupShell(c: BoxController) {
     fun goTab(name: String) {
         if (name == tab || name !in tabs) return
         dir = if (tabs.indexOf(name) > tabIndex) 1 else -1
-        tabName = name
+        s.setupTab = name
     }
     fun shift(d: Int) { val n = tabIndex + d; if (n in tabs.indices) goTab(tabs[n]) }
     val ui = Nav(popup = { popup = it; popupSel = 0 }, tab = { goTab(it) })
@@ -301,7 +301,7 @@ private fun SetupShell(c: BoxController) {
     fun askExit() { ui.popup(exitMenu()) }
 
     BackHandler { if (popup != null) popup = null else askExit() }
-    LaunchedEffect(tab, popup) { if (tab != T_TERMINAL && popup !is Prompt) root.requestFocus() }
+    LaunchedEffect(tab, popup) { if (popup !is Prompt) root.requestFocus() }
     LaunchedEffect(tab) { if (tab == T_SERVICES) while (true) { c.servicesRefresh(); delay(2000) }; if (tab == T_INFO) c.refreshInfo() }
 
     Column(
@@ -317,7 +317,7 @@ private fun SetupShell(c: BoxController) {
                 }
                 return@onPreviewKeyEvent true
             }
-            if (p is Prompt || tab == T_TERMINAL) return@onPreviewKeyEvent false
+            if (p is Prompt) return@onPreviewKeyEvent false
             when (e.key) {
                 Key.DirectionLeft -> shift(-1)
                 Key.DirectionRight -> shift(1)
@@ -325,7 +325,6 @@ private fun SetupShell(c: BoxController) {
                 Key.DirectionDown -> move(1)
                 Key.Enter, Key.NumPadEnter -> activate()
                 Key.Escape, Key.F10 -> askExit()
-                Key.F9 -> if (!s.busy) c.installEverything()
                 else -> return@onPreviewKeyEvent false
             }
             true
@@ -342,11 +341,7 @@ private fun SetupShell(c: BoxController) {
         DoubleRule()
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 720.dp
-            if (tab == T_TERMINAL) {
-                Box(Modifier.fillMaxSize().padding(8.dp).doubleBorder().reveal(0, tab, dir, reduce)) {
-                    TerminalPane(c.terminal, onTab = { shift(it) }, modifier = Modifier.fillMaxSize())
-                }
-            } else {
+            run {
                 val help = (items.getOrNull(cur) as? Entry)?.help.orEmpty()
                 if (wide) Row(Modifier.fillMaxSize()) {
                     ItemList(items, cur, tab, dir, reduce, { i -> sel[tab] = i; (items.getOrNull(i) as? Entry)?.takeIf { it.enabled }?.action?.invoke() }, Modifier.weight(1f).fillMaxHeight())
@@ -358,7 +353,7 @@ private fun SetupShell(c: BoxController) {
             }
         }
         DoubleRule()
-        KeyLegend(tab, h, s.busy, { shift(-1) }, { shift(1) }, { activate() }, { c.installEverything() }, { askExit() })
+        KeyLegend(h, { shift(1) }, { activate() }, { askExit() })
     }
     popup?.let { p ->
         PopupLayer(p, popupSel, { popupSel = it }, { popup = null })
@@ -433,7 +428,7 @@ private fun HelpPanel(text: String, reduce: Boolean, modifier: Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyLegend(tab: String, h: Health, busy: Boolean, onLeft: () -> Unit, onRight: () -> Unit, onEnter: () -> Unit, onInstall: () -> Unit, onExit: () -> Unit) {
+private fun KeyLegend(h: Health, onRight: () -> Unit, onEnter: () -> Unit, onExit: () -> Unit) {
     @Composable fun K(k: String, label: String, enabled: Boolean = true, action: () -> Unit = {}) {
         Row(Modifier.tap(enabled, action).graphicsLayer { alpha = if (enabled) 1f else 0.45f }) {
             BText(k, Modifier.background(Mint).padding(horizontal = 6.dp), color = Night, size = 16.sp)
@@ -441,14 +436,9 @@ private fun KeyLegend(tab: String, h: Health, busy: Boolean, onLeft: () -> Unit,
         }
     }
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (tab == T_TERMINAL) {
-            K("Alt+←→", "Tab"); K("Ctrl+C", "Stop"); K("Shift+PgUp", "Scroll back")
-        } else {
-            K("←→", "Tab") { onRight() }; K("↑↓", "Select"); K("Enter", "Open", true, onEnter)
-            if (tab == T_COMPONENTS || tab == T_EXIT || tab == T_INSTALL) K("F9", "Install everything", !busy, onInstall)
-        }
+        K("←→", "Tab") { onRight() }; K("↑↓", "Select"); K("Enter", "Open", true, onEnter)
         K("F10", "Exit and start desktop", h.ready, onExit)
-        if (tab != T_TERMINAL) K("Esc", "Back", true, onExit)
+        K("Esc", "Back", true, onExit)
     }
 }
 
@@ -498,93 +488,12 @@ private fun PopupLayer(p: Popup, sel: Int, onSel: (Int) -> Unit, onClose: () -> 
 
 // ---------------------------------------------------------------- the content of each tab
 
-private fun progressItems(s: BoxState): List<BiosItem> {
-    if (!s.busy && s.step.isEmpty()) return emptyList()
-    val out = ArrayList<BiosItem>()
-    out.add(Head("Progress"))
-    out.add(Line(s.step.ifEmpty { s.status }, Kind.Plain))
-    if (s.progress >= 0f) out.add(Bar(s.progress, "${(s.progress * 100).toInt()}%"))
-    s.log.trimEnd().lines().takeLast(3).filter { it.isNotBlank() }.forEach { out.add(Line(it.take(90), Kind.Dim)) }
-    return out
-}
-
-private fun partLabel(installed: Boolean, ready: Boolean, ok: String, readyText: String, missing: String): Pair<String, Kind> =
-    if (installed) "[Installed]  $ok" to Kind.Ok else if (ready) "[Ready]  $readyText" to Kind.Warn else "[Not installed]  $missing" to Kind.Bad
-
-private fun sourceText(s: String) = when (s) { "bundled" -> "bundled"; "file" -> "from file"; "link" -> "from link"; else -> "source unknown" }
-
-private fun driverEntry(d: Driver, c: BoxController, ui: Nav): Entry {
-    val h = c.state.health
-    val p = h.part(d)
-    val b = h.bundled(d)
-    val (value, kind) = partLabel(
-        p.installed, b != null && h.system,
-        "${p.version.ifEmpty { "custom build" }} · ${sourceText(p.source)}",
-        "${b.orEmpty().ifEmpty { "build" }} · bundled, no download", "not in this build",
-    )
-    val help = "${d.title}: ${d.subtitle}.\n\n" +
-        (if (p.installed) "Installed: ${p.version.ifEmpty { "custom build" }} (${sourceText(p.source)})\n" else "Not installed.\n") +
-        (if (b != null) "Bundled copy: ${b.ifEmpty { "build" }}" + (if (p.installed && p.source == "bundled" && p.version == b) ". Same as installed." else "") + "\n" else "No bundled copy in this build.\n") +
-        "\nAn update replaces only ${d.title}. The other driver and the system stay as they are."
-    return Entry("${d.title} (${if (d == Driver.TURNIP) "Vulkan" else "OpenGL"})", value, kind, help, !c.state.busy) {
-        val opts = ArrayList<Option>()
-        if (b != null && h.system) opts.add(Option(if (p.installed) "Reinstall bundled copy" else "Install bundled copy") { c.installBundled(d) })
-        opts.add(Option("Update from file...") { c.pickDriver(d) })
-        opts.add(Option("Update from link...") { ui.popup(Prompt("${d.title} update", "Link to a driver archive (.tar.gz):", c.state.driverUrl) { u -> c.state.driverUrl = u; c.installDriverFromUrl(d) }) })
-        opts.add(Option("Open download page") { c.openDriverPage() })
-        opts.add(Option("Cancel") {})
-        ui.popup(Menu(d.title, "", opts))
-    }
-}
-
-/** The account the new system is set up with. Shown on Install (before) and Components (to re-apply later). */
-private fun accountItems(c: BoxController, ui: Nav, applyNow: Boolean): List<BiosItem> {
-    val s = c.state
-    val p = s.profile
-    fun field(label: String, value: String, help: String, title: String, msg: String, initial: String, allowEmpty: Boolean = false, set: (String) -> Unit) =
-        Entry(label, value, Kind.Plain, help, !s.busy) { ui.popup(Prompt(title, msg, initial, allowEmpty) { set(it) }) }
-    val out = ArrayList<BiosItem>()
-    out.add(field("Hostname", p.hostname, "The name of this computer on the network. Letters, digits and hyphens.", "Hostname", "Letters, digits and hyphens:", p.hostname) { c.setProfile(p.copy(hostname = it)) })
-    out.add(field("Username", p.username.ifEmpty { "(root only)" }, "A login for everyday use, with sudo-style access through the wheel group. Leave it empty to use root only.", "Username", "Lowercase letters, digits, _ and -. Empty means root only:", p.username, true) { c.setProfile(p.copy(username = it)) })
-    out.add(Entry("Password", if (s.passwordSet) "set" else "none", if (s.passwordSet) Kind.Ok else Kind.Dim,
-        "The password for ${ProfileRules.passwordTarget(p)}. It is used once when the account is created and is not stored. Without one the account has no password.", !s.busy) {
-        ui.popup(Prompt("Password", "Password for ${ProfileRules.passwordTarget(p)} (empty clears it):", "", true, true) { c.setPassword(it) })
-    })
-    out.add(field("Timezone", p.timezone, "A zoneinfo name such as Europe/Berlin or Asia/Manila. UTC needs nothing extra; any other one installs the tzdata package.", "Timezone", "Region/City, for example Europe/Berlin:", p.timezone) { c.setProfile(p.copy(timezone = it)) })
-    out.add(field("Keyboard layout", p.keyboard, "The layout the desktop uses for a connected keyboard: us, gb, de, fr, es, jp and so on. It is used only if the installed system has that layout.", "Keyboard layout", "Layout name, for example us or de:", p.keyboard) { c.setProfile(p.copy(keyboard = it)) })
-    if (applyNow) out.add(Entry("Apply to installed system", "[Enter]", Kind.Plain, "Sets the hostname and timezone, creates the user if missing and sets the password, inside the installed system.", !s.busy && s.health.system) { c.applyAccount() })
-    return out
-}
-
 private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
     val s = c.state
     val h = s.health
     val i = s.info
     val out = ArrayList<BiosItem>()
     when (tab) {
-        T_INSTALL -> {
-            out.add(Line("No system found.", Kind.Warn))
-            out.add(Line("Box needs a Linux system before it can start the desktop.", Kind.Dim))
-            out.add(Head("Guided installer"))
-            out.add(Entry("Start the installer", "[Enter]  recommended", Kind.Ok,
-                "Walks you through it: where the system comes from, keyboard, account, timezone, desktop and GPU drivers. Then it installs everything and asks you to restart.", !s.busy) { c.openInstaller() })
-            out.add(Head("Install a system"))
-            out.add(Entry("Alpine Linux 3.22  (recommended)", "download · needs Wi-Fi", Kind.Plain,
-                "Downloads Alpine Linux 3.22 for arm64, unpacks it, sets up the account below, then installs the desktop and both GPU drivers. The drivers are already in the app.\n\nSet the account first if you want one. Keep Box open until it finishes.",
-                !s.busy) { c.usePreset(true); c.installEverything() })
-            out.add(Entry("Image file...", "pick .tar.gz or .tar.xz", Kind.Plain, "Installs a system from an image file on this device (arm64), then the desktop and drivers.", !s.busy) { c.pickSystemFile() })
-            out.add(Entry("Image link...", "paste a URL", Kind.Plain, "Downloads a system image from a link (arm64 .tar.gz or .tar.xz), then installs the desktop and drivers.", !s.busy) {
-                ui.popup(Prompt("System image", "Link to an arm64 rootfs archive:", s.url) { u -> s.url = u; c.installEverything() })
-            })
-            out.add(Head("Account for the new system"))
-            out.addAll(accountItems(c, ui, false))
-            out.add(Head("Installed automatically afterwards"))
-            out.add(Entry("Desktop", "labwc, foot", Kind.Dim, "The desktop session and its terminal.", false))
-            for (d in Driver.values()) out.add(Entry("${d.title} (${if (d == Driver.TURNIP) "Vulkan" else "OpenGL"})", "${h.bundled(d)?.ifEmpty { "build" } ?: "not in this build"} · bundled", Kind.Dim, "${d.subtitle}. Already inside the app.", false))
-            out.add(Head("Storage"))
-            out.add(Entry("Free space", i.freeStorage, Kind.Plain, "Space left on this device for the system image and its files.", false))
-            out.addAll(progressItems(s))
-        }
         T_INFO -> {
             out.add(Head("Device"))
             out.add(Entry("Model", i.model, help = "Read from the device."))
@@ -599,55 +508,40 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
             out.add(Head("Box"))
             out.add(Entry("Version", i.version, help = "This build of Box."))
             if (h.system) {
-                out.add(Entry("Components", "${h.installedCount} of 4 installed", if (h.installedCount == 4) Kind.Ok else Kind.Warn, "Open Components for the details.") { ui.tab(T_COMPONENTS) })
+                out.add(Entry("Components", "${h.installedCount} of 4 installed", if (h.installedCount == 4) Kind.Ok else Kind.Warn, "System, desktop and the two GPU drivers. Driver details and updates are in Recovery > System Diagnostics."))
                 out.add(Entry("System", h.name + if (i.systemSize.isNotEmpty()) " · ${i.systemSize}" else "", help = "The installed Linux system and its size on disk."))
                 out.add(Entry("Supervisor", if (s.servicesOn) "boxd · Running" else "boxd · Stopped", if (s.servicesOn) Kind.Ok else Kind.Dim, "Runs your enabled services. See the Services tab."))
             }
             out.add(Head("Report"))
             out.add(Entry("Copy report", "[Enter]", Kind.Plain, "Copies this page as text, for bug reports. Versions and sizes only, no personal data.") { c.copyReport() })
         }
-        T_COMPONENTS -> {
-            out.add(Head("Linux"))
-            val (sv, sk) = partLabel(h.system, false, h.name, "", "Alpine 3.22 · needs Wi-Fi")
-            out.add(Entry("System", sv, sk, "The Linux system. Replacing it removes the desktop and drivers; Install everything puts them back.", !s.busy) {
-                ui.popup(Menu("System", "", listOf(Option(if (h.system) "Replace with Alpine 3.22" else "Install Alpine 3.22") { c.usePreset(true); c.installSystem() }, Option("Cancel") {})))
+        T_BOOT -> {
+            if (!h.ready) {
+                out.add(Line("No bootable system found.", Kind.Warn))
+                out.add(Line("Boot from an image below to install one.", Kind.Dim))
+            }
+            out.add(Head("Boot order"))
+            out.add(Entry("1  Installed system", if (h.system) "[${h.name}]" else "[not found]", if (h.ready) Kind.Ok else Kind.Bad,
+                if (h.ready) "Starts the installed system, the same as Exit and start desktop." else "There is no installed system to boot. Boot from an image to install one.", h.ready) {
+                ui.popup(Menu("Boot", "Start the installed system now?", listOf(Option("Boot now") { c.startDesktop() }, Option("Cancel") {})))
             })
-            val (dv, dk) = partLabel(h.desktop, h.system, "labwc, foot", "ready to install", "installs after the system")
-            out.add(Entry("Desktop", dv, dk, "Install or reinstall the desktop and its demo programs.", !s.busy && h.system) { c.installDesktop() })
-            out.add(Head("GPU drivers"))
-            for (d in Driver.values()) out.add(driverEntry(d, c, ui))
-            out.add(Head("Account"))
-            out.addAll(accountItems(c, ui, true))
-            out.addAll(progressItems(s))
+            out.add(Head("Boot from image"))
+            if (h.system) out.add(Line("Booting from an image replaces the installed system.", Kind.Warn))
+            out.add(Entry("Alpine Linux 3.22 minimal", "download · needs Wi-Fi", Kind.Plain,
+                "Downloads the Alpine Linux base system and boots into the installer, like starting from a USB stick. The installer sets up the account, desktop and GPU drivers, then asks you to restart.", !s.busy) { c.bootFromImage(InstallSource.ALPINE) })
+            out.add(Entry("Image file...", "pick .tar.gz or .tar.xz", Kind.Plain,
+                "Boots the installer from an arm64 root file system image on this device.", !s.busy) { c.bootFromImage(InstallSource.FILE) })
+            out.add(Entry("Image link...", "paste a URL", Kind.Plain,
+                "Downloads an arm64 root file system from a web address and boots the installer from it.", !s.busy) {
+                ui.popup(Prompt("Image link", "Link to an arm64 rootfs archive:", s.url) { u -> s.url = u; c.bootFromImage(InstallSource.LINK) })
+            })
         }
-        T_TOOLS -> {
-            out.add(Head("Quick commands"))
-            out.add(Entry("System info", "[Enter]", Kind.Plain, "Runs uname -a; id; cat /etc/os-release in the Terminal tab and shows the output there.") { c.terminalRun("uname -a; id; cat /etc/os-release"); ui.tab(T_TERMINAL) })
-            out.add(Entry("GPU check", "[Enter]", Kind.Plain, "Runs vulkaninfo --summary in the Terminal tab.") { c.terminalRun("vulkaninfo --summary"); ui.tab(T_TERMINAL) })
-            out.add(Entry("Test the GPU (Vulkan and OpenGL)", "[Enter]", Kind.Plain, "Vulkan compute and an off-screen OpenGL draw. Prints PASS or FAIL for each in the Terminal tab.", !s.busy) { c.testGpu(); ui.tab(T_TERMINAL) })
-            out.add(Entry("Run on screen...", "[Enter]", Kind.Plain, "Runs a command in the full-screen Wayland display instead of the terminal.") {
-                ui.popup(Prompt("Run on screen", "Command to run in the Wayland display:", "weston-simple-shm") { cmd -> c.show(cmd) })
-            })
-            out.add(Head("Demos"))
-            out.add(Entry("Desktop terminal (foot)", "[Enter]", help = "A terminal on the Wayland screen.") { c.show("foot") })
-            out.add(Entry("Vulkan cube", "[Enter]", help = "Spinning cube drawn through Turnip.") { c.show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") })
-            out.add(Entry("OpenGL triangle", "[Enter]", help = "OpenGL through Zink.") { c.showOpenGlTriangle() })
-            out.add(Entry("Moving shapes", "[Enter]", help = "Software-drawn test window.") { c.show("weston-simple-shm") })
-            out.add(Entry("Flower", "[Enter]", help = "Software-drawn test window.") { c.show("weston-flower") })
-            out.add(Entry("Input test", "[Enter]", help = "Shows keyboard and touch events.") { c.show("stdbuf -oL weston-eventdemo") })
-            out.add(Head("More"))
-            out.add(Entry("Diagnostics", "Show ▸", Kind.Dim, "Probes and benchmarks. Their output prints in the Terminal tab.", !s.busy) {
-                fun d(n: Int) = { c.diagnostics(n); ui.tab(T_TERMINAL) }
-                ui.popup(Menu("Diagnostics", "", listOf(Option("Probe device", d(0)), Option("Android EGL extensions (dma-buf)", d(4)), Option("Android Vulkan extensions (dma-buf)", d(5)), Option("Zero-copy buffer test", d(6)), Option("Seccomp trap speed", d(1)), Option("Benchmark proot syscalls", d(2)), Option("Benchmark native vs proot", d(3)), Option("Cancel") {})))
-            })
-            out.add(Entry("Advanced", "Show ▸", Kind.Dim, "Install another system, or your own image. This replaces the current system.", !s.busy) {
-                ui.popup(Menu("Install another system", "Replaces the current system.", listOf(
-                    Option("Alpine Linux 3.22") { c.usePreset(true); c.installSystem() },
-                    Option("Debian (untested)") { c.usePreset(false); c.installSystem() },
-                    Option("From a link...") { ui.popup(Prompt("System image", "Link to an arm64 rootfs archive:", s.url) { u -> s.url = u; c.installSystem() }) },
-                    Option("From a file...") { c.pickSystemFile() },
-                    Option("Cancel") {})))
-            })
+        T_RECOVERY -> {
+            out.add(Head("Recovery"))
+            out.add(Entry("System Diagnostics", "[Enter]", Kind.Plain,
+                "Hardware and system tests, the graphics drivers and their updates, and the test log. Back returns here.") { c.go(Screen.DIAGNOSTICS) })
+            out.add(Entry("Command Prompt", "[Enter]", Kind.Plain,
+                "Opens a shell inside the installed system. Type exit to come back here.", h.system) { c.go(Screen.PROMPT) })
         }
         T_SERVICES -> {
             out.add(Head("Supervisor"))
@@ -672,13 +566,10 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
         T_EXIT -> {
             out.add(Head("Exit Options"))
             out.add(Entry("Exit and start desktop", "[F10]", Kind.Plain,
-                "Leaves Setup and boots the desktop right away. Setup changes (installs, driver updates) apply as you make them, so there is nothing to save.", h.ready && !s.busy) {
+                "Leaves Setup and boots the desktop right away. Nothing in Setup needs saving: changes apply as you make them.", h.ready && !s.busy) {
                 ui.popup(Menu("Exit Setup", "Leave Setup and start the desktop?", listOf(Option("Exit and start desktop") { c.startDesktop() }, Option("Cancel") {})))
             })
             out.add(Entry("Close Box", "desktop not started", Kind.Dim, "Closes the app without starting the desktop.") { c.closeBox() })
-            out.add(Head("Defaults"))
-            out.add(Entry("Install everything", "[F9]  installs what is missing", Kind.Plain, "Installs whatever is missing: system, desktop, Turnip, Zink. The drivers are bundled in the app.", !s.busy) { c.installEverything() })
-            out.addAll(progressItems(s))
         }
     }
     return out

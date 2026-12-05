@@ -43,12 +43,16 @@ data class SysInfo(
 )
 
 /** The launch screen runs first and boots the desktop; Setup opens only when asked for, or when nothing can boot. */
-enum class Screen { LAUNCH, SETUP, INSTALLER }
+enum class Screen { LAUNCH, SETUP, INSTALLER, DIAGNOSTICS, PROMPT }
 
 /** Where the installer gets the Linux system from. */
 enum class InstallSource { ALPINE, FILE, LINK }
 
 class BoxState {
+    /** The tab Setup is on; kept here so coming back from Diagnostics or the Command Prompt lands on the same one. */
+    var setupTab by mutableStateOf("")
+    /** Where the installer boots from, chosen in Setup > Boot. */
+    var bootSource by mutableStateOf(InstallSource.ALPINE)
     var screen by mutableStateOf(Screen.LAUNCH)
     var info by mutableStateOf(SysInfo())
     var services by mutableStateOf(emptyList<Svc>())
@@ -84,6 +88,11 @@ interface BoxController {
     fun installSystem()
     /** The guided installer: opens it, leaves it for Setup, and picks the image file it installs from. */
     fun openInstaller()
+    /** Boots the installer from an image, like starting from a USB stick. A file asks for the file first. */
+    fun bootFromImage(source: InstallSource)
+    fun go(screen: Screen)
+    fun copyLog()
+    fun clearLog()
     fun closeInstaller()
     fun pickInstallMedia()
     /** Installs the system from [source], sets up the account, installs the desktop and the chosen GPU [drivers]. */
@@ -103,6 +112,8 @@ interface BoxController {
     /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot, 4 Android EGL, 5 Android Vulkan, 6 zero-copy buffer test. Output goes to the terminal. */
     fun diagnostics(kind: Int)
     fun testGpu()
+    /** Runs one command in the installed system and logs its output (the test log in System Diagnostics). */
+    fun runCheck(command: String)
     fun startDesktop()
     fun launchDone()
     fun closeBox()

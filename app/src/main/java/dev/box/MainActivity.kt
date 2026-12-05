@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity(), BoxController {
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
     private var mediaUri: Uri? = null           // the image file chosen in the installer
+    private var installerAfterPick = false      // Boot from image > file: open the installer once a file is chosen
     private val rootfs get() = Guest.rootfs(this)
 
     private fun say(s: String) {
@@ -131,6 +132,7 @@ class MainActivity : ComponentActivity(), BoxController {
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
         // or when there is nothing to boot.
         state.screen = if (state.health.ready) Screen.LAUNCH else Screen.SETUP
+        if (!state.health.ready) state.setupTab = "Boot"
         setContent { BoxApp(this@MainActivity) }
         task("Checking install...") { RootfsDirs.recover(rootfs) }
     }
@@ -206,7 +208,21 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun openInstaller() { state.screen = Screen.INSTALLER }
 
-    override fun closeInstaller() { state.screen = Screen.SETUP }
+    override fun closeInstaller() { state.setupTab = "Boot"; state.screen = Screen.SETUP }
+
+    override fun go(screen: Screen) { state.screen = screen }
+
+    override fun bootFromImage(source: InstallSource) {
+        state.bootSource = source
+        if (source == InstallSource.FILE) { installerAfterPick = true; pickInstallMedia() } else state.screen = Screen.INSTALLER
+    }
+
+    override fun copyLog() {
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("box", state.log))
+        toast("Copied")
+    }
+
+    override fun clearLog() { state.log = "" }
 
     /** The finished install boots like any other launch: the start-up screen, then the desktop. */
     override fun restart() { setupRequested = false; state.screen = Screen.LAUNCH }
@@ -297,7 +313,9 @@ class MainActivity : ComponentActivity(), BoxController {
         runCatching { startActivityForResult(i, PICK_SYSTEM) }.onFailure { say("No file picker found on this device") }
     }
 
-    override fun testGpu() = termTask("Testing the GPU...") { gpuTest() }
+    override fun runCheck(command: String) = task("Running...") { requireSystem(); say("$ $command"); run(command) }
+
+    override fun testGpu() = task("Testing the GPU...") { gpuTest() }
 
     override fun servicesToggle() {
         if (!installed()) { toast("Install a system first"); return }
@@ -370,7 +388,7 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun terminalRun(command: String) { terminal.run(command) }
 
-    override fun diagnostics(kind: Int) = termTask(if (kind == 2 || kind == 3) "Benchmarking..." else "Probing...") {
+    override fun diagnostics(kind: Int) = task(if (kind == 2 || kind == 3) "Benchmarking..." else "Probing...") {
         when (kind) {
             0 -> say(probe())
             1 -> say(probe2())
@@ -451,12 +469,13 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == PICK_MEDIA && (result != RESULT_OK || data?.data == null)) installerAfterPick = false   // the picker was cancelled
         val uri = data?.data ?: return
         if (result != RESULT_OK) return
         val open = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
         when (request) {
             PICK_SYSTEM -> everything(open)
-            PICK_MEDIA -> { mediaUri = uri; state.mediaName = displayName(uri) }
+            PICK_MEDIA -> { mediaUri = uri; state.mediaName = displayName(uri); if (installerAfterPick) { installerAfterPick = false; state.screen = Screen.INSTALLER } }
             PICK_ADDON -> { val d = pendingDriver; task("Installing ${d.title}...") { installDriver(d, "file", open) } }
         }
     }

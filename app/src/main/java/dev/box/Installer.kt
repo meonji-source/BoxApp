@@ -93,7 +93,7 @@ fun InstallerScreen(c: BoxController) {
     val s = c.state
     var index by rememberSaveable { mutableIntStateOf(0) }
     var started by rememberSaveable { mutableStateOf(false) }
-    var sourceIx by rememberSaveable { mutableIntStateOf(0) }
+    var sourceIx by rememberSaveable { mutableIntStateOf(s.bootSource.ordinal) }
     var hostname by rememberSaveable { mutableStateOf(s.profile.hostname) }
     var username by rememberSaveable { mutableStateOf(s.profile.username) }
     var pw by remember { mutableStateOf("") }          // not saved anywhere; lost if the screen is recreated
@@ -219,17 +219,13 @@ private fun Rail(current: Int) {
 private fun WelcomeStep(c: BoxController, sourceIx: Int, onSource: (Int) -> Unit) {
     val s = c.state
     if (s.health.system) Notice("A system is already installed. Installing replaces everything in it.")
-    Choice(sourceIx == 0, "Alpine Linux 3.22", "A small base system, downloaded now. Needs an internet connection.", onClick = { onSource(0) })
-    Choice(sourceIx == 1, "Image file", "An arm64 root file system (.tar.gz or .tar.xz) on this device.", onClick = { onSource(1) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { onSource(1); c.pickInstallMedia() }) { Text("Choose file...") }
-            Spacer(Modifier.width(12.dp))
-            Text(s.mediaName.ifEmpty { "No file chosen" }, color = InMuted, fontSize = 13.sp)
-        }
+    val from = when (Sources[sourceIx]) {
+        InstallSource.ALPINE -> "Alpine Linux 3.22 minimal, downloaded when the install starts."
+        InstallSource.FILE -> s.mediaName.ifEmpty { "an image file" }
+        InstallSource.LINK -> s.url.ifBlank { "an image link" }
     }
-    Choice(sourceIx == 2, "Image link", "Download an arm64 root file system from a web address.", onClick = { onSource(2) }) {
-        Field(s.url, "Link (https://...)", { s.url = it })
-    }
+    Choice(true, "Booted from an image", from, onClick = {})
+    Text("The next steps set up the keyboard, your account, the timezone, the desktop and the GPU drivers. Nothing is installed until the last step.", color = InMuted, fontSize = 14.sp)
 }
 
 @Composable
