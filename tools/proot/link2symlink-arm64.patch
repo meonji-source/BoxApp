@@ -1,0 +1,20 @@
+diff --git a/src/extension/link2symlink/link2symlink.c b/src/extension/link2symlink/link2symlink.c
+index 3484da5..a80d8a1 100644
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -531,10 +531,13 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 			if (status < 0)
+ 				return status;
+ 
++			/* arm64 has no symlink(), only symlinkat(target, dirfd, linkpath): both
++			 * paths are already absolute here, so the directory is irrelevant.  */
+ 			poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
+-			poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_4));
++			poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_4));
++			poke_reg(tracee, SYSARG_2, (word_t) -100); /* AT_FDCWD */
+ 
+-			set_sysnum(tracee, PR_symlink);
++			set_sysnum(tracee, PR_symlinkat);
+ 			break;
+ 
+ 		default:
