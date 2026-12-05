@@ -48,6 +48,29 @@ export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH >/tmp/dbus-env.log 2>&1
 kbuildsycoca6 >/tmp/sycoca.log 2>&1
-plasmashell >/tmp/plasma.log 2>&1 &
+# Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
+# kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
+# helpers one at a time first, and if plasmashell still logs the error, start it again.
+for svc in org.kde.ActivityManager org.kde.kded6; do
+  dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.StartServiceByName string:$svc uint32:0 >>/tmp/dbus-env.log 2>&1
+done
+try=1
+while [ $try -le 4 ]; do
+  plasmashell >/tmp/plasma.log 2>&1 &
+  PL=$!
+  t=0
+  while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do
+    grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log && break
+    sleep 3; t=$((t + 3))
+  done
+  if kill -0 $PL 2>/dev/null && ! grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log; then
+    break
+  fi
+  echo "plasmashell try $try failed, starting it again" >>/tmp/plasma-retry.log
+  cp /tmp/plasma.log /tmp/plasma.try$try.log
+  kill $PL 2>/dev/null; sleep 2
+  try=$((try + 1))
+done
 foot >/tmp/foot.log 2>&1 &
 wait $KWIN
