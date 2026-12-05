@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds a static proot 5.4.0 for arm64 inside Alpine edge, as Alpine does, plus one fix:
 # the readlink-proc2 patch stops proot 5.4.0 aborting (and killing every guest process) when a program
-# Also: link2symlink (hard links emulated as symlinks) turned linkat() into the symlink() syscall, which arm64 does not have,
-# so every hard link failed ("apk add gcc/binutils/tzdata: Failed to create ..."); the link2symlink-arm64 patch uses symlinkat().
 # readlinks a direct child of /proc. Also: the arm64 syscall table lacks faccessat2 (439), so proot never rewrites its path. musl uses
 # faccessat2 for eaccess(), so programs such as weston-flower (via libxkbcommon) then look for
 # files at the Android path instead of inside the system and fail with "No such file or directory".
+# link2symlink-arm64: --link2symlink emulates hard links (Android forbids them). It turned linkat() into the symlink()
+# syscall, which arm64 lacks, so every hard link failed ("apk add gcc: Failed to create ..."); and it pointed every
+# translated path at the link's content, so rename()/unlink() of a link name acted on the shared content.
 set -eu
 [ -f "$1" ] || : > "$1"
 OUT=$(realpath "$1")

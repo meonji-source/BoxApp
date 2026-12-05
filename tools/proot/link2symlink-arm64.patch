@@ -18,3 +18,26 @@ index 3484da5..a80d8a1 100644
  			break;
  
  		default:
+diff --git a/src/path/path.c b/src/path/path.c
+index bc6c49a..6a7fe4d 100644
+--- a/src/path/path.c
++++ b/src/path/path.c
+@@ -385,9 +385,15 @@ skip:
+ 	VERBOSE(tracee, 2, "vpid %" PRIu64 ":          -> \"%s\"",
+ 		tracee != NULL ? tracee->vpid : 0, result);
+ 
+-	status = notify_extensions(tracee, TRANSLATED_PATH, (intptr_t) result, 0);
+-	if (status < 0)
+-		return status;
++	/* The link2symlink extension points a fake hard link to its content; that must
++	 * not happen when the final component is itself the object of the system call
++	 * (rename, unlink, lstat, linkat's old path ...), or rename(second, third) moves
++	 * the content file out from under every other name.  */
++	if (deref_final) {
++		status = notify_extensions(tracee, TRANSLATED_PATH, (intptr_t) result, 0);
++		if (status < 0)
++			return status;
++	}
+ 
+ 	return 0;
+ }
