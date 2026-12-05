@@ -9,8 +9,55 @@ object Guest {
 
     fun proot(c: Context) = File(c.applicationInfo.nativeLibraryDir, "libproot.so")
 
+    /**
+     * Small files a desktop needs and the Alpine image lacks. Idempotent and cheap; runs before every start,
+     * so systems installed by older versions get them too. Never overwrites what the user changed.
+     */
+    fun prepare(c: Context) {
+        val root = rootfs(c)
+        if (!File(root, "etc").isDirectory) return
+        fun put(path: String, text: String, overwrite: Boolean = false) {
+            val f = File(root, path)
+            if (f.exists() && !overwrite) return
+            runCatching { f.parentFile?.mkdirs(); f.writeText(text) }
+        }
+        // D-Bus, KDE and Firefox identify the machine by this id.
+        val id = File(root, "etc/machine-id").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+            .ifEmpty { java.util.UUID.randomUUID().toString().replace("-", "").also { put("etc/machine-id", it + "\n", true) } }
+        put("var/lib/dbus/machine-id", id + "\n")
+        // KDE looks the user up with getpwuid_r and takes the login shell from it.
+        val pw = File(root, "etc/passwd")
+        if (!pw.isFile || pw.readLines().none { it.startsWith("root:") })
+            runCatching { pw.appendText("root:x:0:0:root:/root:/bin/sh\n") }
+        put("etc/shells", "/bin/sh\n/bin/ash\n")
+        put("etc/box/env.sh", ENV_SH, true)
+        put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
+        put("root/.profile", ". /etc/box/env.sh\n")
+        // Firefox starts without asking questions when a default profile already exists.
+        put("root/.mozilla/firefox/profiles.ini",
+            "[Profile0]\nName=default\nIsRelative=1\nPath=box.default\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n")
+        File(root, "root/.mozilla/firefox/box.default").mkdirs()
+    }
+
+    /** Variables for graphical programs. Sourced by login shells, and by interactive ones through ENV. */
+    private const val ENV_SH = """# Written by Box. Edits are overwritten at the next start; put your own in ~/.profile after this line.
+export SHELL=/bin/sh
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM=wayland
+export XDG_SESSION_TYPE=wayland
+if [ -f /opt/turnip/icd.json ]; then export VK_ICD_FILENAMES=/opt/turnip/icd.json; fi
+if [ -f /opt/mesa/lib/libEGL.so.1 ]; then
+  export LD_LIBRARY_PATH=/opt/mesa/lib${'$'}{LD_LIBRARY_PATH:+:${'$'}LD_LIBRARY_PATH}
+  export LIBGL_DRIVERS_PATH=/opt/mesa/lib/dri
+  export LIBGL_KOPPER_DRI2=1
+  export MESA_LOADER_DRIVER_OVERRIDE=zink
+  export MESA_VK_WSI_DEBUG=sw
+fi
+"""
+
     /** [env] entries are NAME=value, added to the guest's clean environment. */
     fun process(c: Context, command: String, options: List<String> = emptyList(), env: List<String> = emptyList()): ProcessBuilder {
+        prepare(c)
         val root = rootfs(c)
         val libs = c.applicationInfo.nativeLibraryDir
         val tmp = File(c.cacheDir, "proot").apply { mkdirs() }
@@ -20,13 +67,14 @@ object Guest {
         val args = listOf(proot(c).path) + options +
             listOf("--link2symlink", "-0", "-r", root.path, "-w", "/root",
                 "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb",
-                "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
+                "/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + env + listOf("/bin/sh", "-c", command)
         return ProcessBuilder(args).redirectErrorStream(true).apply { environment()["PROOT_TMP_DIR"] = tmp.path }
     }
 
     /** An interactive shell for the in-app terminal: the argument list and environment to exec on a pty. */
     fun shell(c: Context): Pair<List<String>, List<String>> {
+        prepare(c)
         val root = rootfs(c)
         val libs = c.applicationInfo.nativeLibraryDir
         val tmp = File(c.cacheDir, "proot").apply { mkdirs() }
@@ -35,7 +83,7 @@ object Guest {
         val argv = listOf(proot(c).path, "--link2symlink", "-0", "-r", root.path, "-w", "/root",
             "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb",
             "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8",
-            "SHELL=/bin/sh", "PS1=\\u@box:\\w# ", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
+            "SHELL=/bin/sh", "ENV=/etc/box/env.sh", "PS1=\\u@box:\\w# ", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + listOf("/bin/sh")
         return argv to listOf("PROOT_TMP_DIR=${tmp.path}", "PATH=/system/bin")
     }
