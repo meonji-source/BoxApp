@@ -153,6 +153,7 @@ private fun Content(c: BoxController, page: Page, modifier: Modifier) {
                 Test("Android EGL extensions", "Which buffer-sharing extensions Android's EGL offers.", idle) { c.diagnostics(4) }
                 Test("Android Vulkan extensions", "Which buffer-sharing extensions Android's Vulkan offers.", idle) { c.diagnostics(5) }
                 Test("Zero-copy buffer test", "Passes a graphics buffer between processes without copying it.", idle) { c.diagnostics(6) }
+                Test("Linux buffer on Android test", "A buffer allocated and drawn by the Linux GPU driver (as a desktop compositor would) is passed to Android, which imports and reads it.", idle && h.system) { c.diagnostics(7) }
                 Test("Vulkan cube", "Opens a spinning cube drawn through Turnip. Back returns here.", idle && h.system) { c.show("MESA_VK_WSI_DEBUG=sw vkcube --wsi wayland") }
                 Test("OpenGL triangle", "Opens a triangle drawn through Zink. Back returns here.", idle && h.system) { c.showOpenGlTriangle() }
                 Result(s)
