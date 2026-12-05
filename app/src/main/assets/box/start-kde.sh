@@ -48,6 +48,7 @@ export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH >/tmp/dbus-env.log 2>&1
 kbuildsycoca6 >/tmp/sycoca.log 2>&1
+foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
 # kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
 # helpers one at a time first, and if plasmashell still logs the error, start it again.
@@ -72,5 +73,4 @@ while [ $try -le 4 ]; do
   kill $PL 2>/dev/null; sleep 2
   try=$((try + 1))
 done
-foot >/tmp/foot.log 2>&1 &
 wait $KWIN
