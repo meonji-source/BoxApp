@@ -23,6 +23,9 @@ cat > /tmp/box-dbus.conf <<'CONF'
   </policy>
 </busconfig>
 CONF
+# The portal service cannot authenticate under proot ("Error sending credentials") and only delays startup.
+mkdir -p /usr/local/share/dbus-1/services
+printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' > /usr/local/share/dbus-1/services/org.freedesktop.portal.Desktop.service
 dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
 sleep 2
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus
@@ -40,6 +43,10 @@ fi
 
 export WAYLAND_DISPLAY=wayland-1 XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
+# Services D-Bus starts on demand (kactivitymanagerd, kded, kioworker) inherit the environment of dbus-daemon,
+# which was started before these were set; hand them over explicitly.
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+  QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH >/tmp/dbus-env.log 2>&1
 kbuildsycoca6 >/tmp/sycoca.log 2>&1
 plasmashell >/tmp/plasma.log 2>&1 &
 foot >/tmp/foot.log 2>&1 &
