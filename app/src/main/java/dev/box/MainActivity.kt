@@ -441,14 +441,16 @@ class MainActivity : ComponentActivity(), BoxController {
         val server = File(applicationInfo.nativeLibraryDir, "libdmabufserver.so")
         if (!server.exists()) { say("libdmabufserver.so missing from this build"); return }
         val shm = File(cacheDir, "shm").apply { mkdirs() }
-        val sock = File(shm, "dmabuf.sock")
+        val sock = File(shm, "dmabuf.sock").also { it.delete() }   // a leftover file would make the guest connect before the server listens
         val p = ProcessBuilder(server.path, sock.path).redirectErrorStream(true).start()
-        val reader = Thread { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } }.also { it.start() }
+        val reader = Thread { try { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } } catch (e: IOException) { /* the server was stopped */ } }.also { it.start() }
         for (i in 0 until 50) { if (sock.exists()) break; Thread.sleep(100) }
         run("LD_LIBRARY_PATH=/opt/mesa/lib MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gbmsend.so /dev/shm/dmabuf.sock")
-        reader.join(20000)
-        say("android side exit ${if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) p.exitValue() else "timeout"}")
-        p.destroy()
+        // The server only waits for a guest; if none came, stop it instead of leaving the app waiting on its output.
+        val ended = p.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        if (!ended) p.destroy()
+        reader.join(3000)
+        say("android side exit ${if (ended) p.exitValue() else "stopped (no result from the guest)"}")
     }
 
     // Android allocates a hardware buffer and hands it to the Linux GPU driver, which draws into it; Android then reads it back.
@@ -457,14 +459,16 @@ class MainActivity : ComponentActivity(), BoxController {
         val server = File(applicationInfo.nativeLibraryDir, "libahbserver.so")
         if (!server.exists()) { say("libahbserver.so missing from this build"); return }
         val shm = File(cacheDir, "shm").apply { mkdirs() }
-        val sock = File(shm, "ahb.sock")
+        val sock = File(shm, "ahb.sock").also { it.delete() }
         val p = ProcessBuilder(server.path, sock.path).redirectErrorStream(true).start()
-        val reader = Thread { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } }.also { it.start() }
+        val reader = Thread { try { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } } catch (e: IOException) { /* the server was stopped */ } }.also { it.start() }
         for (i in 0 until 50) { if (sock.exists()) break; Thread.sleep(100) }
         run("/nb/libgputest_ahbclient.so /dev/shm/ahb.sock")
-        reader.join(20000)
-        say("android side exit ${if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) p.exitValue() else "timeout"}")
-        p.destroy()
+        // The server only waits for a guest; if none came, stop it instead of leaving the app waiting on its output.
+        val ended = p.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        if (!ended) p.destroy()
+        reader.join(3000)
+        say("android side exit ${if (ended) p.exitValue() else "stopped (no result from the guest)"}")
     }
 
     private fun eglInfo() {
