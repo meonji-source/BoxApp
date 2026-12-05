@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -204,7 +205,7 @@ private fun Test(title: String, about: String, enabled: Boolean, run: () -> Unit
 private fun Result(s: BoxState) {
     if (s.log.isEmpty()) return
     Text("Latest output", color = DgMuted, fontSize = 13.sp)
-    LogBox(s.log.trimEnd().lines().takeLast(14).joinToString("\n"), Modifier)
+    LogBox(s.log.trimEnd().lines().takeLast(14).joinToString("\n"), Modifier.heightIn(max = 300.dp))   // inside a scrolling page, so it needs a height limit
 }
 
 @Composable
