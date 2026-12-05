@@ -827,13 +827,22 @@ impl CompositorHandler for State {
             Some(BufferAssignment::Removed) => content.detach(),
             None => {}
         }
-        // A window bigger than the screen (a browser's saved size, a wide dialog) is asked to fit it.
+        // A window bigger than the screen (a browser's saved size, a wide dialog) is asked to fit it. Browsers
+        // draw into a subsurface, so the size is the extent of the whole surface tree, not just the root buffer.
         let (screen_w, screen_h) = self.size;
-        let (width, height) = (window.content.width, window.content.height);
-        if surface == window.toplevel.wl_surface() && (width > screen_w || height > screen_h) {
-            let fit = (width.min(screen_w) as i32, height.min(screen_h) as i32);
-            window.toplevel.with_pending_state(|state| state.size = Some(fit.into()));
-            window.toplevel.send_pending_configure();
+        if &root == window.toplevel.wl_surface() {
+            let (mut width, mut height) = (window.content.width as isize, window.content.height as isize);
+            for (stacked, (dx, dy)) in surface_stack(&root) {
+                if let Some(sub) = window.subs.get(&stacked.id()) {
+                    width = width.max(dx as isize + sub.content.width as isize);
+                    height = height.max(dy as isize + sub.content.height as isize);
+                }
+            }
+            if width > screen_w as isize || height > screen_h as isize {
+                let fit = (width.min(screen_w as isize) as i32, height.min(screen_h as isize) as i32);
+                window.toplevel.with_pending_state(|state| state.size = Some(fit.into()));
+                window.toplevel.send_pending_configure();
+            }
         }
         if created {
             self.announce_surface(surface);
