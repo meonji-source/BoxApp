@@ -2,7 +2,7 @@
 //! This file has no Android code, so it can be run and tested on any Linux machine.
 
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
@@ -22,6 +22,7 @@ use smithay::{
     utils::{Point, Rectangle, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
+        viewporter::{ViewportCachedState, ViewporterState},
         compositor::{
             get_parent, send_surface_state, with_states, with_surface_tree_upward, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
@@ -185,6 +186,8 @@ struct State {
     xdg: XdgShellState,
     shm: ShmState,
     data_device: DataDeviceState,
+    /// wp_viewporter: browsers draw 2x pixels and ask for them to be shown at the logical size.
+    _viewporter: ViewporterState,
     display_handle: DisplayHandle,
     /// The one output, and its integer scale: every surface is told it is on it (wl_surface.enter, preferred scale).
     output: Output,
@@ -259,6 +262,7 @@ impl Server {
             xdg: XdgShellState::new::<State>(&dh),
             shm: ShmState::new::<State>(&dh, vec![]),
             data_device: DataDeviceState::new::<State>(&dh),
+            _viewporter: ViewporterState::new::<State>(&dh),
             display_handle: dh.clone(),
             output: output.clone(),
             scale: scale as i32,
@@ -827,6 +831,13 @@ impl CompositorHandler for State {
             Some(BufferAssignment::Removed) => content.detach(),
             None => {}
         }
+        // wp_viewport: the client says how big the buffer is shown (a browser's page is drawn at 2x pixels).
+        let destination = with_states(surface, |states| states.cached_state.get::<ViewportCachedState>().current().dst);
+        if let Some(size) = destination {
+            if content.has_content() {
+                (content.width, content.height) = (size.w.max(1) as usize, size.h.max(1) as usize);
+            }
+        }
         // A window bigger than the screen (a browser's saved size, a wide dialog) is asked to fit it. Browsers
         // draw into a subsurface, so the size is the extent of the whole surface tree, not just the root buffer.
         let (screen_w, screen_h) = self.size;
@@ -1006,3 +1017,4 @@ delegate_shm!(State);
 delegate_output!(State);
 delegate_seat!(State);
 delegate_data_device!(State);
+delegate_viewporter!(State);
