@@ -130,7 +130,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun pointerTo(e: MotionEvent) {
         if (compositor != 0L) nativeMotion(compositor, e.x * scaleX, e.y * scaleY)
         val kind = when (e.getToolType(0)) { MotionEvent.TOOL_TYPE_MOUSE -> "mouse"; MotionEvent.TOOL_TYPE_FINGER -> "finger"; else -> "pen/other" }
-        note("$kind at ${e.x.toInt()},${e.y.toInt()} buttons=${e.buttonState} action=${MotionEvent.actionToString(e.actionMasked)}")
+        val loc = IntArray(2).also { window.decorView.getLocationOnScreen(it) }
+        val dm = resources.displayMetrics
+        note("$kind at ${e.x.toInt()},${e.y.toInt()} raw=${e.rawX.toInt()},${e.rawY.toInt()} buttons=${e.buttonState} action=${MotionEvent.actionToString(e.actionMasked)}\n" +
+            "view ${window.decorView.width}x${window.decorView.height} at ${loc[0]},${loc[1]}; display ${dm.widthPixels}x${dm.heightPixels}")
     }
 
     /** Sends press and release events for the mouse buttons that changed since the last event. */
