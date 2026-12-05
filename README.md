@@ -44,6 +44,12 @@ updates apply as you make them.
 Tabs (arrow keys or touch; the tab block and rows animate on a change, unless the system animation scale is off):
 - **Install** (only without a system): Alpine 3.22 (download), an image file or an image link. It then installs the
   desktop and both GPU drivers.
+- **Account** (on Install, and on Components for an installed system): hostname, username, password, timezone and
+  keyboard layout. A fresh install applies them in its own step: hostname and `/etc/hosts`, the timezone (installs
+  `tzdata` if it is not UTC), a user in the `wheel`, `video`, `audio` and `input` groups, and the password through
+  `chpasswd` (typed once, handed over in a private file that is deleted, never stored or logged; with no username it
+  sets root's). The keyboard layout is passed to the desktop if the installed system has it. With no username the
+  system stays root only, as before.
 - **System Info**: model, SoC, Android, kernel, CPU cores, memory, storage, display, GPU, Box version, installed
   components, supervisor state. **Copy report** puts it on the clipboard for bug reports.
 - **Components**: System, Desktop, Turnip (Vulkan) and Zink (OpenGL), each *Installed*, *Ready* or *Not installed*
