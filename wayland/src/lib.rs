@@ -146,6 +146,16 @@ struct Window {
     subs: HashMap<ObjectId, Sub>,
     /// Oldest first, so a popup of a popup comes after its parent.
     popups: Vec<Popup>,
+    /// Where the user dragged the window to (its top-left corner); None until it is moved.
+    pos: Option<(isize, isize)>,
+    /// Size (window geometry) and position to go back to when un-maximized.
+    restore: Option<(Option<(i32, i32)>, Option<(isize, isize)>)>,
+}
+
+/// A window being dragged or resized with the pointer (a client asked for it from its title bar or edge).
+enum Grab {
+    Move { surface: WlSurface, grab_dx: f64, grab_dy: f64 },
+    Resize { surface: WlSurface, edges: xdg_toplevel::ResizeEdge, start: (f64, f64), size: (i32, i32), pos: (isize, isize) },
 }
 
 /// One window as a renderer sees it: where it goes (logical coordinates) and its pixels (RGBA).
@@ -186,6 +196,9 @@ struct State {
     frame_callbacks: Vec<wl_callback::WlCallback>,
     size: (usize, usize),
     pointer_pos: (f64, f64),
+    grab: Option<Grab>,
+    /// Where the pointer was when a button was last pressed (what a move or resize starts from).
+    press_pos: (f64, f64),
     dirty: bool,
     next_window_id: u64,
     /// Ask every new window to fill the screen (for a desktop running as one window).
@@ -254,6 +267,8 @@ impl Server {
             frame_callbacks: Vec::new(),
             size: (width, height),
             pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
+            grab: None,
+            press_pos: (width as f64 / 2.0, height as f64 / 2.0),
             dirty: true,
             next_window_id: 1,
             fullscreen: false,
@@ -348,6 +363,9 @@ impl Server {
     pub fn pointer_motion(&mut self, x: f64, y: f64) {
         let (sw, sh) = self.state.size;
         self.state.pointer_pos = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
+        if self.state.drag() {
+            return;
+        }
         self.send_pointer_motion();
     }
 
@@ -367,6 +385,7 @@ impl Server {
         let pointer = self.state.pointer.clone();
         if pressed {
             let (x, y) = self.state.pointer_pos;
+            self.state.press_pos = (x, y);
             let hit = self.state.window_at(x, y).map(|(surface, _)| surface);
             if !hit.as_ref().is_some_and(|surface| self.state.in_popup(surface)) {
                 self.state.dismiss_popups();
@@ -375,6 +394,16 @@ impl Server {
             if let Some(keyboard) = self.state.seat.get_keyboard() {
                 keyboard.set_focus(&mut self.state, target, serial);
             }
+        }
+        if !pressed {
+            if let Some(Grab::Resize { surface, .. }) = self.state.grab.take() {
+                if let Some(win) = self.state.windows.iter().find(|w| w.toplevel.wl_surface() == &surface) {
+                    win.toplevel.with_pending_state(|state| state.states.unset(xdg_toplevel::State::Resizing));
+                    win.toplevel.send_pending_configure();
+                }
+            }
+            self.state.grab = None;
+            self.send_pointer_motion();
         }
         let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
         let time = self.time();
@@ -533,6 +562,11 @@ fn window_geometry_origin(surface: &WlSurface) -> (i32, i32) {
     })
 }
 
+/// Size of a surface's window geometry (the frame without shadows), if the client set one.
+fn geometry_size(surface: &WlSurface) -> Option<(i32, i32)> {
+    with_states(surface, |states| states.cached_state.get::<SurfaceCachedState>().current().geometry.map(|g| (g.size.w, g.size.h)))
+}
+
 /// The window's own surface that clients commit to, which may be a subsurface's parent chain's root.
 fn root_surface(surface: &WlSurface) -> WlSurface {
     let mut root = surface.clone();
@@ -563,6 +597,9 @@ impl State {
     /// Top-left corner of window `index` on the screen.
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
+        if let Some(pos) = self.windows[index].pos {
+            return pos;
+        }
         let win = &self.windows[index].content;
         let step = index as isize * 32;
         // Centred, but never with the top-left corner (title bar, menus) pushed off the screen.
@@ -630,6 +667,42 @@ impl State {
             }
         }
         root
+    }
+
+    /// Continues a window move or resize with the pointer at its current position. False if nothing is being dragged.
+    fn drag(&mut self) -> bool {
+        let (x, y) = self.pointer_pos;
+        let Some(grab) = &self.grab else { return false };
+        match grab {
+            Grab::Move { surface, grab_dx, grab_dy } => {
+                let new = ((x - grab_dx).round() as isize, ((y - grab_dy).round() as isize).max(0));
+                if let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
+                    win.pos = Some(new);
+                }
+            }
+            Grab::Resize { surface, edges, start, size, pos } => {
+                use xdg_toplevel::ResizeEdge as E;
+                let (dx, dy) = ((x - start.0) as i32, (y - start.1) as i32);
+                let left = matches!(edges, E::Left | E::TopLeft | E::BottomLeft);
+                let right = matches!(edges, E::Right | E::TopRight | E::BottomRight);
+                let top = matches!(edges, E::Top | E::TopLeft | E::TopRight);
+                let bottom = matches!(edges, E::Bottom | E::BottomLeft | E::BottomRight);
+                let width = (size.0 + if right { dx } else if left { -dx } else { 0 }).max(120);
+                let height = (size.1 + if bottom { dy } else if top { -dy } else { 0 }).max(80);
+                let new_pos = (pos.0 + if left { (size.0 - width) as isize } else { 0 }, pos.1 + if top { (size.1 - height) as isize } else { 0 });
+                let surface = surface.clone();
+                if let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &surface) {
+                    win.pos = Some(new_pos);
+                    win.toplevel.with_pending_state(|state| {
+                        state.states.set(xdg_toplevel::State::Resizing);
+                        state.size = Some((width, height).into());
+                    });
+                    win.toplevel.send_pending_configure();
+                }
+            }
+        }
+        self.dirty = true;
+        true
     }
 
     /// Dismisses the grabbing popups (a click landed outside all of them).
@@ -753,7 +826,7 @@ impl XdgShellHandler for State {
         let surface = toplevel.wl_surface().clone();
         let id = self.next_window_id;
         self.next_window_id += 1;
-        self.windows.push(Window { toplevel, content: Content::new(id), subs: HashMap::new(), popups: Vec::new() });
+        self.windows.push(Window { toplevel, content: Content::new(id), subs: HashMap::new(), popups: Vec::new(), pos: None, restore: None });
         self.announce_surface(&surface);
         // New windows get the keyboard, like most desktops. Clicking another window moves it.
         if let Some(keyboard) = self.seat.get_keyboard() {
@@ -795,6 +868,50 @@ impl XdgShellHandler for State {
         }
         popup.send_repositioned(token);
         let _ = popup.send_configure();
+        self.dirty = true;
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        let Some(index) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface.wl_surface()) else { return };
+        let (x0, y0) = self.origin(index);
+        let (x, y) = self.press_pos;
+        self.grab = Some(Grab::Move { surface: surface.wl_surface().clone(), grab_dx: x - x0 as f64, grab_dy: y - y0 as f64 });
+    }
+
+    fn resize_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial, edges: xdg_toplevel::ResizeEdge) {
+        let Some(index) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface.wl_surface()) else { return };
+        let pos = self.origin(index);
+        let win = &self.windows[index];
+        let size = geometry_size(surface.wl_surface()).unwrap_or((win.content.width as i32, win.content.height as i32));
+        self.grab = Some(Grab::Resize { surface: surface.wl_surface().clone(), edges, start: self.press_pos, size, pos });
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        let screen = (self.size.0 as i32, self.size.1 as i32);
+        if let Some(index) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface.wl_surface()) {
+            let before = (geometry_size(surface.wl_surface()), self.windows[index].pos);
+            let win = &mut self.windows[index];
+            win.restore.get_or_insert(before);
+            win.pos = Some((0, 0));
+            win.toplevel.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Maximized);
+                state.size = Some(screen.into());
+            });
+        }
+        surface.send_pending_configure();
+        self.dirty = true;
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface.wl_surface()) {
+            let (size, pos) = win.restore.take().unwrap_or((None, None));
+            win.pos = pos;
+            win.toplevel.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Maximized);
+                state.size = size.map(Into::into);
+            });
+        }
+        surface.send_pending_configure();
         self.dirty = true;
     }
 

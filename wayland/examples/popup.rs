@@ -30,7 +30,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rect = server.top_window_rect().ok_or("no window")?;
     let before = server.scene().len();
     server.pointer_motion(rect.0 as f64 + cx, rect.1 as f64 + cy);
-    run(&mut server, 200)?;
+    // BOXWL_TAP: like a finger, the button follows the motion at once (no hover first).
+    if env::var_os("BOXWL_TAP").is_none() { run(&mut server, 200)?; }
     server.pointer_button(0x110, true);
     run(&mut server, 100)?;
     server.pointer_button(0x110, false);
