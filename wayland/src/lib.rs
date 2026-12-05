@@ -19,7 +19,7 @@ use smithay::{
             Client, Display, DisplayHandle, ListeningSocket,
         },
     },
-    utils::{Point, Serial, Transform, SERIAL_COUNTER},
+    utils::{Point, Rectangle, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -27,7 +27,7 @@ use smithay::{
             SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
         },
         output::OutputHandler,
-        shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState},
+        shell::xdg::{PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState},
         selection::{
             data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
             SelectionHandler,
@@ -131,10 +131,21 @@ struct Sub {
     content: Content,
 }
 
+/// A menu, dropdown or tooltip: its own surface tree, placed relative to its parent.
+struct Popup {
+    popup: PopupSurface,
+    content: Content,
+    /// Set when the client asked for a grab (menus): a click outside dismisses it.
+    grabbed: bool,
+}
+
 struct Window {
     toplevel: ToplevelSurface,
     content: Content,
+    /// Subsurfaces of the window and of its popups.
     subs: HashMap<ObjectId, Sub>,
+    /// Oldest first, so a popup of a popup comes after its parent.
+    popups: Vec<Popup>,
 }
 
 /// One window as a renderer sees it: where it goes (logical coordinates) and its pixels (RGBA).
@@ -285,7 +296,9 @@ impl Server {
         for window in &mut self.state.windows {
             let before = window.subs.len();
             window.subs.retain(|_, sub| sub.surface.is_alive());
-            if window.subs.len() != before {
+            let popups = window.popups.len();
+            window.popups.retain(|p| p.popup.alive());
+            if window.subs.len() != before || window.popups.len() != popups {
                 self.state.dirty = true;
             }
         }
@@ -354,7 +367,11 @@ impl Server {
         let pointer = self.state.pointer.clone();
         if pressed {
             let (x, y) = self.state.pointer_pos;
-            let target = self.state.window_at(x, y).map(|(surface, _)| root_surface(&surface));
+            let hit = self.state.window_at(x, y).map(|(surface, _)| surface);
+            if !hit.as_ref().is_some_and(|surface| self.state.in_popup(surface)) {
+                self.state.dismiss_popups();
+            }
+            let target = hit.map(|surface| self.state.toplevel_of(&surface));
             if let Some(keyboard) = self.state.seat.get_keyboard() {
                 keyboard.set_focus(&mut self.state, target, serial);
             }
@@ -509,6 +526,13 @@ fn surface_stack(root: &WlSurface) -> Vec<(WlSurface, (i32, i32))> {
     out
 }
 
+/// Where a surface's window geometry (the frame without shadows) starts inside its buffer.
+fn window_geometry_origin(surface: &WlSurface) -> (i32, i32) {
+    with_states(surface, |states| {
+        states.cached_state.get::<SurfaceCachedState>().current().geometry.map(|g| (g.loc.x, g.loc.y)).unwrap_or((0, 0))
+    })
+}
+
 /// The window's own surface that clients commit to, which may be a subsurface's parent chain's root.
 fn root_surface(surface: &WlSurface) -> WlSurface {
     let mut root = surface.clone();
@@ -525,6 +549,17 @@ impl State {
         with_states(surface, |data| send_surface_state(surface, data, self.scale, Transform::Normal));
     }
 
+    /// Where a popup goes relative to its parent's window geometry, moved (flipped, slid) to stay on the screen.
+    fn place_popup(&self, index: usize, parent: &WlSurface, positioner: &PositionerState) -> Rectangle<i32, smithay::utils::Logical> {
+        let (px, py) = self.root_origin(index, parent);
+        let (gx, gy) = window_geometry_origin(parent);
+        let target = Rectangle::new(
+            (-(px as i32 + gx), -(py as i32 + gy)).into(),
+            (self.size.0 as i32, self.size.1 as i32).into(),
+        );
+        positioner.get_unconstrained_geometry(target)
+    }
+
     /// Top-left corner of window `index` on the screen.
     fn origin(&self, index: usize) -> (isize, isize) {
         let (sw, sh) = self.size;
@@ -534,21 +569,83 @@ impl State {
         (((sw as isize - win.width as isize) / 2 + step).max(0), ((sh as isize - win.height as isize) / 2 + step).max(0))
     }
 
-    /// What window `index` shows, bottom to top: its own surface and its subsurfaces.
+    /// Where a window's own surface or one of its popups goes on the screen (the root of a surface tree).
+    fn root_origin(&self, index: usize, root: &WlSurface) -> (isize, isize) {
+        let win = &self.windows[index];
+        if win.toplevel.wl_surface() == root {
+            return self.origin(index);
+        }
+        let Some(popup) = win.popups.iter().find(|p| p.popup.wl_surface() == root) else { return self.origin(index) };
+        let parent = popup.popup.get_parent_surface().map(|p| root_surface(&p));
+        let (px, py) = match &parent {
+            Some(parent) if parent != root => self.root_origin(index, parent),
+            _ => self.origin(index),
+        };
+        let (gx, gy) = parent.as_ref().map(window_geometry_origin).unwrap_or((0, 0));
+        let loc = popup.popup.with_pending_state(|s| s.geometry.loc);
+        (px + (gx + loc.x) as isize, py + (gy + loc.y) as isize)
+    }
+
+    /// What window `index` shows, bottom to top: its own surface and subsurfaces, then its popups.
     fn layers(&self, index: usize) -> Vec<Layer<'_>> {
         let win = &self.windows[index];
         if !win.has_content() {
             return Vec::new();
         }
-        let (x0, y0) = self.origin(index);
-        let root = win.toplevel.wl_surface();
-        surface_stack(root)
-            .into_iter()
-            .filter_map(|(surface, (dx, dy))| {
-                let content = if &surface == root { &win.content } else { &win.subs.get(&surface.id())?.content };
-                content.has_content().then(|| Layer { surface, content, x: x0 + dx as isize, y: y0 + dy as isize })
-            })
-            .collect()
+        let mut roots = vec![win.toplevel.wl_surface().clone()];
+        roots.extend(win.popups.iter().map(|p| p.popup.wl_surface().clone()));
+        let mut out = Vec::new();
+        for root in roots {
+            let (x0, y0) = self.root_origin(index, &root);
+            for (surface, (dx, dy)) in surface_stack(&root) {
+                let content = if surface == root {
+                    if &root == win.toplevel.wl_surface() {
+                        &win.content
+                    } else {
+                        match win.popups.iter().find(|p| p.popup.wl_surface() == &root) {
+                            Some(p) => &p.content,
+                            None => continue,
+                        }
+                    }
+                } else {
+                    match win.subs.get(&surface.id()) {
+                        Some(sub) => &sub.content,
+                        None => continue,
+                    }
+                };
+                if content.has_content() {
+                    out.push(Layer { surface, content, x: x0 + dx as isize, y: y0 + dy as isize });
+                }
+            }
+        }
+        out
+    }
+
+    /// The toplevel surface of the window that `surface` (a popup or subsurface included) belongs to.
+    fn toplevel_of(&self, surface: &WlSurface) -> WlSurface {
+        let root = root_surface(surface);
+        for win in &self.windows {
+            if win.popups.iter().any(|p| p.popup.wl_surface() == &root) {
+                return win.toplevel.wl_surface().clone();
+            }
+        }
+        root
+    }
+
+    /// Dismisses the grabbing popups (a click landed outside all of them).
+    fn dismiss_popups(&mut self) {
+        for win in &mut self.windows {
+            for popup in win.popups.iter_mut().filter(|p| p.grabbed) {
+                popup.popup.send_popup_done();
+                popup.grabbed = false;
+            }
+        }
+    }
+
+    /// Is `surface` part of a popup?
+    fn in_popup(&self, surface: &WlSurface) -> bool {
+        let root = root_surface(surface);
+        self.windows.iter().any(|w| w.popups.iter().any(|p| p.popup.wl_surface() == &root))
     }
 
     /// The topmost surface under (x, y), with that surface's origin (what smithay needs as the focus location).
@@ -588,7 +685,14 @@ impl CompositorHandler for State {
 
         // Which window does this surface belong to? A subsurface belongs to the window of its root surface.
         let root = root_surface(surface);
-        let Some(window) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &root) else {
+        // xdg_popup: same, the client waits for the first configure.
+        if let Some(popup) = self.windows.iter().flat_map(|w| w.popups.iter()).find(|p| p.popup.wl_surface() == surface) {
+            if !popup.popup.is_initial_configure_sent() {
+                let _ = popup.popup.send_configure();
+            }
+        }
+
+        let Some(window) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &root || w.popups.iter().any(|p| p.popup.wl_surface() == &root)) else {
             // Cursor images and other surfaces we do not draw yet: let the client reuse the buffer.
             if let Some(BufferAssignment::NewBuffer(buffer)) = buffer {
                 buffer.release();
@@ -597,7 +701,11 @@ impl CompositorHandler for State {
         };
         let mut created = false;
         let content = if surface == &root {
-            &mut window.content
+            if &root == window.toplevel.wl_surface() {
+                &mut window.content
+            } else {
+                &mut window.popups.iter_mut().find(|p| p.popup.wl_surface() == &root).expect("checked above").content
+            }
         } else {
             let new_id = self.next_window_id;
             let sub = window.subs.entry(surface.id()).or_insert_with(|| Sub { surface: surface.clone(), content: Content::new(new_id) });
@@ -615,7 +723,7 @@ impl CompositorHandler for State {
         // A window bigger than the screen (a browser's saved size, a wide dialog) is asked to fit it.
         let (screen_w, screen_h) = self.size;
         let (width, height) = (window.content.width, window.content.height);
-        if surface == &root && (width > screen_w || height > screen_h) {
+        if surface == window.toplevel.wl_surface() && (width > screen_w || height > screen_h) {
             let fit = (width.min(screen_w) as i32, height.min(screen_h) as i32);
             window.toplevel.with_pending_state(|state| state.size = Some(fit.into()));
             window.toplevel.send_pending_configure();
@@ -645,7 +753,7 @@ impl XdgShellHandler for State {
         let surface = toplevel.wl_surface().clone();
         let id = self.next_window_id;
         self.next_window_id += 1;
-        self.windows.push(Window { toplevel, content: Content::new(id), subs: HashMap::new() });
+        self.windows.push(Window { toplevel, content: Content::new(id), subs: HashMap::new(), popups: Vec::new() });
         self.announce_surface(&surface);
         // New windows get the keyboard, like most desktops. Clicking another window moves it.
         if let Some(keyboard) = self.seat.get_keyboard() {
@@ -653,10 +761,42 @@ impl XdgShellHandler for State {
         }
     }
 
-    // Popups (menus) arrive with input support.
-    fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {}
-    fn reposition_request(&mut self, _surface: PopupSurface, _positioner: PositionerState, _token: u32) {}
+    fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
+        let Some(parent) = popup.get_parent_surface().map(|p| root_surface(&p)) else { return };
+        let Some(index) = self.windows.iter().position(|w| w.toplevel.wl_surface() == &parent || w.popups.iter().any(|p| p.popup.wl_surface() == &parent)) else { return };
+        let geometry = self.place_popup(index, &parent, &positioner);
+        popup.with_pending_state(|state| {
+            state.geometry = geometry;
+            state.positioner = positioner;
+        });
+        let surface = popup.wl_surface().clone();
+        let id = self.next_window_id;
+        self.next_window_id += 1;
+        self.windows[index].popups.push(Popup { popup, content: Content::new(id), grabbed: false });
+        self.announce_surface(&surface);
+    }
+
+    fn grab(&mut self, popup: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        for win in &mut self.windows {
+            for p in win.popups.iter_mut().filter(|p| p.popup.wl_surface() == popup.wl_surface()) {
+                p.grabbed = true;
+            }
+        }
+    }
+
+    fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
+        let parent = popup.get_parent_surface().map(|p| root_surface(&p));
+        if let Some(index) = parent.as_ref().and_then(|parent| self.windows.iter().position(|w| w.toplevel.wl_surface() == parent || w.popups.iter().any(|p| p.popup.wl_surface() == parent))) {
+            let geometry = self.place_popup(index, parent.as_ref().expect("found a window"), &positioner);
+            popup.with_pending_state(|state| {
+                state.geometry = geometry;
+                state.positioner = positioner;
+            });
+        }
+        popup.send_repositioned(token);
+        let _ = popup.send_configure();
+        self.dirty = true;
+    }
 
     fn toplevel_destroyed(&mut self, _surface: ToplevelSurface) {
         self.dirty = true;
