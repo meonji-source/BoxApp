@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,7 +64,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -155,6 +158,23 @@ private fun Modifier.scan(key: Any, reduce: Boolean): Modifier {
     val a = remember(key) { Animatable(if (reduce) 1f else 0f) }
     LaunchedEffect(key) { if (!reduce) a.animateTo(1f, tween(320, easing = EightSteps)) }
     return drawWithContent { clipRect(bottom = size.height * a.value) { this@drawWithContent.drawContent() } }
+}
+
+/** The logo: three faces of an isometric cube with a prompt on the left one (docs/logo.svg). */
+@Composable
+private fun LogoMark(height: Dp) {
+    Canvas(Modifier.size(width = height * 0.8625f, height = height)) {
+        val k = size.height / 160f
+        fun face(color: Color, vararg p: Float) {
+            val path = Path()
+            for (i in 0 until p.size / 2) { val x = (p[i * 2] - 31f) * k; val y = (p[i * 2 + 1] - 20f) * k; if (i == 0) path.moveTo(x, y) else path.lineTo(x, y) }
+            path.close()
+            drawPath(path, color)
+        }
+        face(Mint, 100f, 20f, 169f, 60f, 100f, 100f, 31f, 60f)
+        face(Deep, 31f, 60f, 100f, 100f, 100f, 180f, 31f, 140f)
+        face(Rule, 100f, 100f, 169f, 60f, 169f, 140f, 100f, 180f)
+    }
 }
 
 // ---------------------------------------------------------------- what a screen is made of
@@ -302,7 +322,13 @@ private fun SetupShell(c: BoxController) {
             true
         },
     ) {
-        Box(Modifier.fillMaxWidth().background(Deep).padding(vertical = 4.dp), contentAlignment = Alignment.Center) { BText("Box Setup Utility", spacing = 2.sp) }
+        Row(
+            Modifier.fillMaxWidth().background(Deep).padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LogoMark(22.dp)
+            BText("Box Setup Utility", Modifier.padding(start = 10.dp), spacing = 2.sp)
+        }
         TabBar(tabs, tabIndex, reduce) { goTab(tabs[it]) }
         DoubleRule()
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {

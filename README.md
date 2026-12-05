@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.svg" width="120" alt="Box"></p>
+
 # Box
 Self-contained Linux userland for the Xiaomi Pad 8, unrooted and proot-based.
 
