@@ -50,6 +50,8 @@ class MainActivity : ComponentActivity(), BoxController {
     private var setupRequested = false      // F2 or both volume keys during launch
     private val held = HashSet<Int>()
     private var rootBytes: Long? = null
+    private var password = ""              // typed in Setup, used once, never stored
+    private val prefs by lazy { getSharedPreferences("box", MODE_PRIVATE) }
     private var counting = false
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
@@ -118,6 +120,9 @@ class MainActivity : ComponentActivity(), BoxController {
         window.navigationBarColor = 0xFF0E1A1A.toInt()
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = 0
+        state.profile = ProfileRules.clean(Profile(
+            prefs.getString("hostname", "") ?: "", prefs.getString("username", "") ?: "",
+            prefs.getString("timezone", "") ?: "", prefs.getString("keyboard", "") ?: ""))
         refreshStatus()
         refreshInfo()
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
@@ -178,6 +183,7 @@ class MainActivity : ComponentActivity(), BoxController {
         val fresh = system != null || !installed()   // a new system starts empty, so everything after it is needed
         val plan = ArrayList<Pair<String, () -> Unit>>()
         if (fresh) plan.add("Linux system" to { if (system != null) installFrom(system) else install(state.url.trim().ifEmpty { ALPINE_URL }) })
+        if (fresh) plan.add("Account" to { applyProfile() })
         if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { run(DESKTOP_CMD) })
         for (d in Driver.values()) {
             if (!fresh && File(rootfs, d.marker).exists()) continue
@@ -191,6 +197,39 @@ class MainActivity : ComponentActivity(), BoxController {
         }
         runOnUiThread { state.progress = 1f; state.step = "Done" }
         say("All set.")
+    }
+
+    override fun setProfile(p: Profile) {
+        val c = ProfileRules.clean(p)
+        state.profile = c
+        prefs.edit().putString("hostname", c.hostname).putString("username", c.username)
+            .putString("timezone", c.timezone).putString("keyboard", c.keyboard).apply()
+    }
+
+    override fun setPassword(pw: String) { password = pw; state.passwordSet = pw.isNotEmpty() }
+
+    override fun applyAccount() = task("Applying account...") { requireSystem(); applyProfile() }
+
+    /**
+     * Hostname, timezone, the user and the password, inside the system. The password goes through a private
+     * file that `chpasswd` reads and deletes, so it is never on a command line or in the log.
+     */
+    private fun applyProfile() {
+        val p = state.profile
+        if (!alpine()) { say("Account setup works with the Alpine system; skipped."); return }
+        say("Setting up ${p.username.ifEmpty { "root" }}@${p.hostname}")
+        if (p.timezone != "UTC" && !File(rootfs, "usr/share/zoneinfo/${p.timezone}").exists()) run(apkAdd("tzdata"), quiet = true)
+        val pw = password
+        val file = File(rootfs, ProfileRules.PASSWORD_FILE.trimStart('/'))
+        try {
+            if (pw.isNotEmpty()) {
+                file.parentFile?.mkdirs()
+                file.writeText("${ProfileRules.passwordTarget(p)}:$pw\n")
+                file.setReadable(false, false); file.setReadable(true, true)
+            }
+            for (c in ProfileRules.setupCommands(p, pw.isNotEmpty())) run(c, quiet = false)
+            if (pw.isNotEmpty()) runOnUiThread { password = ""; state.passwordSet = false }
+        } finally { file.delete() }
     }
 
     override fun pickSystemFile() {
@@ -245,9 +284,15 @@ class MainActivity : ComponentActivity(), BoxController {
         if (!installed() || !alpine()) { toast("Install the Alpine system first"); return }
         if (busy) { toast("Still working, please wait"); return }
         startActivity(Intent(this, WaylandActivity::class.java)
-            .putExtra(WaylandActivity.COMMAND, "WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot")
+            .putExtra(WaylandActivity.COMMAND, "${keyboardEnv()}WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot")
             .putExtra(WaylandActivity.FULLSCREEN, true))
         finish()
+    }
+
+    /** The chosen keyboard layout for the desktop, if the installed system has it (an unknown one would break typing). */
+    private fun keyboardEnv(): String {
+        val kb = state.profile.keyboard
+        return if (kb != "us" && File(rootfs, "usr/share/X11/xkb/symbols/$kb").exists()) "XKB_DEFAULT_LAYOUT=$kb " else ""
     }
 
     override fun launchDone() {

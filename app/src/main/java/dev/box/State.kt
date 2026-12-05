@@ -57,6 +57,9 @@ class BoxState {
     var health by mutableStateOf(Health())
     var url by mutableStateOf("")
     var driverUrl by mutableStateOf("")
+    var profile by mutableStateOf(Profile())
+    /** True while a password is waiting to be applied; the password itself is never kept in the UI state. */
+    var passwordSet by mutableStateOf(false)
     var verbose by mutableStateOf(false)
 }
 
@@ -66,6 +69,10 @@ interface BoxController {
     val reduceMotion: Boolean
     fun usePreset(alpine: Boolean)
     fun installEverything()
+    fun setProfile(p: Profile)
+    fun setPassword(pw: String)
+    /** Applies hostname, timezone, user and password to the installed system. */
+    fun applyAccount()
     fun installSystem()
     fun pickSystemFile()
     fun installDesktop()

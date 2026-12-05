@@ -78,6 +78,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntOffset
@@ -196,7 +198,10 @@ private class Option(val label: String, val action: () -> Unit)
 
 private sealed class Popup
 private class Menu(val title: String, val message: String, val options: List<Option>) : Popup()
-private class Prompt(val title: String, val message: String, val initial: String, val onOk: (String) -> Unit) : Popup()
+private class Prompt(
+    val title: String, val message: String, val initial: String,
+    val allowEmpty: Boolean = false, val secret: Boolean = false, val onOk: (String) -> Unit,
+) : Popup()
 
 private class Nav(val popup: (Popup) -> Unit, val tab: (String) -> Unit)
 
@@ -467,17 +472,18 @@ private fun PopupLayer(p: Popup, sel: Int, onSel: (Int) -> Unit, onClose: () -> 
                         value = text, onValueChange = { text = it }, singleLine = true,
                         textStyle = TextStyle(color = Mint, fontFamily = Vt, fontSize = 22.sp),
                         cursorBrush = SolidColor(Mint),
+                        visualTransformation = if (p.secret) PasswordVisualTransformation() else VisualTransformation.None,
                         modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().border(1.5.dp, Rule).padding(8.dp).focusRequester(fr).onPreviewKeyEvent { e ->
                             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (e.key) {
-                                Key.Enter, Key.NumPadEnter -> { onClose(); if (text.isNotBlank()) p.onOk(text.trim()); true }
+                                Key.Enter, Key.NumPadEnter -> { onClose(); if (text.isNotBlank() || p.allowEmpty) p.onOk(if (p.secret) text else text.trim()); true }
                                 Key.Escape -> { onClose(); true }
                                 else -> false
                             }
                         },
                     )
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                        BText("[ Ok ]", Modifier.background(Mint).tap(true) { onClose(); if (text.isNotBlank()) p.onOk(text.trim()) }.padding(horizontal = 10.dp), color = Night)
+                        BText("[ Ok ]", Modifier.background(Mint).tap(true) { onClose(); if (text.isNotBlank() || p.allowEmpty) p.onOk(if (p.secret) text else text.trim()) }.padding(horizontal = 10.dp), color = Night)
                         BText("[ Cancel ]", Modifier.tap(true, onClose).padding(horizontal = 10.dp))
                     }
                 }
@@ -527,6 +533,25 @@ private fun driverEntry(d: Driver, c: BoxController, ui: Nav): Entry {
     }
 }
 
+/** The account the new system is set up with. Shown on Install (before) and Components (to re-apply later). */
+private fun accountItems(c: BoxController, ui: Nav, applyNow: Boolean): List<BiosItem> {
+    val s = c.state
+    val p = s.profile
+    fun field(label: String, value: String, help: String, title: String, msg: String, initial: String, allowEmpty: Boolean = false, set: (String) -> Unit) =
+        Entry(label, value, Kind.Plain, help, !s.busy) { ui.popup(Prompt(title, msg, initial, allowEmpty) { set(it) }) }
+    val out = ArrayList<BiosItem>()
+    out.add(field("Hostname", p.hostname, "The name of this computer on the network. Letters, digits and hyphens.", "Hostname", "Letters, digits and hyphens:", p.hostname) { c.setProfile(p.copy(hostname = it)) })
+    out.add(field("Username", p.username.ifEmpty { "(root only)" }, "A login for everyday use, with sudo-style access through the wheel group. Leave it empty to use root only.", "Username", "Lowercase letters, digits, _ and -. Empty means root only:", p.username, true) { c.setProfile(p.copy(username = it)) })
+    out.add(Entry("Password", if (s.passwordSet) "set" else "none", if (s.passwordSet) Kind.Ok else Kind.Dim,
+        "The password for ${ProfileRules.passwordTarget(p)}. It is used once when the account is created and is not stored. Without one the account has no password.", !s.busy) {
+        ui.popup(Prompt("Password", "Password for ${ProfileRules.passwordTarget(p)} (empty clears it):", "", true, true) { c.setPassword(it) })
+    })
+    out.add(field("Timezone", p.timezone, "A zoneinfo name such as Europe/Berlin or Asia/Manila. UTC needs nothing extra; any other one installs the tzdata package.", "Timezone", "Region/City, for example Europe/Berlin:", p.timezone) { c.setProfile(p.copy(timezone = it)) })
+    out.add(field("Keyboard layout", p.keyboard, "The layout the desktop uses for a connected keyboard: us, gb, de, fr, es, jp and so on. It is used only if the installed system has that layout.", "Keyboard layout", "Layout name, for example us or de:", p.keyboard) { c.setProfile(p.copy(keyboard = it)) })
+    if (applyNow) out.add(Entry("Apply to installed system", "[Enter]", Kind.Plain, "Sets the hostname and timezone, creates the user if missing and sets the password, inside the installed system.", !s.busy && s.health.system) { c.applyAccount() })
+    return out
+}
+
 private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
     val s = c.state
     val h = s.health
@@ -538,12 +563,14 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
             out.add(Line("Box needs a Linux system before it can start the desktop.", Kind.Dim))
             out.add(Head("Install a system"))
             out.add(Entry("Alpine Linux 3.22  (recommended)", "download · needs Wi-Fi", Kind.Plain,
-                "Downloads Alpine Linux 3.22 for arm64, unpacks it, then installs the desktop and both GPU drivers. The drivers are already in the app.\n\nKeep Box open until it finishes.",
+                "Downloads Alpine Linux 3.22 for arm64, unpacks it, sets up the account below, then installs the desktop and both GPU drivers. The drivers are already in the app.\n\nSet the account first if you want one. Keep Box open until it finishes.",
                 !s.busy) { c.usePreset(true); c.installEverything() })
             out.add(Entry("Image file...", "pick .tar.gz or .tar.xz", Kind.Plain, "Installs a system from an image file on this device (arm64), then the desktop and drivers.", !s.busy) { c.pickSystemFile() })
             out.add(Entry("Image link...", "paste a URL", Kind.Plain, "Downloads a system image from a link (arm64 .tar.gz or .tar.xz), then installs the desktop and drivers.", !s.busy) {
                 ui.popup(Prompt("System image", "Link to an arm64 rootfs archive:", s.url) { u -> s.url = u; c.installEverything() })
             })
+            out.add(Head("Account for the new system"))
+            out.addAll(accountItems(c, ui, false))
             out.add(Head("Installed automatically afterwards"))
             out.add(Entry("Desktop", "labwc, foot", Kind.Dim, "The desktop session and its terminal.", false))
             for (d in Driver.values()) out.add(Entry("${d.title} (${if (d == Driver.TURNIP) "Vulkan" else "OpenGL"})", "${h.bundled(d)?.ifEmpty { "build" } ?: "not in this build"} · bundled", Kind.Dim, "${d.subtitle}. Already inside the app.", false))
@@ -582,6 +609,8 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
             out.add(Entry("Desktop", dv, dk, "Install or reinstall the desktop and its demo programs.", !s.busy && h.system) { c.installDesktop() })
             out.add(Head("GPU drivers"))
             for (d in Driver.values()) out.add(driverEntry(d, c, ui))
+            out.add(Head("Account"))
+            out.addAll(accountItems(c, ui, true))
             out.addAll(progressItems(s))
         }
         T_TOOLS -> {
