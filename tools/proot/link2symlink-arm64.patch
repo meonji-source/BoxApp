@@ -1,0 +1,84 @@
+diff --git a/src/extension/link2symlink/link2symlink.c b/src/extension/link2symlink/link2symlink.c
+index 3484da5..d535323 100644
+--- a/src/extension/link2symlink/link2symlink.c
++++ b/src/extension/link2symlink/link2symlink.c
+@@ -1,10 +1,12 @@
++#define _GNU_SOURCE
+ #include <stdio.h>     /* rename(2), */
+ #include <stdlib.h>    /* atoi */
+ #include <unistd.h>    /* symlink(2), symlinkat(2), readlink(2), lstat(2), unlink(2), unlinkat(2)*/
+ #include <string.h>    /* str*, strrchr, strcat, strcpy, strncpy, strncmp */
+ #include <sys/types.h> /* lstat(2), */
+ #include <sys/stat.h>  /* lstat(2), */
+-#include <errno.h>     /* E*, */
++#include <errno.h>
++#include <fcntl.h>     /* E*, */
+ #include <limits.h>    /* PATH_MAX, */
+ 
+ #include "extension/extension.h"
+@@ -435,6 +437,8 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 			{ PR_stat64,		FILTER_SYSEXIT },
+ 			{ PR_rename,		FILTER_SYSEXIT },
+ 			{ PR_renameat,		FILTER_SYSEXIT },
++			{ PR_open,		FILTER_SYSEXIT },
++			{ PR_openat,		FILTER_SYSEXIT },
+ 			FILTERED_SYSNUM_END,
+ 		};
+ 		extension->filtered_sysnums = filtered_sysnums;
+@@ -493,6 +497,17 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 
+ 			break;
+ 
++		case PR_open:
++		case PR_openat:
++			/* O_TMPFILE files only get a name through linkat("/proc/self/fd/N"),
++			 * which cannot be emulated with symlinks.  Refusing O_TMPFILE makes
++			 * programs (Qt's QSaveFile, for one) fall back to a named temporary
++			 * file, as they do on file systems without O_TMPFILE support.  */
++			if ((peek_reg(tracee, CURRENT, get_sysnum(tracee, ORIGINAL) == PR_open ? SYSARG_2 : SYSARG_3)
++			     & O_TMPFILE) == O_TMPFILE)
++				return -EOPNOTSUPP;
++			break;
++
+ 		case PR_link:
+ 			/* Convert:
+ 			 *
+@@ -531,10 +546,13 @@ int link2symlink_callback(Extension *extension, ExtensionEvent event,
+ 			if (status < 0)
+ 				return status;
+ 
++			/* arm64 has no symlink(), only symlinkat(target, dirfd, linkpath): both
++			 * paths are already absolute here, so the directory is irrelevant.  */
+ 			poke_reg(tracee, SYSARG_1, peek_reg(tracee, CURRENT, SYSARG_2));
+-			poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_4));
++			poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_4));
++			poke_reg(tracee, SYSARG_2, (word_t) -100); /* AT_FDCWD */
+ 
+-			set_sysnum(tracee, PR_symlink);
++			set_sysnum(tracee, PR_symlinkat);
+ 			break;
+ 
+ 		default:
+diff --git a/src/path/path.c b/src/path/path.c
+index bc6c49a..6a7fe4d 100644
+--- a/src/path/path.c
++++ b/src/path/path.c
+@@ -385,9 +385,15 @@ skip:
+ 	VERBOSE(tracee, 2, "vpid %" PRIu64 ":          -> \"%s\"",
+ 		tracee != NULL ? tracee->vpid : 0, result);
+ 
+-	status = notify_extensions(tracee, TRANSLATED_PATH, (intptr_t) result, 0);
+-	if (status < 0)
+-		return status;
++	/* The link2symlink extension points a fake hard link to its content; that must
++	 * not happen when the final component is itself the object of the system call
++	 * (rename, unlink, lstat, linkat's old path ...), or rename(second, third) moves
++	 * the content file out from under every other name.  */
++	if (deref_final) {
++		status = notify_extensions(tracee, TRANSLATED_PATH, (intptr_t) result, 0);
++		if (status < 0)
++			return status;
++	}
+ 
+ 	return 0;
+ }

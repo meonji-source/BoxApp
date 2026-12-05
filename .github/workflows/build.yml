@@ -97,6 +97,20 @@ jobs:
           echo "labwc exit code $?"; cat /tmp/labwc.log
           set -e
           if grep -q -E "ERROR|Assertion|Aborted" /tmp/labwc.log; then echo "::error::labwc failed to start under proot"; exit 1; fi
+      # apk makes hard links (gcc, binutils, tzdata ...) and Qt/KDE save files via O_TMPFILE + linkat; both
+      # failed under proot's --link2symlink on a device ("Failed to create ...", "Couldn't write ... Disk full?").
+      - name: Hard links and O_TMPFILE under proot
+        run: |
+          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
+          for t in link_test apk_like_test tmpfile_test; do gcc -static -O2 tools/proot/$t.c -o "$R/$t"; done
+          cp /etc/resolv.conf "$R/etc/resolv.conf"
+          P="out/libproot.so --link2symlink -0 -r $R -w /root -b /proc"
+          for t in link_test apk_like_test tmpfile_test; do echo "== $t"; $P /$t | tee "/tmp/$t.out" || true; done
+          if grep -q -E "Operation not permitted|No such file" /tmp/apk_like_test.out; then echo "::error::hard link sequence failed"; exit 1; fi
+          grep -q "O_TMPFILE: Operation not supported" /tmp/tmpfile_test.out || { echo "::error::O_TMPFILE must fail with EOPNOTSUPP"; exit 1; }
+          echo "== apk add build-base"
+          $P /sbin/apk add build-base 2>&1 | tee /tmp/apk.out | tail -3
+          if grep -q "^ERROR" /tmp/apk.out; then echo "::error::apk add build-base had errors"; exit 1; fi
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
