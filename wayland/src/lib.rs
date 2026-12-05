@@ -726,7 +726,13 @@ impl State {
         (0..self.windows.len()).rev().find_map(|index| {
             self.layers(index).into_iter().rev().find_map(|l| {
                 let inside = x >= l.x as f64 && y >= l.y as f64 && x < (l.x + l.content.width as isize) as f64 && y < (l.y + l.content.height as isize) as f64;
-                inside.then(|| (l.surface, (l.x as f64, l.y as f64).into()))
+                // A surface can declare where it takes input (Firefox's page container takes none and lets the window below it have it).
+                let local = ((x - l.x as f64).floor() as i32, (y - l.y as f64).floor() as i32);
+                let accepts = with_states(&l.surface, |states| {
+                    let mut guard = states.cached_state.get::<SurfaceAttributes>();
+                    guard.current().input_region.as_ref().is_none_or(|region| region.contains(local))
+                });
+                (inside && accepts).then(|| (l.surface, (l.x as f64, l.y as f64).into()))
             })
         })
     }
