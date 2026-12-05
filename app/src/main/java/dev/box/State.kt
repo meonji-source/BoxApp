@@ -48,6 +48,9 @@ enum class Screen { LAUNCH, SETUP, INSTALLER, DIAGNOSTICS, PROMPT }
 /** Where the installer gets the Linux system from. */
 enum class InstallSource { ALPINE, FILE, LINK }
 
+/** The desktop the installer sets up. Minimal is always installed; KDE comes on top of it and is what starts when chosen. */
+enum class DesktopKind { LABWC, KDE }
+
 class BoxState {
     /** The tab Setup is on; kept here so coming back from Diagnostics or the Command Prompt lands on the same one. */
     var setupTab by mutableStateOf("")
@@ -96,7 +99,7 @@ interface BoxController {
     fun closeInstaller()
     fun pickInstallMedia()
     /** Installs the system from [source], sets up the account, installs the desktop and the chosen GPU [drivers]. */
-    fun runInstall(source: InstallSource, drivers: Set<Driver>)
+    fun runInstall(source: InstallSource, drivers: Set<Driver>, desktop: DesktopKind)
     /** Back to the start-up screen, which boots the desktop. */
     fun restart()
     fun pickSystemFile()

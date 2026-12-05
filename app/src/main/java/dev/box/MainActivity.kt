@@ -38,6 +38,8 @@ private fun apkAdd(pkgs: String) =
     "echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
 
 private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
+/** KDE Plasma 6. Big (well over a gigabyte), and drawn in software. */
+private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus foot font-dejavu xkeyboard-config coreutils")
 
 /** The screens live in Bios.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
@@ -239,7 +241,7 @@ class MainActivity : ComponentActivity(), BoxController {
     }.getOrNull() ?: uri.lastPathSegment ?: "image"
 
     /** Like Install everything, but always from a fresh system, and only the drivers that were chosen. */
-    override fun runInstall(source: InstallSource, drivers: Set<Driver>) {
+    override fun runInstall(source: InstallSource, drivers: Set<Driver>, desktop: DesktopKind) {
         var fileOpen: (() -> InputStream)? = null
         if (source == InstallSource.FILE) {
             val uri = mediaUri
@@ -256,7 +258,14 @@ class MainActivity : ComponentActivity(), BoxController {
             val plan = ArrayList<Pair<String, () -> Unit>>()
             plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
             plan.add("Account" to { applyProfile() })
-            plan.add("Desktop" to { run(DESKTOP_CMD) })
+            plan.add("Desktop" to {
+                run(DESKTOP_CMD)
+                writeDesktopChoice(DesktopKind.LABWC)
+            })
+            if (desktop == DesktopKind.KDE) plan.add("KDE Plasma" to {
+                run(KDE_CMD)
+                writeDesktopChoice(DesktopKind.KDE)   // only once the packages are in; otherwise the minimal desktop still starts
+            })
             for (d in Driver.values()) {
                 if (d !in drivers) continue
                 if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; skipped."); continue }
@@ -358,11 +367,27 @@ class MainActivity : ComponentActivity(), BoxController {
 
     // A whole desktop (labwc, drawn in software) inside the Wayland screen, with a terminal (foot). Leaving Setup
     // or finishing the launch screen ends here; Back from the desktop returns to the launcher, like shutting down.
+    private fun choiceFile() = File(rootfs, "etc/box/desktop")
+
+    private fun writeDesktopChoice(kind: DesktopKind) {
+        choiceFile().parentFile?.mkdirs()
+        choiceFile().writeText(kind.name.lowercase() + "\n")
+    }
+
+    /** What starts: KDE if it was chosen and is really there, otherwise the minimal desktop. */
+    private fun desktopKind(): DesktopKind {
+        val chose = runCatching { choiceFile().readText().trim() }.getOrDefault("")
+        val there = File(rootfs, "usr/bin/kwin_wayland").exists() && File(rootfs, "usr/bin/plasmashell").exists()
+        return if (chose == "kde" && there) DesktopKind.KDE else DesktopKind.LABWC
+    }
+
     override fun startDesktop() {
         if (!installed() || !alpine()) { toast("Install the Alpine system first"); return }
         if (busy) { toast("Still working, please wait"); return }
+        val command = if (desktopKind() == DesktopKind.KDE) "${keyboardEnv()}TZ=${state.profile.timezone} sh /usr/local/bin/start-kde"
+            else "${keyboardEnv()}WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot"
         startActivity(Intent(this, WaylandActivity::class.java)
-            .putExtra(WaylandActivity.COMMAND, "${keyboardEnv()}WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot")
+            .putExtra(WaylandActivity.COMMAND, command)
             .putExtra(WaylandActivity.FULLSCREEN, true))
         finish()
     }

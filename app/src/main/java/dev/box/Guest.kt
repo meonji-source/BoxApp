@@ -31,6 +31,7 @@ object Guest {
             runCatching { pw.appendText("root:x:0:0:root:/root:/bin/sh\n") }
         put("etc/shells", "/bin/sh\n/bin/ash\n")
         put("etc/box/env.sh", ENV_SH, true)
+        runCatching { put("usr/local/bin/start-kde", c.assets.open("box/start-kde.sh").bufferedReader().use { it.readText() }, true) }
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
         // Firefox starts without asking questions when a default profile already exists.

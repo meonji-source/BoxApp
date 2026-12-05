@@ -94,6 +94,7 @@ fun InstallerScreen(c: BoxController) {
     var index by rememberSaveable { mutableIntStateOf(0) }
     var started by rememberSaveable { mutableStateOf(false) }
     var sourceIx by rememberSaveable { mutableIntStateOf(s.bootSource.ordinal) }
+    var desktopIx by rememberSaveable { mutableIntStateOf(0) }
     var hostname by rememberSaveable { mutableStateOf(s.profile.hostname) }
     var username by rememberSaveable { mutableStateOf(s.profile.username) }
     var pw by remember { mutableStateOf("") }          // not saved anywhere; lost if the screen is recreated
@@ -104,6 +105,7 @@ fun InstallerScreen(c: BoxController) {
     val steps = Step.values()
     val step = steps[index]
     val source = Sources[sourceIx]
+    val desktop = if (desktopIx == 1) DesktopKind.KDE else DesktopKind.LABWC
     val finished = started && !s.busy
     val done = finished && s.installResult == 1
     val failed = finished && !done
@@ -159,9 +161,9 @@ fun InstallerScreen(c: BoxController) {
                                 Step.KEYBOARD -> KeyboardStep(c)
                                 Step.ACCOUNT -> AccountStep(hostname, { hostname = it }, username, { username = it }, pw, { pw = it }, pw2, { pw2 = it }, mismatch)
                                 Step.TIMEZONE -> TimezoneStep(c)
-                                Step.DESKTOP -> DesktopStep()
+                                Step.DESKTOP -> DesktopStep(desktopIx) { desktopIx = it }
                                 Step.DRIVERS -> DriversStep(s, turnip, { turnip = it }, zink, { zink = it })
-                                Step.INSTALL -> SummaryStep(s, source, hostname, username, pw.isNotEmpty(), drivers)
+                                Step.INSTALL -> SummaryStep(s, source, desktop, hostname, username, pw.isNotEmpty(), drivers)
                             }
                         }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(InRule))
@@ -173,7 +175,7 @@ fun InstallerScreen(c: BoxController) {
                                 OutlinedButton(onClick = { if (index > 0) index-- else c.closeInstaller() }) { Text(if (index == 0) "Cancel" else "Back") }
                                 Spacer(Modifier.width(12.dp))
                                 if (step == Step.INSTALL) {
-                                    Button(onClick = { commitAccount(); started = true; c.runInstall(source, drivers) }, enabled = !s.busy) { Text("Install") }
+                                    Button(onClick = { commitAccount(); started = true; c.runInstall(source, drivers, desktop) }, enabled = !s.busy) { Text("Install") }
                                 } else {
                                     Button(onClick = { if (step == Step.ACCOUNT) commitAccount(); index++ }, enabled = canNext) { Text("Next") }
                                 }
@@ -262,9 +264,13 @@ private fun TimezoneStep(c: BoxController) {
 }
 
 @Composable
-private fun DesktopStep() {
-    Choice(true, "Minimal desktop", "The labwc window manager with the foot terminal. Light and quick to start; this is what Box runs today.", onClick = {})
-    Choice(false, "KDE Plasma 6", "Not available yet. It is planned as an experimental option.", enabled = false, onClick = {})
+private fun DesktopStep(selected: Int, onSelect: (Int) -> Unit) {
+    Choice(selected == 0, "Minimal desktop", "The labwc window manager with the foot terminal. Light and quick to start.", onClick = { onSelect(0) })
+    Choice(
+        selected == 1, "KDE Plasma 6 (experimental)",
+        "The full Plasma desktop. It downloads well over a gigabyte, takes a while to install and to start, and is drawn in software, so it is slower than the minimal desktop. The minimal desktop is installed too, as a fallback.",
+        onClick = { onSelect(1) },
+    )
 }
 
 @Composable
@@ -282,7 +288,7 @@ private fun DriversStep(s: BoxState, turnip: Boolean, onTurnip: (Boolean) -> Uni
 }
 
 @Composable
-private fun SummaryStep(s: BoxState, source: InstallSource, hostname: String, username: String, hasPassword: Boolean, drivers: Set<Driver>) {
+private fun SummaryStep(s: BoxState, source: InstallSource, desktop: DesktopKind, hostname: String, username: String, hasPassword: Boolean, drivers: Set<Driver>) {
     val p = ProfileRules.clean(Profile(hostname, username, s.profile.timezone, s.profile.keyboard))
     val layout = Layouts.firstOrNull { it.first == p.keyboard }?.second ?: p.keyboard
     if (s.health.system) Notice("A system is already installed. Installing replaces everything in it.")
@@ -292,7 +298,7 @@ private fun SummaryStep(s: BoxState, source: InstallSource, hostname: String, us
             InstallSource.FILE -> "Image file: ${s.mediaName}"
             InstallSource.LINK -> "Image link: ${s.url.trim()}"
         },
-        "Desktop" to "Minimal (labwc, foot)",
+        "Desktop" to if (desktop == DesktopKind.KDE) "KDE Plasma 6 (experimental), with the minimal desktop as a fallback" else "Minimal (labwc, foot)",
         "GPU drivers" to if (drivers.isEmpty()) "none" else drivers.joinToString(", ") { it.title },
         "Account" to "${p.username.ifEmpty { "root" }}@${p.hostname}, " + if (hasPassword) "password set" else "no password",
         "Timezone" to p.timezone,
