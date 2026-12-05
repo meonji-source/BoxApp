@@ -30,16 +30,40 @@ dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log
 sleep 2
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus
 
-# KWin in software mode: Box's compositor has no linux-dmabuf, so KWin cannot use the GPU nested.
-KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
-KWIN=$!
-i=0
-while [ ! -S "$RT/wayland-1" ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
-if [ ! -S "$RT/wayland-1" ]; then
-  echo "KWin did not start. /tmp/kwin.log says:"
-  tail -20 /tmp/kwin.log
-  exit 1
+# KWin draws on the GPU when it can. Box's compositor offers linux-dmabuf and /nb/libboxgbm.so makes GBM allocate its
+# frames from Box (see tools/boxgbm), so nothing in KWin is patched. If KWin dies at start, it is started again in software.
+start_kwin() {
+  rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
+  if [ "$1" = gpu ]; then
+    LD_PRELOAD=/nb/libboxgbm.so LD_LIBRARY_PATH=/opt/mesa/lib VK_ICD_FILENAMES=/opt/turnip/icd.json \
+    MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink KWIN_COMPOSE=O2 \
+      kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+  else
+    KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+  fi
+  KWIN=$!
+  i=0
+  while [ ! -S "$RT/wayland-1" ] && [ $i -lt 60 ] && kill -0 $KWIN 2>/dev/null; do sleep 1; i=$((i + 1)); done
+  [ -S "$RT/wayland-1" ] && kill -0 $KWIN 2>/dev/null
+}
+MODE=software
+if [ -f /nb/libboxgbm.so ] && [ -f /opt/mesa/lib/libgbm.so.1 ] && [ -e /dev/shm/box-render-node ] && start_kwin gpu; then
+  MODE=gpu
+  # Give it a few seconds to fall over (a failed GPU set-up shows up right after the socket appears).
+  sleep 6
+  kill -0 $KWIN 2>/dev/null || MODE=software
 fi
+if [ $MODE = software ]; then
+  [ -s /tmp/kwin.log ] && cp /tmp/kwin.log /tmp/kwin-gpu.log   # what the GPU attempt said, if there was one
+  kill $KWIN 2>/dev/null
+  sleep 1
+  if ! start_kwin software; then
+    echo "KWin did not start. /tmp/kwin.log says:"
+    tail -20 /tmp/kwin.log
+    exit 1
+  fi
+fi
+echo "KWin: $MODE rendering" | tee /tmp/kwin-mode
 
 export WAYLAND_DISPLAY=wayland-1 XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software

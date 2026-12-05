@@ -41,6 +41,7 @@ use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time
 #[cfg(target_os = "android")]
 mod android;
 mod gl;
+mod dmabuf;
 mod hw;
 
 const BACKGROUND: u32 = rgba(30, 34, 46);
@@ -206,6 +207,8 @@ struct State {
     next_window_id: u64,
     /// Ask every new window to fill the screen (for a desktop running as one window).
     fullscreen: bool,
+    /// Which dma-buf is which hardware buffer (see dmabuf.rs).
+    dmabufs: dmabuf::Registry,
 }
 
 #[derive(Default)]
@@ -278,6 +281,7 @@ impl Server {
             dirty: true,
             next_window_id: 1,
             fullscreen: false,
+            dmabufs: Default::default(),
         };
         // A socket left behind by a killed app would make bind fail.
         let _ = std::fs::remove_file(socket_path);
@@ -339,6 +343,7 @@ impl Server {
     /// scene: those buffers are sampled by the GPU and cannot be drawn by the CPU renderer.
     pub fn enable_hw_buffers(&mut self) {
         hw::create_global(&self.display.handle());
+        dmabuf::create_global(&self.display.handle());
     }
 
     pub fn set_fullscreen(&mut self, on: bool) {

@@ -83,7 +83,7 @@ impl GlobalDispatch<BoxBuffersV1, ()> for State {
 }
 
 impl Dispatch<BoxBuffersV1, ()> for State {
-    fn request(_: &mut State, _: &Client, resource: &BoxBuffersV1, request: box_buffers_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, State>) {
+    fn request(state: &mut State, _: &Client, resource: &BoxBuffersV1, request: box_buffers_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, State>) {
         match request {
             box_buffers_v1::Request::GetStride { width, height } => {
                 let bytes = Ahb::alloc(width.max(0) as usize, height.max(0) as usize).map(|a| (a.stride_px * 4) as i32).unwrap_or(0);
@@ -96,7 +96,9 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                         let (stride, size) = ((ahb.stride_px * 4) as i32, (ahb.stride_px * 4 * ahb.height) as i32);
                         // wl_shm Argb8888 = 0, Xrgb8888 = 1: bytes B,G,R,A. Anything else is taken as R,G,B,A.
                         let swap = matches!(format, 0 | 1);
-                        let buffer = init.init(id, BoxBufferData { ahb: Arc::new(ahb), swap });
+                        let ahb = Arc::new(ahb);
+                        state.dmabufs.add(&fd, &ahb);
+                        let buffer = init.init(id, BoxBufferData { ahb, swap });
                         resource.buffer_fd(&buffer, fd.as_fd(), stride, size);
                     }
                     None => {

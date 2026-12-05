@@ -64,6 +64,8 @@ fi
         val tmp = File(c.cacheDir, "proot").apply { mkdirs() }
         // Android has no /dev/shm, and wlroots (labwc) makes its shm files there with shm_open().
         val shm = File(c.cacheDir, "shm").apply { mkdirs() }
+        // Stand-in render node: a desktop compositor is told to open it (see tools/boxgbm); it only has to exist.
+        runCatching { File(shm, "box-render-node").takeIf { !it.exists() }?.createNewFile() }
         val gpu = if (File(root, "opt/turnip/icd.json").exists()) listOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyList()
         val args = listOf(proot(c).path) + options +
             listOf("--link2symlink", "-0", "-r", root.path, "-w", "/root",
@@ -80,6 +82,8 @@ fi
         val libs = c.applicationInfo.nativeLibraryDir
         val tmp = File(c.cacheDir, "proot").apply { mkdirs() }
         val shm = File(c.cacheDir, "shm").apply { mkdirs() }
+        // Stand-in render node: a desktop compositor is told to open it (see tools/boxgbm); it only has to exist.
+        runCatching { File(shm, "box-render-node").takeIf { !it.exists() }?.createNewFile() }
         val gpu = if (File(root, "opt/turnip/icd.json").exists()) listOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyList()
         val argv = listOf(proot(c).path, "--link2symlink", "-0", "-r", root.path, "-w", "/root",
             "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb",
