@@ -48,7 +48,8 @@ start_kwin() {
   [ -S "$RT/wayland-1" ] && kill -0 $KWIN 2>/dev/null
 }
 MODE=software
-if [ -f /nb/libboxgbm.so ] && [ -f /opt/mesa/lib/libgbm.so.1 ] && [ -e /dev/shm/box-render-node ] && start_kwin gpu; then
+# Compare modes: `touch ~/.box-software` before starting KDE to skip the GPU attempt, remove the file to allow it again.
+if [ ! -e "$HOME/.box-software" ] && [ -f /nb/libboxgbm.so ] && [ -f /opt/mesa/lib/libgbm.so.1 ] && [ -e /dev/shm/box-render-node ] && start_kwin gpu; then
   MODE=gpu
   # Give it a few seconds to fall over (a failed GPU set-up shows up right after the socket appears).
   sleep 6
