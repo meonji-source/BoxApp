@@ -33,10 +33,10 @@ index 6a7fe4d..e03359a 100644
  		strcpy(result, "/");
 diff --git a/src/profile.c b/src/profile.c
 new file mode 100644
-index 0000000..12f6e4c
+index 0000000..3764a56
 --- /dev/null
 +++ b/src/profile.c
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,97 @@
 +#define _GNU_SOURCE
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -55,6 +55,8 @@ index 0000000..12f6e4c
 +
 +static struct { unsigned long count; char path[PATHLEN]; } paths[SLOTS];
 +static unsigned long sysnums[SYSNUMS], stops;
++#define PIDS 128
++static struct { int pid; unsigned long count; } pids[PIDS];
 +static const char *out_file; static int checked;
 +static time_t window_start;
 +
@@ -79,12 +81,25 @@ index 0000000..12f6e4c
 +			fprintf(f, "  call %-18s %lu\n", stringify_sysnum(bi), best);
 +			sysnums[bi] = 0;
 +		}
++		{
++			int k, j;
++			for (k = 0; k < 6; k++) {
++				unsigned long best = 0; int bj = -1; char comm[64] = "?", name[64]; FILE *c;
++				for (j = 0; j < PIDS; j++) if (pids[j].count > best) { best = pids[j].count; bj = j; }
++				if (bj < 0) break;
++				snprintf(name, sizeof name, "/proc/%d/comm", pids[bj].pid);
++				c = fopen(name, "r");
++				if (c) { if (fgets(comm, sizeof comm, c)) comm[strcspn(comm, "\n")] = 0; fclose(c); }
++				fprintf(f, "  proc %-6d %-20s %lu\n", pids[bj].pid, comm, best);
++				pids[bj].count = 0;
++			}
++		}
 +		qsort(paths, SLOTS, sizeof paths[0], cmp_paths);
 +		for (i = 0; i < SLOTS && shown < 20 && paths[i].count; i++, shown++)
 +			fprintf(f, "  path %6lu  %s\n", paths[i].count, paths[i].path);
 +		fclose(f);
 +	}
-+	memset(paths, 0, sizeof paths); memset(sysnums, 0, sizeof sysnums); stops = 0;
++	memset(paths, 0, sizeof paths); memset(pids, 0, sizeof pids); memset(sysnums, 0, sizeof sysnums); stops = 0;
 +	window_start = now;
 +}
 +
@@ -98,9 +113,13 @@ index 0000000..12f6e4c
 +	if (now - window_start >= WINDOW) flush(now);
 +}
 +
-+void profile_syscall(int sysnum) {
++void profile_syscall(int pid, int sysnum) {
++	int i;
 +	if (!enabled()) return;
 +	stops++;
++	for (i = 0; i < PIDS; i++) {
++		if (pids[i].pid == pid || pids[i].count == 0) { pids[i].pid = pid; pids[i].count++; break; }
++	}
 +	if (sysnum >= 0 && sysnum < SYSNUMS) sysnums[sysnum]++;
 +	tick();
 +}
@@ -117,7 +136,7 @@ index 0000000..12f6e4c
 +}
 diff --git a/src/profile.h b/src/profile.h
 new file mode 100644
-index 0000000..46b0ed3
+index 0000000..1513391
 --- /dev/null
 +++ b/src/profile.h
 @@ -0,0 +1,7 @@
@@ -125,11 +144,11 @@ index 0000000..46b0ed3
 +#define PROFILE_H
 +/* Box: counts what the tracees ask proot to translate and writes the busiest system calls and paths every 5 seconds
 + * to the file named by $PROOT_PROFILE (nothing happens if it is unset). */
-+void profile_syscall(int sysnum);
++void profile_syscall(int pid, int sysnum);
 +void profile_path(const char *path);
 +#endif
 diff --git a/src/syscall/syscall.c b/src/syscall/syscall.c
-index 8991a40..3addf0e 100644
+index 8991a40..368d3d3 100644
 --- a/src/syscall/syscall.c
 +++ b/src/syscall/syscall.c
 @@ -26,6 +26,7 @@
@@ -144,7 +163,7 @@ index 8991a40..3addf0e 100644
  		 * chained by PRoot.  */
  		if (tracee->chain.syscalls == NULL) {
  			save_current_regs(tracee, ORIGINAL);
-+			profile_syscall(get_sysnum(tracee, ORIGINAL));
++			profile_syscall(tracee->pid, get_sysnum(tracee, ORIGINAL));
  			status = translate_syscall_enter(tracee);
  			save_current_regs(tracee, MODIFIED);
  		}
