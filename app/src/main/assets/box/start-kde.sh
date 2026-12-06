@@ -37,6 +37,7 @@ start_kwin() {
   if [ "$1" = gpu ]; then
     LD_PRELOAD=/nb/libboxgbm.so LD_LIBRARY_PATH=/opt/mesa/lib VK_ICD_FILENAMES=/opt/turnip/icd.json \
     MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink KWIN_COMPOSE=O2 \
+    MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query" \
       kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   else
     KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
@@ -100,3 +101,6 @@ while [ $try -le 4 ]; do
   try=$((try + 1))
 done
 wait $KWIN
+rc=$?
+echo "KWin ended with status $rc" | tee /tmp/kwin-exit
+tail -n 40 /tmp/kwin.log | grep -v vkGetCalibratedTimestamps >> /tmp/kwin-exit
