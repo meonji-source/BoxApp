@@ -231,6 +231,9 @@ pub fn log(line: &str) {
         }
     }
 }
+pub fn live_hw_buffers() -> i64 {
+    hw::live_buffers()
+}
 /// Sends the compositor's log to `path` and records panics there.
 pub fn set_log(path: std::path::PathBuf) {
     if LOG.set(path).is_ok() {

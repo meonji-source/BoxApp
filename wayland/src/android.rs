@@ -129,12 +129,19 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
         let mut next = Instant::now();
         let mut last_turn = Instant::now();
         let mut reported = Instant::now();
+        let mut stats = Instant::now();
         while !stopped.load(Ordering::Relaxed) {
             let gap = last_turn.elapsed();
             last_turn = Instant::now();
             if gap.as_millis() > 40 && reported.elapsed().as_millis() > 200 {
                 reported = Instant::now();
                 crate::log(&format!("loop stalled for {}ms between turns", gap.as_millis()));
+            }
+            if stats.elapsed().as_secs() >= 5 {
+                stats = Instant::now();
+                let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0);
+                let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
+                crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));
             }
             apply(&mut server, &queue);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;

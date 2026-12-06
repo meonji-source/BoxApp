@@ -15,7 +15,13 @@ pub struct Ahb {
     pub serial: u64,
 }
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// How many hardware buffers exist right now.
+pub fn live_buffers() -> i64 {
+    LIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
 pub fn next_serial() -> u64 {
+    LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 // SAFETY: AHardwareBuffer is reference counted and thread safe.
@@ -58,6 +64,9 @@ mod ffi {
 
 impl Drop for Ahb {
     fn drop(&mut self) {
+        if self.serial != 0 {
+            LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         #[cfg(target_os = "android")]
         if !self.ptr.is_null() {
             ffi::release(self.ptr);
