@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -33,6 +34,7 @@ static struct box_buffers_v1 *boxbuf;
 static struct { int fd, stride, size; int got; } last;
 
 static void on_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+    (void)ver;
     (void)d;
     if (!strcmp(iface, "box_buffers_v1")) boxbuf = wl_registry_bind(r, name, &box_buffers_v1_interface, 1);
 }
