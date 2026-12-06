@@ -183,12 +183,24 @@ static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *c, void *arg) {
     else fprintf(stderr, "  #%d %p\n", b->n, (void *)ip);
     b->n++; return _URC_NO_REASON;
 }
-static void crashed(int sig) {
-    fprintf(stderr, "boxgbm: signal %d, stack:\n", sig);
+static void print_stack(const char *why) {
+    fprintf(stderr, "boxgbm: %s, stack:\n", why);
     _Unwind_Reason_Code (*bt)(_Unwind_Trace_Fn, void *) = dlsym(RTLD_DEFAULT, "_Unwind_Backtrace");
     struct bt b = {0}; if (bt) bt(bt_frame, &b);
+}
+static void crashed(int sig) {
+    print_stack(sig == SIGSEGV ? "segmentation fault" : "bus error");
     signal(sig, SIG_DFL); raise(sig);
 }
+/* abort() is called from ordinary code, so unlike a signal handler this sees the whole stack that led to it. */
+void abort(void) {
+    print_stack("abort() called");
+    void (*real)(void) = dlsym(RTLD_NEXT, "abort");
+    signal(SIGABRT, SIG_DFL);
+    if (real) real();
+    raise(SIGABRT);
+    for (;;) _exit(134);
+}
 __attribute__((constructor)) static void boxgbm_init(void) {
-    signal(SIGABRT, crashed); signal(SIGSEGV, crashed); signal(SIGBUS, crashed);
+    signal(SIGSEGV, crashed); signal(SIGBUS, crashed);
 }
