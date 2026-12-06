@@ -34,7 +34,6 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus
 # frames from Box (see tools/boxgbm), so nothing in KWin is patched. If KWin dies at start, it is started again in software.
 # libboxfs answers repeated stat/access/readlink calls on read-only system paths from a short cache: under proot each
 # one is a ptrace stop, and Plasma and KWin issue thousands a second. Set ~/.box-nocache to leave it out.
-export BOXFS_STATS=1   # temporary: writes /dev/shm/boxfs-<pid>.txt with hit/miss counts
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
 start_kwin() {
@@ -78,6 +77,8 @@ export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 # which was started before these were set; hand them over explicitly.
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH >/tmp/dbus-env.log 2>&1
+# kded, kioworkers and the other services D-Bus starts need libboxfs too (it slows KDE's service-cache re-checks).
+[ -n "$FS" ] && dbus-update-activation-environment LD_PRELOAD="$FS" >>/tmp/dbus-env.log 2>&1
 # KDE's application cache was being rewritten about once a minute (each rewrite re-reads every .desktop file and
 # reloads the menu), which keeps plasmashell busy. Start from a clean, complete cache, make sure the standard
 # application directories exist, and log what rebuilds it (/tmp/ksycoca-watch.log) so the trigger can be found.

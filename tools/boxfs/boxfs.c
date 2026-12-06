@@ -68,7 +68,22 @@ static void note(const char *p, int rel) {
     }
 }
 
+// KDE's service cache (KSycoca) re-stats every .desktop file of every application directory in each KDE process every
+// 1.5 s, and rebuilds the cache if anything looks newer. KDE exports the interval as a variable for its tests; stretch it.
+// The library may be loaded after this one, so keep looking until the variable is found.
+static int *sycoca_ms;
+static int sycoca_set;
+static void tune_sycoca(void) {
+    if (sycoca_set) return;
+    if (!sycoca_ms) sycoca_ms = dlsym(RTLD_DEFAULT, "ksycoca_ms_between_checks");
+    if (!sycoca_ms) return;
+    const char *v = getenv("BOXFS_SYCOCA_MS");
+    *sycoca_ms = v ? atoi(v) : 600000;
+    sycoca_set = 1;
+}
+
 static int cacheable(const char *p) {
+    tune_sycoca();
     if (off || !p) return 0;
     if (p[0] != '/') { note(p, 1); return 0; }
     size_t n = strlen(p);
