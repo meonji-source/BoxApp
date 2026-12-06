@@ -33,10 +33,10 @@ index 6a7fe4d..e03359a 100644
  		strcpy(result, "/");
 diff --git a/src/profile.c b/src/profile.c
 new file mode 100644
-index 0000000..3764a56
+index 0000000..046fb75
 --- /dev/null
 +++ b/src/profile.c
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,114 @@
 +#define _GNU_SOURCE
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -59,6 +59,10 @@ index 0000000..3764a56
 +static struct { int pid; unsigned long count; } pids[PIDS];
 +static const char *out_file; static int checked;
 +static time_t window_start;
++static int cur_pid;
++static struct { int pid; char path[PATHLEN]; } lastp[256];
++static unsigned long inotify_ok, inotify_fail;
++static char fail_msgs[8][PATHLEN + 40]; static int fail_n;
 +
 +static unsigned long hash(const char *s) { unsigned long h = 5381; while (*s) h = h * 33 + (unsigned char)*s++; return h; }
 +
@@ -94,12 +98,14 @@ index 0000000..3764a56
 +				pids[bj].count = 0;
 +			}
 +		}
++		fprintf(f, "  inotify_add_watch: %lu ok, %lu failed\n", inotify_ok, inotify_fail);
++		if (inotify_fail) { int k; for (k = 0; k < 8 && k < (int)inotify_fail; k++) fprintf(f, "    failed: %s\n", fail_msgs[k]); }
 +		qsort(paths, SLOTS, sizeof paths[0], cmp_paths);
 +		for (i = 0; i < SLOTS && shown < 20 && paths[i].count; i++, shown++)
 +			fprintf(f, "  path %6lu  %s\n", paths[i].count, paths[i].path);
 +		fclose(f);
 +	}
-+	memset(paths, 0, sizeof paths); memset(pids, 0, sizeof pids); memset(sysnums, 0, sizeof sysnums); stops = 0;
++	memset(paths, 0, sizeof paths); memset(pids, 0, sizeof pids); inotify_ok = inotify_fail = 0; fail_n = 0; memset(sysnums, 0, sizeof sysnums); stops = 0;
 +	window_start = now;
 +}
 +
@@ -117,6 +123,7 @@ index 0000000..3764a56
 +	int i;
 +	if (!enabled()) return;
 +	stops++;
++	cur_pid = pid;
 +	for (i = 0; i < PIDS; i++) {
 +		if (pids[i].pid == pid || pids[i].count == 0) { pids[i].pid = pid; pids[i].count++; break; }
 +	}
@@ -127,6 +134,8 @@ index 0000000..3764a56
 +void profile_path(const char *path) {
 +	unsigned long h; int i;
 +	if (!enabled() || !path) return;
++	lastp[cur_pid & 255].pid = cur_pid;
++	strncpy(lastp[cur_pid & 255].path, path, PATHLEN - 1);
 +	h = hash(path);
 +	for (i = 0; i < 16; i++) {
 +		unsigned long s = (h + i) % SLOTS;
@@ -134,21 +143,43 @@ index 0000000..3764a56
 +		if (strncmp(paths[s].path, path, PATHLEN - 1) == 0) { paths[s].count++; return; }
 +	}
 +}
++
++void profile_exit(int pid, int sysnum, long result) {
++	if (!enabled() || sysnum != PR_inotify_add_watch) return;
++	if (result >= 0) { inotify_ok++; return; }
++	inotify_fail++;
++	snprintf(fail_msgs[fail_n++ & 7], sizeof fail_msgs[0], "errno %ld pid %d %s", -result, pid,
++		lastp[pid & 255].pid == pid ? lastp[pid & 255].path : "?");
++}
 diff --git a/src/profile.h b/src/profile.h
 new file mode 100644
-index 0000000..1513391
+index 0000000..4b9ab00
 --- /dev/null
 +++ b/src/profile.h
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +#ifndef PROFILE_H
 +#define PROFILE_H
 +/* Box: counts what the tracees ask proot to translate and writes the busiest system calls and paths every 5 seconds
 + * to the file named by $PROOT_PROFILE (nothing happens if it is unset). */
 +void profile_syscall(int pid, int sysnum);
 +void profile_path(const char *path);
++void profile_exit(int pid, int sysnum, long result);
 +#endif
+diff --git a/src/syscall/seccomp.c b/src/syscall/seccomp.c
+index 792c79e..3e5e509 100644
+--- a/src/syscall/seccomp.c
++++ b/src/syscall/seccomp.c
+@@ -353,7 +353,7 @@ static FilteredSysnum proot_sysnums[] = {
+ 	{ PR_getpeername,	FILTER_SYSEXIT },
+ 	{ PR_getsockname,	FILTER_SYSEXIT },
+ 	{ PR_getxattr,		0 },
+-	{ PR_inotify_add_watch,	0 },
++	{ PR_inotify_add_watch,	FILTER_SYSEXIT },
+ 	{ PR_lchown,		0 },
+ 	{ PR_lchown32,		0 },
+ 	{ PR_lgetxattr,		0 },
 diff --git a/src/syscall/syscall.c b/src/syscall/syscall.c
-index 8991a40..368d3d3 100644
+index 8991a40..4a9df7c 100644
 --- a/src/syscall/syscall.c
 +++ b/src/syscall/syscall.c
 @@ -26,6 +26,7 @@
@@ -167,3 +198,15 @@ index 8991a40..368d3d3 100644
  			status = translate_syscall_enter(tracee);
  			save_current_regs(tracee, MODIFIED);
  		}
+@@ -159,8 +161,10 @@ void translate_syscall(Tracee *tracee)
+ 		/* Translate the syscall only if it was actually
+ 		 * requested by the tracee, it is not a syscall
+ 		 * chained by PRoot.  */
+-		if (tracee->chain.syscalls == NULL)
++		if (tracee->chain.syscalls == NULL) {
++			profile_exit(tracee->pid, get_sysnum(tracee, ORIGINAL), (long) peek_reg(tracee, CURRENT, SYSARG_RESULT));
+ 			translate_syscall_exit(tracee);
++		}
+ 		else
+ 			(void) notify_extensions(tracee, SYSCALL_CHAINED_EXIT, 0, 0);
+ 
