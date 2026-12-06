@@ -11,6 +11,8 @@
  * with drmGetDeviceFromDevId(); this answers with /dev/null (Mesa GBM refuses a regular file but accepts a character device). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <signal.h>
+#include <unwind.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -168,4 +170,25 @@ void drmFreeDevice(drmDevicePtr *device) {
     }
     void (*real)(drmDevicePtr *) = dlsym(RTLD_NEXT, "drmFreeDevice");
     if (real) real(device);
+}
+
+/* ---- a note on where a crash happened (musl has no backtrace()) ---- */
+struct bt { int n; };
+static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *c, void *arg) {
+    struct bt *b = arg; uintptr_t ip = _Unwind_GetIP(c);
+    if (!ip || b->n >= 40) return _URC_END_OF_STACK;
+    Dl_info i;
+    if (dladdr((void *)ip, &i) && i.dli_fname)
+        fprintf(stderr, "  #%d %s (%s+0x%lx)\n", b->n, i.dli_fname, i.dli_sname ? i.dli_sname : "?", i.dli_sname ? (unsigned long)(ip - (uintptr_t)i.dli_saddr) : (unsigned long)(ip - (uintptr_t)i.dli_fbase));
+    else fprintf(stderr, "  #%d %p\n", b->n, (void *)ip);
+    b->n++; return _URC_NO_REASON;
+}
+static void crashed(int sig) {
+    fprintf(stderr, "boxgbm: signal %d, stack:\n", sig);
+    _Unwind_Reason_Code (*bt)(_Unwind_Trace_Fn, void *) = dlsym(RTLD_DEFAULT, "_Unwind_Backtrace");
+    struct bt b = {0}; if (bt) bt(bt_frame, &b);
+    signal(sig, SIG_DFL); raise(sig);
+}
+__attribute__((constructor)) static void boxgbm_init(void) {
+    signal(SIGABRT, crashed); signal(SIGSEGV, crashed); signal(SIGBUS, crashed);
 }
