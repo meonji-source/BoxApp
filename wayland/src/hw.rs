@@ -110,6 +110,7 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                     None => {
                         // The client's object must exist; it is told, and clients fall back to shared memory.
                         let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false });
+                        crate::log(&format!("hardware buffer {width}x{height} could not be allocated"));
                         resource.post_error(0u32, "cannot allocate a hardware buffer".to_string());
                     }
                 }

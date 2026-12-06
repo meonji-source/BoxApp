@@ -129,6 +129,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ParamsData> for State {
             zwp_linux_buffer_params_v1::Request::Add { fd, plane_idx, .. } => {
                 let mut plane = data.plane.lock().unwrap();
                 if plane_idx != 0 || plane.is_some() {
+                    crate::log(&format!("dmabuf: add plane {plane_idx} refused (already set: {})", plane.is_some()));
                     params.post_error(ParamsError::PlaneIdx, "Box takes single-plane buffers only".to_string());
                 } else {
                     *plane = Some(fd);
@@ -140,14 +141,17 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ParamsData> for State {
                         Ok(b) => params.created(&b),
                         Err(_) => params.failed(),
                     },
-                    None => params.failed(),
+                    None => {
+                        crate::log("dmabuf: create of an unknown buffer failed");
+                        params.failed()
+                    }
                 }
             }
             zwp_linux_buffer_params_v1::Request::CreateImmed { buffer_id, width, height, format, .. } => {
                 // A buffer Box does not know about shows nothing (a null hardware buffer is released at once) instead
                 // of ending the client's connection.
                 let buffer = found(state, data, width, height, format).unwrap_or_else(|| {
-                    eprintln!("dmabuf: a client sent a buffer that Box did not allocate ({width}x{height}); it will not be shown");
+                    crate::log(&format!("dmabuf: a client sent a buffer that Box did not allocate ({width}x{height}); it will not be shown"));
                     BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false }
                 });
                 init.init(buffer_id, buffer);

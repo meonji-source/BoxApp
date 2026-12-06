@@ -100,6 +100,8 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
 /// draw at that scale, so scale-aware programs come out sharp and others are enlarged by the GPU.
 fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize, fullscreen: bool) -> std::io::Result<Running> {
     // Bind before returning, so the client can connect as soon as it is launched.
+    let _ = std::fs::remove_file(socket.with_file_name("box-wl.log"));
+    crate::set_log(socket.with_file_name("box-wl.log"));
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);
     // A red ring where the compositor thinks the pointer is: a finger leaves no cursor, and this shows input offsets.
@@ -128,7 +130,8 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
         while !stopped.load(Ordering::Relaxed) {
             apply(&mut server, &queue);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
-            if server.dispatch(wait.min(8)).is_err() {
+            if let Err(e) = server.dispatch(wait.min(8)) {
+                crate::log(&format!("dispatch failed, compositor stops: {e}"));
                 break;
             }
             if Instant::now() >= next {

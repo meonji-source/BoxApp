@@ -215,7 +215,27 @@ struct State {
 struct ClientState(CompositorClientState);
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    fn disconnected(&self, id: ClientId, reason: DisconnectReason) {
+        log(&format!("client {id:?} left: {reason:?}"));
+    }
+}
+
+static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// Appends a line to the compositor's log file (next to its socket, so the guest can read it), if one was set.
+pub fn log(line: &str) {
+    eprintln!("boxwl: {line}");
+    if let Some(path) = LOG.get() {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{:>9}ms {line}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
+        }
+    }
+}
+/// Sends the compositor's log to `path` and records panics there.
+pub fn set_log(path: std::path::PathBuf) {
+    if LOG.set(path).is_ok() {
+        std::panic::set_hook(Box::new(|info| log(&format!("PANIC {info}"))));
+    }
 }
 
 pub struct Server {
