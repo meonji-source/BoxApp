@@ -32,15 +32,19 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus
 
 # KWin draws on the GPU when it can. Box's compositor offers linux-dmabuf and /nb/libboxgbm.so makes GBM allocate its
 # frames from Box (see tools/boxgbm), so nothing in KWin is patched. If KWin dies at start, it is started again in software.
+# libboxfs answers repeated stat/access/readlink calls on read-only system paths from a short cache: under proot each
+# one is a ptrace stop, and Plasma and KWin issue thousands a second. Set ~/.box-nocache to leave it out.
+FS=""
+[ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then
-    LD_PRELOAD=/nb/libboxgbm.so LD_LIBRARY_PATH=/opt/mesa/lib VK_ICD_FILENAMES=/opt/turnip/icd.json \
+    LD_PRELOAD="/nb/libboxgbm.so $FS" LD_LIBRARY_PATH=/opt/mesa/lib VK_ICD_FILENAMES=/opt/turnip/icd.json \
     MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink KWIN_COMPOSE=O2 \
     MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query" \
       kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   else
-    KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+    LD_PRELOAD="$FS" KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   fi
   KWIN=$!
   i=0
@@ -84,7 +88,7 @@ for svc in org.kde.ActivityManager org.kde.kded6; do
 done
 try=1
 while [ $try -le 4 ]; do
-  plasmashell >/tmp/plasma.log 2>&1 &
+  LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
   PL=$!
   t=0
   while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do
