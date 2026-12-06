@@ -192,6 +192,15 @@ static void crashed(int sig) {
     print_stack(sig == SIGSEGV ? "segmentation fault" : "bus error");
     signal(sig, SIG_DFL); raise(sig);
 }
+/* Qt in the guest is built with assertions on, and one failing inside KWin (Window::transientPlacement) ends the whole
+ * desktop. Replacing Qt's assert functions keeps the desktop alive: the condition is logged, and execution goes on. */
+static int asserts_seen;
+void _Z9qt_assertPKcS0_i(const char *assertion, const char *file, int line) {
+    if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s (%s:%d)\n", assertion, file, line);
+}
+void _Z11qt_assert_xPKcS0_S0_i(const char *where, const char *what, const char *file, int line) {
+    if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s: %s (%s:%d)\n", where, what, file, line);
+}
 /* abort() is called from ordinary code, so unlike a signal handler this sees the whole stack that led to it. */
 void abort(void) {
     print_stack("abort() called");
