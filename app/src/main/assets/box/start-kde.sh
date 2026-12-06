@@ -78,7 +78,21 @@ export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 # which was started before these were set; hand them over explicitly.
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH >/tmp/dbus-env.log 2>&1
-kbuildsycoca6 >/tmp/sycoca.log 2>&1
+# KDE's application cache was being rewritten about once a minute (each rewrite re-reads every .desktop file and
+# reloads the menu), which keeps plasmashell busy. Start from a clean, complete cache, make sure the standard
+# application directories exist, and log what rebuilds it (/tmp/ksycoca-watch.log) so the trigger can be found.
+mkdir -p /root/.local/share/applications /usr/local/share/applications
+rm -f "$HOME"/.cache/ksycoca6_* 2>/dev/null
+kbuildsycoca6 --noincremental >/tmp/sycoca.log 2>&1
+(
+  n=0
+  while [ $n -lt 40 ]; do
+    echo "== $(date +%T)"
+    ls -l --time-style=full-iso "$HOME"/.cache/ksycoca6_* 2>/dev/null
+    ps -o pid,args | grep -E 'kbuildsycoca|kded6' | grep -v grep
+    sleep 10; n=$((n + 1))
+  done
+) >/tmp/ksycoca-watch.log 2>&1 &
 foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
 # kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
@@ -89,7 +103,7 @@ for svc in org.kde.ActivityManager org.kde.kded6; do
 done
 try=1
 while [ $try -le 4 ]; do
-  LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
+  QT_LOGGING_RULES="kf.service.sycoca.debug=true" LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
   PL=$!
   t=0
   while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do
