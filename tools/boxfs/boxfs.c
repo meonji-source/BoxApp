@@ -17,7 +17,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SLOTS 8192
+#define SLOTS 32768
+#define WAYS 4
 #define TTL_MS 3000
 #define PATH_MAX_C 200
 
@@ -73,7 +74,7 @@ static int cacheable(const char *p) {
     size_t n = strlen(p);
     if (n >= PATH_MAX_C) return 0;
     int ok = 0;
-    ok = !strncmp(p, "/usr/", 5) || !strncmp(p, "/opt/", 5) || !strncmp(p, "/lib/", 5) ||
+    ok = !strncmp(p, "/usr/", 5) || !strncmp(p, "/opt/", 5) || !strncmp(p, "/lib/", 5) || !strncmp(p, "/etc/", 5) ||
            !strncmp(p, "/root/.local/share/", 19);
     if (!ok) note(p, 0);
     return ok;
@@ -87,18 +88,24 @@ static uint64_t hash(int kind, int a, int b, const char *p) {
 
 static struct ent *find(uint64_t h, int kind, int a, int b, const char *p, int64_t now) {
     if (!tab) return NULL;
-    struct ent *e = &tab[h % SLOTS];
-    if (e->when && e->hash == h && e->kind == kind && e->a == a && e->b == b && now - e->when < TTL_MS &&
-        !strcmp(e->path, p)) return e;
+    struct ent *base = &tab[(h % SLOTS) & ~(uint64_t)(WAYS - 1)];
+    for (int i = 0; i < WAYS; i++) {
+        struct ent *e = &base[i];
+        if (e->when && e->hash == h && e->kind == kind && e->a == a && e->b == b && now - e->when < TTL_MS &&
+            !strcmp(e->path, p)) return e;
+    }
     return NULL;
 }
 
+// Pick the empty or oldest entry of the set.
 static struct ent *slot(uint64_t h) {
     if (!tab) {
         tab = calloc(SLOTS, sizeof(struct ent));
         if (!tab) return NULL;
     }
-    return &tab[h % SLOTS];
+    struct ent *base = &tab[(h % SLOTS) & ~(uint64_t)(WAYS - 1)], *best = base;
+    for (int i = 0; i < WAYS; i++) if (base[i].when < best->when) best = &base[i];
+    return best;
 }
 
 static void fill(struct ent *e, uint64_t h, int kind, int a, int b, const char *p, int err, int64_t now) {
