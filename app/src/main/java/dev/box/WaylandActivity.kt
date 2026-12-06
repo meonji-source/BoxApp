@@ -23,7 +23,10 @@ import java.io.File
 class WaylandActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val COMMAND = "command"
-        const val SCALE = 2
+        /** Programs are told the screen is SCALE times smaller than the pixels Box draws (1 = ordinary desktop). */
+        const val SCALE = 1
+        /** Box draws RENDER_DIVISOR times fewer pixels each way than the panel has; Android enlarges the picture. */
+        const val RENDER_DIVISOR = 2
         const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
         init { System.loadLibrary("boxwl") }
@@ -84,6 +87,13 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (compositor != 0L) return
+        // Draw fewer pixels than the panel has: the surface is given a smaller fixed size, which makes this callback run again.
+        val viewW = window.decorView.width.takeIf { it > 0 } ?: width
+        val viewH = window.decorView.height.takeIf { it > 0 } ?: height
+        if (RENDER_DIVISOR > 1 && width > viewW / RENDER_DIVISOR + 1) {
+            holder.setFixedSize(viewW / RENDER_DIVISOR, viewH / RENDER_DIVISOR)
+            return
+        }
         val command = intent.getStringExtra(COMMAND) ?: return
         try {
             val xkb = File(Guest.rootfs(this), "usr/share/X11/xkb")
@@ -93,8 +103,9 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             // Full resolution, drawn by the GPU. Programs are told the screen is SCALE times smaller (as on a
             // high-density display), so they are sharp if they support that and enlarged if not.
             compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width, height, SCALE, intent.getBooleanExtra(FULLSCREEN, false))
-            scaleX = 1f / SCALE
-            scaleY = 1f / SCALE
+            // Touch and mouse positions are in panel pixels; the compositor's coordinates are its drawn size divided by SCALE.
+            scaleX = (width.toFloat() / SCALE) / viewW
+            scaleY = (height.toFloat() / SCALE) / viewH
             val started = compositor
             window.decorView.postDelayed({
                 if (compositor == started && started != 0L)
