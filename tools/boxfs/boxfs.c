@@ -9,6 +9,9 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <sys/syscall.h>
+#include <stdarg.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -31,6 +34,24 @@ struct ent {
 static struct ent *tab;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int off;
+static int stats_on;
+static long n_hit, n_miss, n_rel, n_prefix, n_sys[8];
+static char sample[12][120];
+static int nsample;
+static int64_t last_dump;
+
+static void dump_stats(int64_t now) {
+    if (!stats_on || now - last_dump < 5000) return;
+    last_dump = now;
+    char name[64];
+    snprintf(name, sizeof name, "/dev/shm/boxfs-%d.txt", (int)getpid());
+    FILE *f = fopen(name, "w");
+    if (!f) return;
+    fprintf(f, "hit %ld miss %ld relative %ld otherprefix %ld syscall(statx/access/readlink/fstatat)=%ld/%ld/%ld/%ld\n",
+            n_hit, n_miss, n_rel, n_prefix, n_sys[0], n_sys[1], n_sys[2], n_sys[3]);
+    for (int i = 0; i < nsample; i++) fprintf(f, "  uncached: %s\n", sample[i]);
+    fclose(f);
+}
 
 static int64_t now_ms(void) {
     struct timespec t;
@@ -38,12 +59,24 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+static void note(const char *p, int rel) {
+    if (rel) n_rel++; else n_prefix++;
+    if (stats_on && nsample < 12 && p) {
+        for (int i = 0; i < nsample; i++) if (!strncmp(sample[i], p, 119)) return;
+        snprintf(sample[nsample++], 120, "%s", p);
+    }
+}
+
 static int cacheable(const char *p) {
-    if (off || !p || p[0] != '/') return 0;
+    if (off || !p) return 0;
+    if (p[0] != '/') { note(p, 1); return 0; }
     size_t n = strlen(p);
     if (n >= PATH_MAX_C) return 0;
-    return !strncmp(p, "/usr/", 5) || !strncmp(p, "/opt/", 5) || !strncmp(p, "/lib/", 5) ||
+    int ok = 0;
+    ok = !strncmp(p, "/usr/", 5) || !strncmp(p, "/opt/", 5) || !strncmp(p, "/lib/", 5) ||
            !strncmp(p, "/root/.local/share/", 19);
+    if (!ok) note(p, 0);
+    return ok;
 }
 
 static uint64_t hash(int kind, int a, int b, const char *p) {
@@ -73,7 +106,7 @@ static void fill(struct ent *e, uint64_t h, int kind, int a, int b, const char *
     strcpy(e->path, p);
 }
 
-__attribute__((constructor)) static void init(void) { off = getenv("BOXFS_OFF") != NULL; }
+__attribute__((constructor)) static void init(void) { off = getenv("BOXFS_OFF") != NULL; stats_on = getenv("BOXFS_STATS") != NULL; }
 
 int statx(int dirfd, const char *path, int flags, unsigned mask, struct statx *out) {
     static int (*real)(int, const char *, int, unsigned, struct statx *);
@@ -83,13 +116,16 @@ int statx(int dirfd, const char *path, int flags, unsigned mask, struct statx *o
     int64_t now = now_ms();
     pthread_mutex_lock(&mu);
     struct ent *e = find(h, K_STATX, flags, (int)mask, path, now);
+    dump_stats(now);
     if (e) {
+        n_hit++;
         int err = e->err;
         if (!err) *out = e->v.sx;
         pthread_mutex_unlock(&mu);
         if (err) { errno = err; return -1; }
         return 0;
     }
+    n_miss++;
     pthread_mutex_unlock(&mu);
     struct statx tmp;
     int r = real(dirfd, path, flags, mask, &tmp);
@@ -113,13 +149,16 @@ static int stat_common(int kind, const char *path, struct stat *out, const char 
     int64_t now = now_ms();
     pthread_mutex_lock(&mu);
     struct ent *e = find(h, kind, 0, 0, path, now);
+    dump_stats(now);
     if (e) {
+        n_hit++;
         int err = e->err;
         if (!err) *out = e->v.st;
         pthread_mutex_unlock(&mu);
         if (err) { errno = err; return -1; }
         return 0;
     }
+    n_miss++;
     pthread_mutex_unlock(&mu);
     struct stat tmp;
     int r = (*real)(path, &tmp);
@@ -145,12 +184,15 @@ int faccessat(int dirfd, const char *path, int mode, int flags) {
     int64_t now = now_ms();
     pthread_mutex_lock(&mu);
     struct ent *e = find(h, K_ACCESS, mode, flags, path, now);
+    dump_stats(now);
     if (e) {
+        n_hit++;
         int err = e->err;
         pthread_mutex_unlock(&mu);
         if (err) { errno = err; return -1; }
         return 0;
     }
+    n_miss++;
     pthread_mutex_unlock(&mu);
     int r = real(dirfd, path, mode, flags);
     int err = r ? errno : 0;
@@ -173,7 +215,9 @@ ssize_t readlink(const char *path, char *buf, size_t size) {
     int64_t now = now_ms();
     pthread_mutex_lock(&mu);
     struct ent *e = find(h, K_READLINK, 0, 0, path, now);
+    dump_stats(now);
     if (e) {
+        n_hit++;
         int err = e->err;
         ssize_t n = e->len;
         if (!err) { if ((size_t)n > size) n = size; memcpy(buf, e->v.link, n); }
@@ -181,6 +225,7 @@ ssize_t readlink(const char *path, char *buf, size_t size) {
         if (err) { errno = err; return -1; }
         return n;
     }
+    n_miss++;
     pthread_mutex_unlock(&mu);
     char tmp[PATH_MAX_C];
     ssize_t r = real(path, tmp, sizeof tmp);
@@ -200,4 +245,30 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
     if (!real) *(void **)&real = dlsym(RTLD_NEXT, "readlinkat");
     if (path[0] == '/') return readlink(path, buf, size);
     return real(dirfd, path, buf, size);
+}
+
+// Count calls that reach the kernel through syscall() or fstatat(), which this library does not cache (BOXFS_STATS only).
+long syscall(long nr, ...) {
+    static long (*real)(long, ...);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "syscall");
+    va_list ap;
+    va_start(ap, nr);
+    long a[6];
+    for (int i = 0; i < 6; i++) a[i] = va_arg(ap, long);
+    va_end(ap);
+    if (stats_on) {
+        if (nr == SYS_statx) n_sys[0]++;
+        else if (nr == SYS_faccessat) n_sys[1]++;
+        else if (nr == SYS_readlinkat) n_sys[2]++;
+        else if (nr == SYS_newfstatat) n_sys[3]++;
+        dump_stats(now_ms());
+    }
+    return real(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+int fstatat(int dirfd, const char *path, struct stat *out, int flags) {
+    static int (*real)(int, const char *, struct stat *, int);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "fstatat");
+    if (stats_on) { n_sys[3]++; if (path[0] != '/') note(path, 1); dump_stats(now_ms()); }
+    return real(dirfd, path, out, flags);
 }
