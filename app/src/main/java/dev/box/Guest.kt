@@ -72,7 +72,11 @@ fi
                 "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb",
                 "/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + env + listOf("/bin/sh", "-c", command)
-        return ProcessBuilder(args).redirectErrorStream(true).apply { environment()["PROOT_TMP_DIR"] = tmp.path }
+        return ProcessBuilder(args).redirectErrorStream(true).apply {
+            environment()["PROOT_TMP_DIR"] = tmp.path
+            // Our proot counts the paths and calls it translates and writes the busiest to this file every 5 s (guest: /dev/shm/proot-profile.txt).
+            environment()["PROOT_PROFILE"] = File(shm, "proot-profile.txt").path
+        }
     }
 
     /** An interactive shell for the in-app terminal: the argument list and environment to exec on a pty. */
@@ -90,6 +94,6 @@ fi
             "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8",
             "SHELL=/bin/sh", "ENV=/etc/box/env.sh", "PS1=\\u@box:\\w# ", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + listOf("/bin/sh")
-        return argv to listOf("PROOT_TMP_DIR=${tmp.path}", "PATH=/system/bin")
+        return argv to listOf("PROOT_TMP_DIR=${tmp.path}", "PROOT_PROFILE=${File(shm, "proot-profile.txt").path}", "PATH=/system/bin")
     }
 }
