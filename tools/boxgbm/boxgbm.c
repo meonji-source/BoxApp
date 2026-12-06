@@ -8,7 +8,7 @@
  * gave out, so Box recognises the buffer when the desktop submits it through linux-dmabuf.
  *
  * It also gives libdrm a device to find: the compositor learns the render node number from Box (226:128) and looks it up
- * with drmGetDeviceFromDevId(); this answers with /dev/shm/box-render-node, an ordinary file that exists only so it can be opened. */
+ * with drmGetDeviceFromDevId(); this answers with /dev/null (Mesa GBM refuses a regular file but accepts a character device). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -146,7 +146,7 @@ int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     if (rdev == NODE_DEV && device) {
         struct fake *f = calloc(1, sizeof *f);
         const char *path = getenv("BOX_RENDER_NODE");
-        snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/shm/box-render-node");
+        snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
         f->nodes[2] = f->path;
         f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
         snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
