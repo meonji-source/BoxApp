@@ -173,7 +173,7 @@ pub struct SceneWindow<'a> {
     pub pixels: &'a [u32],
     /// Set for windows backed by a hardware buffer (then `pixels` is empty): AHardwareBuffer pointer, and whether
     /// the texture's red and blue must be swapped.
-    pub hw: Option<(*mut std::ffi::c_void, bool)>,
+    pub hw: Option<(*mut std::ffi::c_void, bool, u64)>,
 }
 
 impl Window {
@@ -361,7 +361,7 @@ impl Server {
             .flat_map(|index| self.state.layers(index))
             .map(|l| {
                 let c = l.content;
-                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap)) }
+                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial)) }
             })
             .chain(self.marker.as_ref().map(|px| {
                 let (x, y) = self.state.pointer_pos;

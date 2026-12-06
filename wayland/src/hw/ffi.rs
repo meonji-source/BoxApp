@@ -40,7 +40,7 @@ impl Ahb {
         let mut got = Desc::default();
         // SAFETY: `ptr` is the buffer just allocated.
         unsafe { AHardwareBuffer_describe(ptr, &mut got) };
-        Some(Ahb { ptr, width, height, stride_px: got.stride as usize })
+        Some(Ahb { ptr, width, height, stride_px: got.stride as usize, serial: super::next_serial() })
     }
 
     /// The dma-buf behind the buffer. The public API only sends a handle over a socket, so send it to ourselves.

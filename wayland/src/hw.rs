@@ -11,6 +11,12 @@ pub struct Ahb {
     pub width: usize,
     pub height: usize,
     pub stride_px: usize,
+    /// Never reused, unlike the pointer: lets the renderer keep a texture per buffer without mistaking a new buffer for an old one.
+    pub serial: u64,
+}
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+pub fn next_serial() -> u64 {
+    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 // SAFETY: AHardwareBuffer is reference counted and thread safe.
 unsafe impl Send for Ahb {}
@@ -103,7 +109,7 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                     }
                     None => {
                         // The client's object must exist; it is told, and clients fall back to shared memory.
-                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0 }), swap: false });
+                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false });
                         resource.post_error(0u32, "cannot allocate a hardware buffer".to_string());
                     }
                 }

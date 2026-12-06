@@ -148,7 +148,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ParamsData> for State {
                 // of ending the client's connection.
                 let buffer = found(state, data, width, height, format).unwrap_or_else(|| {
                     eprintln!("dmabuf: a client sent a buffer that Box did not allocate ({width}x{height}); it will not be shown");
-                    BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0 }), swap: false }
+                    BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false }
                 });
                 init.init(buffer_id, buffer);
             }
