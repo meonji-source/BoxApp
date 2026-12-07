@@ -94,11 +94,15 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     /** Full-screen without the status or navigation bar; a swipe from the edge shows them for a moment only. */
     private fun hideSystemBars() {
+        window.decorView   // creates the decor view; the insets controller does not exist before it
         if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.systemBars())
-                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            // Never let a failure here take the app down: the bars are cosmetic.
+            runCatching {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.let {
+                    it.hide(WindowInsets.Type.systemBars())
+                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
             }
         } else {
             @Suppress("DEPRECATION")
