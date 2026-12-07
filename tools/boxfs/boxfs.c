@@ -19,7 +19,7 @@
 
 #define SLOTS 32768
 #define WAYS 4
-#define TTL_MS 3000
+#define TTL_MS 6000
 #define PATH_MAX_C 200
 
 enum { K_STATX, K_STAT, K_LSTAT, K_ACCESS, K_READLINK };
@@ -124,7 +124,8 @@ static struct ent *slot(uint64_t h) {
 }
 
 static void fill(struct ent *e, uint64_t h, int kind, int a, int b, const char *p, int err, int64_t now) {
-    e->hash = h; e->kind = kind; e->a = a; e->b = b; e->err = err; e->when = now;
+    // Entries made together (at start-up) must not expire together, or every TTL a wave of lookups reaches proot at once.
+    e->hash = h; e->kind = kind; e->a = a; e->b = b; e->err = err; e->when = now - (int64_t)(h % (TTL_MS / 2));
     strcpy(e->path, p);
 }
 
