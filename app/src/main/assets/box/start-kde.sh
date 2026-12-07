@@ -118,8 +118,8 @@ while [ $try -le 4 ]; do
   while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do
     grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log && break
     # By now a default layout has been created and saved; if it has no applets the panel is empty.
-    if [ $t -ge 30 ] && ! layout_ok; then BAD=1; break; fi
-    [ $t -ge 30 ] && layout_ok && break
+    if [ $t -ge 60 ] && ! layout_ok; then BAD=1; break; fi
+    [ $t -ge 6 ] && layout_ok && break
     sleep 3; t=$((t + 3))
   done
   if [ -z "$BAD" ] && kill -0 $PL 2>/dev/null && ! grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log; then
