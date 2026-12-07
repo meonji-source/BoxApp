@@ -100,18 +100,32 @@ for svc in org.kde.ActivityManager org.kde.kded6; do
   dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
     org.freedesktop.DBus.StartServiceByName string:$svc uint32:0 >>/tmp/dbus-env.log 2>&1
 done
+# A panel that came up empty ("Add Widgets..." and nothing else) makes the desktop lag, and Plasma saves that layout and
+# reuses it at every start. A healthy default layout lists many applets (launcher, pager, tasks, tray, clock...).
+APPLETSRC="$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
+layout_ok() { [ -f "$APPLETSRC" ] && [ "$(grep -c '^plugin=org.kde.plasma\.' "$APPLETSRC")" -ge 3 ]; }
+if [ -f "$APPLETSRC" ] && ! layout_ok; then
+  echo "saved layout has no applets; resetting it" >>/tmp/plasma-retry.log
+  cp "$APPLETSRC" /tmp/appletsrc.bad
+  rm -f "$APPLETSRC"
+fi
 try=1
 while [ $try -le 4 ]; do
   LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
   PL=$!
   t=0
+  BAD=""
   while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do
     grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log && break
+    # By now a default layout has been created and saved; if it has no applets the panel is empty.
+    if [ $t -ge 30 ] && ! layout_ok; then BAD=1; break; fi
+    [ $t -ge 30 ] && layout_ok && break
     sleep 3; t=$((t + 3))
   done
-  if kill -0 $PL 2>/dev/null && ! grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log; then
+  if [ -z "$BAD" ] && kill -0 $PL 2>/dev/null && ! grep -q -E 'failed to map|Invalid metadata for package structure|Aborting shell load' /tmp/plasma.log; then
     break
   fi
+  [ -n "$BAD" ] && cp "$APPLETSRC" /tmp/appletsrc.bad 2>/dev/null
   echo "plasmashell try $try failed, starting it again" >>/tmp/plasma-retry.log
   cp /tmp/plasma.log /tmp/plasma.try$try.log
   kill $PL 2>/dev/null; sleep 2
