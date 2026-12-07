@@ -176,7 +176,7 @@ static void *p3_thread(void *arg) {
 }
 
 static void p3_child(int fd) {
-    char out[1500]; int n = 0;
+    char out[2800]; int n = 0;
     struct stat st;
     char real[400];
     snprintf(real, sizeof real, "%s/etc/x", p3root);
@@ -216,6 +216,36 @@ static void p3_child(int fd) {
     waitpid(c, &stt, 0);
     if (WIFSIGNALED(stt)) n += snprintf(out + n, sizeof out - n, "Exec of another program: killed by signal %d (expected: the new program has no handler; it must be injected, e.g. LD_PRELOAD)\n", WTERMSIG(stt));
     else n += snprintf(out + n, sizeof out - n, "Exec of another program: exit %d (a program without the handler still ran)\n", WEXITSTATUS(stt));
+    /* Absolute symlinks inside the guest (Alpine: /bin/sh -> /bin/busybox) must resolve against the guest root, not
+     * Android's. openat2 with RESOLVE_IN_ROOT does exactly that in the kernel, if Android lets us call it. */
+    {
+        char lnk[400]; snprintf(lnk, sizeof lnk, "%s/lnk", p3root);
+        unlink(lnk); symlink("/etc/x", lnk);
+        long plain = syscall(__NR_newfstatat, AT_FDCWD, "/lnk", &st, 0);
+        n += snprintf(out + n, sizeof out - n, "Absolute symlink /lnk -> /etc/x by prefix rewrite: %ld (0 = works; expected to fail, host root is followed)\n", plain);
+        int rootfd = open(p3root, O_PATH | O_DIRECTORY);
+        struct { unsigned long long flags, mode, resolve; } how = { O_PATH, 0, 0x10 /* RESOLVE_IN_ROOT */ };
+        errno = 0;
+        long o2 = syscall(437, rootfd, "lnk", &how, sizeof how);
+        int e2 = errno;
+        if (o2 < 0) n += snprintf(out + n, sizeof out - n, "openat2(RESOLVE_IN_ROOT): FAILED errno %d (%s)\n", e2, e2 == 38 ? "not implemented" : "blocked or unsupported");
+        else {
+            long sr = syscall(__NR_newfstatat, (int)o2, "", &st, AT_EMPTY_PATH);
+            n += snprintf(out + n, sizeof out - n, "openat2(RESOLVE_IN_ROOT) of /lnk: fd ok, fstat of it -> %ld (0 = resolved inside the guest root)\n", sr);
+            close((int)o2);
+            long t1 = now_ns();
+            for (int i = 0; i < N; i++) {
+                long f = syscall(437, rootfd, "etc/x", &how, sizeof how);
+                syscall(__NR_newfstatat, (int)f, "", &st, AT_EMPTY_PATH); close((int)f);
+            }
+            long rs = (now_ns() - t1) / N;
+            n += snprintf(out + n, sizeof out - n, "stat via openat2+fstat+close (in-root, symlink-safe): %ld ns\n", rs);
+        }
+        errno = 0;
+        long fa = syscall(439, AT_FDCWD, "/etc/x", 0, 0);
+        n += snprintf(out + n, sizeof out - n, "faccessat2 (439): %ld errno %d (blocked or missing if -1 with 38/1)\n", fa, errno);
+        close(rootfd);
+    }
     write(fd, out, n);
     _exit(0);
 }
@@ -224,14 +254,14 @@ JNIEXPORT jstring JNICALL Java_dev_box_MainActivity_probe3(JNIEnv *e, jobject o,
     const char *r = (*e)->GetStringUTFChars(e, jroot, 0);
     snprintf(p3root, sizeof p3root, "%s", r); p3len = strlen(p3root);
     (*e)->ReleaseStringUTFChars(e, jroot, r);
-    int pf[2]; char buf[1600] = {0};
+    int pf[2]; char buf[2900] = {0};
     if (pipe(pf)) return (*e)->NewStringUTF(e, "pipe failed");
     pid_t p = fork();
     if (p == 0) { close(pf[0]); p3_child(pf[1]); }
     close(pf[1]);
     int st = 0; waitpid(p, &st, 0);
     ssize_t k = read(pf[0], buf, sizeof buf - 1); if (k < 0) k = 0; buf[k] = 0; close(pf[0]);
-    char res[2000];
+    char res[3200];
     if (WIFSIGNALED(st)) snprintf(res, sizeof res, "%sTest process killed by signal %d (Android blocked the trap, or the handler failed)\n", buf, WTERMSIG(st));
     else if (WIFEXITED(st) && WEXITSTATUS(st) >= 90) snprintf(res, sizeof res, "%sFilter install denied by Android (errno %d)\n", buf, WEXITSTATUS(st) - 90);
     else snprintf(res, sizeof res, "%s", buf);
