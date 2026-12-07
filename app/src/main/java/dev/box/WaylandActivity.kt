@@ -1,10 +1,12 @@
 package dev.box
 
 import android.app.Activity
+import android.content.ContentValues
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -16,6 +18,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import dev.box.Ui.dp
@@ -67,6 +70,9 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var client: Process? = null
     private var lastBack = 0L
     private lateinit var messages: TextView
+    private lateinit var diagButton: Button
+    private var diagRunning = false
+    private var diagMarks = 0
     private lateinit var inputInfo: TextView
     private val lines = ArrayDeque<String>()
 
@@ -88,6 +94,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             addView(screen)
             addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            diagButton = Button(this@WaylandActivity).apply {
+                text = "Run diagnostics"; setAllCaps(false); alpha = 0.85f
+                setOnClickListener { diagClick() }
+            }
+            addView(diagButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
         })
         say("Back is sent to the desktop as Esc; press Back twice quickly to close. Mouse and keyboard work; a finger acts as a left-click.")
     }
@@ -122,6 +133,68 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         hideSystemBars()
         if (PIN_SCREEN) runCatching { startLockTask() }   // Android asks once to confirm; leave with Back twice
     }
+
+    // ---- diagnostics: runs /usr/local/bin/box-diag in the guest next to the running desktop (see assets/box/diag.sh) ----
+
+    private fun diagClick() {
+        if (!diagRunning) startDiagnostics() else {
+            // During the stall test every tap is a timestamp, compared afterwards with the stalls the script measures.
+            diagMarks++
+            runCatching {
+                File(Guest.rootfs(this), "tmp/box-diag-marks").appendText(java.lang.String.format(java.util.Locale.US, "%.3f\n", SystemClock.elapsedRealtime() / 1000.0))
+            }
+            diagButton.text = "Tap when it stalls ($diagMarks)"
+        }
+    }
+
+    private fun startDiagnostics() {
+        diagRunning = true
+        diagMarks = 0
+        runCatching { File(Guest.rootfs(this), "tmp/box-diag-marks").delete() }
+        diagButton.text = "Diagnostics running..."
+        say("Diagnostics started: about 1 minute. Leave the desktop idle; when the button says \"Tap when it stalls\", tap it each time you feel a stall.")
+        Thread {
+            var ok = false
+            runCatching {
+                val p = Guest.process(this, "sh /usr/local/bin/box-diag").start()
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.startsWith("##PROGRESS")) {
+                        val msg = line.removePrefix("##PROGRESS ").trim()
+                        say("Diagnostics $msg")
+                        runOnUiThread { if (msg.contains("Stall test")) diagButton.text = "Tap when it stalls ($diagMarks)" else if (diagMarks == 0) diagButton.text = "Diagnostics running..." }
+                    }
+                    if (line.startsWith("##DONE")) ok = true
+                }
+                p.waitFor()
+            }
+            val where = if (ok) saveReport() else null
+            runOnUiThread {
+                diagRunning = false
+                diagButton.text = "Run diagnostics"
+                say(if (where != null) "Diagnostics done. Report saved to $where" else "Diagnostics failed; no report was written.")
+            }
+        }.start()
+    }
+
+    /** Copies the guest's report to Downloads/Box (visible in the Files app); returns where it went, or null. */
+    private fun saveReport(): String? = runCatching {
+        val src = File(Guest.rootfs(this), "root/box-diag.txt")
+        if (!src.isFile) return@runCatching null
+        val name = "box-diag-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Box")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+            contentResolver.openOutputStream(uri)?.use { it.write(src.readBytes()) }
+            "Downloads/Box/$name"
+        } else {
+            val dir = getExternalFilesDir(null) ?: return@runCatching null
+            File(dir, name).also { src.copyTo(it, true) }.path
+        }
+    }.getOrNull()
 
     private fun leave() {
         runCatching { stopLockTask() }
