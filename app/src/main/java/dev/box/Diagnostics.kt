@@ -143,6 +143,7 @@ private fun Content(c: BoxController, page: Page, modifier: Modifier) {
             Page.CPU -> {
                 Test("Probe device", "Reads the device features the Linux system depends on.", idle) { c.diagnostics(0) }
                 Test("Seccomp trap speed", "How fast a filtered system call is handled.", idle) { c.diagnostics(1) }
+                Test("Seccomp path translation (proot replacement test)", "Translates file paths inside the process with a seccomp trap, with no tracer, and times it against proot. Also checks threads, fork and exec.", idle) { c.diagnostics(8) }
                 Test("proot system call benchmark", "Times system calls through the container layer.", idle && h.system) { c.diagnostics(2) }
                 Test("Native against proot benchmark", "The same work run natively and inside the container.", idle && h.system) { c.diagnostics(3) }
                 Result(s)

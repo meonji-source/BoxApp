@@ -45,6 +45,7 @@ private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-worksp
 class MainActivity : ComponentActivity(), BoxController {
     external fun probe(): String
     external fun probe2(): String
+    external fun probe3(root: String): String
     external fun nativeStat(p: String, n: Int): Long
     companion object { init { System.loadLibrary("probe") } }
 
@@ -422,6 +423,10 @@ class MainActivity : ComponentActivity(), BoxController {
             4 -> eglInfo()
             5 -> androidVulkan()
             7 -> dmabufToAndroid()
+            8 -> {
+                val r = File(cacheDir, "p3root"); File(r, "etc").mkdirs(); File(r, "etc/x").writeText("x")
+                say(probe3(r.path))
+            }
             else -> zeroCopy()
         }
     }
