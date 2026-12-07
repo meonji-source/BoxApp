@@ -16,7 +16,8 @@ gcc -O2 -Wall tests/gpu/gbm_dmabuf.c -o out/libgputest_gbm.so -lEGL -lGLESv2 -ld
 gcc -O2 -Wall tests/gpu/gbm_send.c -o out/libgputest_gbmsend.so -lEGL -lGLESv2 -ldl
 sh tools/boxgbm/build.sh "$PWD" out/libboxgbm.so
 sh tools/boxfs/build.sh "$PWD" out/libboxfs.so
-chmod 755 out/libboxgbm.so out/libboxfs.so out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_egldmabuf.so out/libgputest_gbm.so out/libgputest_gbmsend.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
+sh tools/boxlogin1/build.sh "$PWD" out/libboxlogin1.so
+chmod 755 out/libboxgbm.so out/libboxfs.so out/libboxlogin1.so out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_egldmabuf.so out/libgputest_gbm.so out/libgputest_gbmsend.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
 export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
 out/libgputest_vk.so
 LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink out/libgputest_gl.so

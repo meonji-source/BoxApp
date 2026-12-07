@@ -28,6 +28,13 @@ mkdir -p /usr/local/share/dbus-1/services
 printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' > /usr/local/share/dbus-1/services/org.freedesktop.portal.Desktop.service
 dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
 sleep 2
+# Plasma's shutdown/logout code talks to logind on the "system" bus. There is none here, so this same bus plays that role
+# and /nb/libboxlogin1.so (tools/boxlogin1) answers as org.freedesktop.login1; power off / reboot end the session.
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/box-bus
+if [ -x /nb/libboxlogin1.so ]; then
+  /nb/libboxlogin1.so >/tmp/login1.log 2>&1 &
+  i=0; while ! grep -q ready /tmp/login1.log 2>/dev/null && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+fi
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus
 
 # KWin draws on the GPU when it can. Box's compositor offers linux-dmabuf and /nb/libboxgbm.so makes GBM allocate its
@@ -76,7 +83,7 @@ export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 # Services D-Bus starts on demand (kactivitymanagerd, kded, kioworker) inherit the environment of dbus-daemon,
 # which was started before these were set; hand them over explicitly.
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
-  QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH >/tmp/dbus-env.log 2>&1
+  QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH DBUS_SYSTEM_BUS_ADDRESS >/tmp/dbus-env.log 2>&1
 # kded, kioworkers and the other services D-Bus starts need libboxfs too (it slows KDE's service-cache re-checks).
 [ -n "$FS" ] && dbus-update-activation-environment LD_PRELOAD="$FS" >>/tmp/dbus-env.log 2>&1
 # KDE's application cache was being rewritten about once a minute (each rewrite re-reads every .desktop file and

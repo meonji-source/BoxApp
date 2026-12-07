@@ -2,7 +2,9 @@ package dev.box
 
 import android.app.Activity
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -10,6 +12,9 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -27,6 +32,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         const val SCALE = 1
         /** Box draws RENDER_DIVISOR times fewer pixels each way than the panel has; Android enlarges the picture. */
         const val RENDER_DIVISOR = 2
+        /** Pin the screen while the desktop runs, so Android keeps Alt+Tab, the Meta key and the system gestures out of it. */
+        const val PIN_SCREEN = true
+        /** Two Back presses this close together leave the desktop; a single Back is passed to it as Escape. */
+        private const val DOUBLE_BACK_MS = 700L
         const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
         init { System.loadLibrary("boxwl") }
@@ -56,6 +65,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var heldButtons = 0
     private var fingerDown = false
     private var client: Process? = null
+    private var lastBack = 0L
     private lateinit var messages: TextView
     private lateinit var inputInfo: TextView
     private val lines = ArrayDeque<String>()
@@ -63,6 +73,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        hideSystemBars()
         val screen = SurfaceView(this).apply { holder.addCallback(this@WaylandActivity) }
         messages = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8)) }
         inputInfo = TextView(this).apply {
@@ -74,7 +89,39 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         })
-        say("Press Back (or swipe back) to close. Mouse and keyboard work; a finger acts as a left-click.")
+        say("Back is sent to the desktop as Esc; press Back twice quickly to close. Mouse and keyboard work; a finger acts as a left-click.")
+    }
+
+    /** Full-screen without the status or navigation bar; a swipe from the edge shows them for a moment only. */
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        if (PIN_SCREEN) runCatching { startLockTask() }   // Android asks once to confirm; leave with Back twice
+    }
+
+    private fun leave() {
+        runCatching { stopLockTask() }
+        finish()
     }
 
     private fun say(s: String) = runOnUiThread {
@@ -189,6 +236,17 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.keyCode == KeyEvent.KEYCODE_BACK) {
+            // Back (key or gesture) belongs to the desktop as Escape; two quick presses leave.
+            if (e.action == KeyEvent.ACTION_UP) {
+                val now = SystemClock.uptimeMillis()
+                if (compositor == 0L || now - lastBack < DOUBLE_BACK_MS) { leave(); return true }
+                lastBack = now
+                nativeKey(compositor, 1, true)   // KEY_ESC
+                nativeKey(compositor, 1, false)
+            }
+            return true
+        }
         // scanCode is the Linux key code for physical keyboards (0 for on-screen keyboards, handled later).
         note("key ${KeyEvent.keyCodeToString(e.keyCode)} scan=${e.scanCode} ${if (e.action == KeyEvent.ACTION_DOWN) "down" else "up"}" +
             if (e.scanCode == 0) " (no scan code: not forwarded)" else if (e.keyCode in SYSTEM_KEYS) " (kept by Android)" else "")
@@ -200,6 +258,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     override fun onPause() {
         releaseAll()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        runCatching { stopLockTask() }
+        super.onDestroy()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
