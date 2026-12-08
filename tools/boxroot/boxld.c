@@ -49,7 +49,7 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 #define MAP_STACK 0x20000
 
 enum {
-    N_getcwd = 17, N_bind = 200, N_connect = 203, N_fcntl = 25, N_inotify_add_watch = 27, N_mknodat = 33, N_mkdirat = 34, N_unlinkat = 35, N_symlinkat = 36,
+    N_getcwd = 17, N_epoll_pwait = 22, N_pselect6 = 72, N_ppoll = 73, N_sigsuspend = 133, N_epoll_pwait2 = 441, N_bind = 200, N_connect = 203, N_fcntl = 25, N_inotify_add_watch = 27, N_mknodat = 33, N_mkdirat = 34, N_unlinkat = 35, N_symlinkat = 36,
     N_linkat = 37, N_renameat = 38, N_statfs = 43, N_truncate = 45, N_faccessat = 48, N_chdir = 49, N_fchdir = 50,
     N_fchmodat = 53, N_fchownat = 54, N_fchown = 55, N_openat = 56, N_close = 57, N_pread64 = 67, N_readlinkat = 78,
     N_newfstatat = 79, N_fstat = 80, N_utimensat = 88, N_exit = 93, N_exit_group = 94, N_sigaction = 134, N_sigprocmask = 135,
@@ -357,6 +357,13 @@ static long h_syscall(long nr, long *a) {
         r = s3(nr, a[0], (long)&sa, 2 + (w - sa.p) + 1);
         pp_done(&o); return r;
     }
+    case N_sigprocmask: case N_sigsuspend: case N_ppoll: case N_epoll_pwait: case N_epoll_pwait2: {
+        /* A blocked SIGSYS turns the next translated call into a kill, and programs (musl's pthread_create, foot) block everything. Never let it be blocked. */
+        long ix = nr == N_sigprocmask ? 1 : nr == N_sigsuspend ? 0 : nr == N_ppoll ? 3 : 4;
+        long sz = nr == N_sigprocmask ? a[3] : nr == N_sigsuspend ? a[1] : nr == N_ppoll ? a[4] : a[5];
+        if (a[ix] && sz >= 8) { u64 m = *(const u64 *)a[ix]; m &= ~(1UL << 30); a[ix] = (long)&m; return s6(nr, a[0], a[1], a[2], a[3], a[4], a[5]); }
+        return s6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
     case N_fchownat: case N_fchown: return 0;                        /* fake root: pretend */
     case N_utimensat: {
         const char *p = (const char *)a[1];
@@ -467,13 +474,15 @@ static void install(void) {
     if (s4(N_sigaction, 31, (long)&sa, 0, 8)) die("boxld: sigaction failed", 125);
     s5(N_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
     static const u32 nrs[] = {
-        N_getcwd, N_bind, N_connect, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
+        N_getcwd, N_bind, N_connect, N_sigprocmask, N_sigsuspend, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
         N_setxattr, N_lsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
     enum { NN = sizeof nrs / sizeof nrs[0] };
-    static struct sf f[NN + 16]; int n = 0;
+    static const struct { u32 nr, arg; } cond[] = { { N_ppoll, 3 }, { N_epoll_pwait, 4 }, { N_epoll_pwait2, 4 } };   /* trapped only when they carry a signal mask */
+    enum { NC = sizeof cond / sizeof cond[0] };
+    static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
     const u16 LD_ = 0x20, JEQ = 0x15, JGE = 0x35, RET = 0x06;
     f[n++] = (struct sf){ LD_, 0, 0, 4 };                            /* arch */
@@ -486,13 +495,24 @@ static void install(void) {
     f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };                   /* from the trampoline: allow */
     int l_nr = n; f[n++] = (struct sf){ LD_, 0, 0, 0 };              /* nr */
     int first = n; n += NN;
+    int cfirst = n; n += NC;
     int l_allow = n; f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
     int l_trap = n; f[n++] = (struct sf){ RET, 0, 0, 0x00030000 };   /* SECCOMP_RET_TRAP */
+    int blk[NC];
+    for (int i = 0; i < NC; i++) {                                   /* trap if the 64-bit argument is not zero */
+        blk[i] = n;
+        f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg };
+        f[n] = (struct sf){ JEQ, 0, (u8)(l_trap - n - 1), 0 }; n++;
+        f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg + 4 };
+        f[n] = (struct sf){ JEQ, 0, (u8)(l_trap - n - 1), 0 }; n++;
+        f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
+    }
     f[i_arch].jf = l_allow - i_arch - 1;
     f[i_hi].jf = l_nr - i_hi - 1;
     f[i_lo].jf = l_nr - i_lo - 1;
     f[i_end].jt = l_nr - i_end - 1;
     for (int i = 0; i < NN; i++) f[first + i] = (struct sf){ JEQ, l_trap - (first + i) - 1, 0, nrs[i] };
+    for (int i = 0; i < NC; i++) f[cfirst + i] = (struct sf){ JEQ, blk[i] - (cfirst + i) - 1, 0, cond[i].nr };
     struct sfp prog = { (u16)n, f };
     if (s5(N_prctl, 22 /* PR_SET_SECCOMP */, 2 /* FILTER */, (long)&prog, 0, 0)) die("boxld: seccomp filter refused", 124);
 }
