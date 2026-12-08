@@ -236,6 +236,12 @@ static long h_syscall(long nr, long *a, void *ctx) {
     switch (nr) {
     case N_openat: {
         if (((u64)a[2] & O_TMPFILE_) == O_TMPFILE_) return -95;     /* EOPNOTSUPP, as under proot: Android answers EACCES, which Qt/KDE take as fatal instead of saving through a temp file + rename */
+        {   /* Android hides the PCI device list (EACCES). libpci, which Firefox's GPU probe uses, then calls exit(1) and the probe
+             * reports nothing, so Firefox blocks every GPU feature. An empty list is what a machine without PCI devices gives. */
+            static const char pci[] = "/proc/bus/pci/devices"; const char *q = (const char *)a[1]; int same = q != 0;
+            for (unsigned i = 0; same && i < sizeof pci; i++) if (q[i] != pci[i]) same = 0;
+            if (same) return s4(N_openat, -100 /* AT_FDCWD */, (long)"/dev/null", a[2] & ~(long)(O_CREAT | 0x200 /* O_TRUNC */), 0);
+        }
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
