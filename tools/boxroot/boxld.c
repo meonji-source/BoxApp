@@ -496,8 +496,8 @@ static void install(void) {
     int l_nr = n; f[n++] = (struct sf){ LD_, 0, 0, 0 };              /* nr */
     int first = n; n += NN;
     int cfirst = n; n += NC;
-    int l_allow = n; f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
-    int l_trap = n; f[n++] = (struct sf){ RET, 0, 0, 0x00030000 };   /* SECCOMP_RET_TRAP */
+    int bbase = n;
+    int l_allow = bbase + 5 * NC, l_trap = l_allow + 1;              /* allow/trap come last so every jump goes forward */
     int blk[NC];
     for (int i = 0; i < NC; i++) {                                   /* trap if the 64-bit argument is not zero */
         blk[i] = n;
@@ -507,6 +507,8 @@ static void install(void) {
         f[n] = (struct sf){ JEQ, 0, (u8)(l_trap - n - 1), 0 }; n++;
         f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
     }
+    f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };                   /* l_allow */
+    f[n++] = (struct sf){ RET, 0, 0, 0x00030000 };                   /* l_trap: SECCOMP_RET_TRAP */
     f[i_arch].jf = l_allow - i_arch - 1;
     f[i_hi].jf = l_nr - i_hi - 1;
     f[i_lo].jf = l_nr - i_lo - 1;
