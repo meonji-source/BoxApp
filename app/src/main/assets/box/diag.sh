@@ -61,6 +61,10 @@ step 2 "Desktop pieces"
   for p in $KW $PL; do
     echo "pid $p ($(cat /proc/$p/comm 2>/dev/null)): libboxfs mapped=$(grep -c libboxfs /proc/$p/maps 2>/dev/null)  libboxgbm mapped=$(grep -c libboxgbm /proc/$p/maps 2>/dev/null)  fds=$(ls /proc/$p/fd 2>/dev/null | wc -l)  inotify fds=$(grep -l inotify /proc/$p/fdinfo/* 2>/dev/null | wc -l)  $(grep -E 'VmRSS|Threads' /proc/$p/status 2>/dev/null | tr '\n' ' ')"
   done
+  echo "-- programs with the Adreno driver (Turnip) loaded; an app missing here draws on the CPU"
+  for m in /proc/[0-9]*/maps; do
+    grep -q libvulkan_freedreno "$m" 2>/dev/null && { d=${m%/maps}; echo "  $(cat $d/comm 2>/dev/null) (pid ${d#/proc/})"; }
+  done
   echo "-- login1 (session backend)"
   DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/box-bus dbus-send --system --print-reply --dest=org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager.CanPowerOff 2>&1 | tail -2
   echo "login1.log: $(tail -3 /tmp/login1.log 2>/dev/null | tr '\n' ' ')"

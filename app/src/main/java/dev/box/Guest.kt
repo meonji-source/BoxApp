@@ -51,6 +51,9 @@ object Guest {
         put("root/.mozilla/firefox/profiles.ini",
             "[Profile0]\nName=default\nIsRelative=1\nPath=box.default\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n")
         File(root, "root/.mozilla/firefox/box.default").mkdirs()
+        // Firefox may not trust a GPU without a DRM render node; ask for GPU drawing. Written once, so it can be changed.
+        if (File(root, "opt/mesa/lib/libEGL.so.1").exists())
+            put("root/.mozilla/firefox/box.default/user.js", "user_pref(\"gfx.webrender.all\", true);\n")
     }
 
     /** Variables for graphical programs. Sourced by login shells, and by interactive ones through ENV. */

@@ -80,12 +80,19 @@ if [ $MODE = software ]; then
 fi
 echo "KWin: $MODE rendering" | tee /tmp/kwin-mode
 
+# Apps get the GPU too, not only KWin: the same settings a login shell has (Zink and Turnip, see /etc/box/env.sh).
+# Loaded after KWin has started, so KWin keeps its own set-up. `touch ~/.box-no-gpu-apps` leaves apps in software.
+[ ! -e "$HOME/.box-no-gpu-apps" ] && [ -f /etc/box/env.sh ] && . /etc/box/env.sh
 export WAYLAND_DISPLAY=wayland-1 XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 # Services D-Bus starts on demand (kactivitymanagerd, kded, kioworker) inherit the environment of dbus-daemon,
 # which was started before these were set; hand them over explicitly.
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH DBUS_SYSTEM_BUS_ADDRESS >/tmp/dbus-env.log 2>&1
+# The GPU settings, for apps D-Bus starts. Only the ones that are set.
+for v in XDG_SESSION_TYPE MOZ_ENABLE_WAYLAND VK_ICD_FILENAMES LIBGL_DRIVERS_PATH LIBGL_KOPPER_DRI2 MESA_LOADER_DRIVER_OVERRIDE MESA_VK_WSI_DEBUG; do
+  eval "[ -n \"\${$v:-}\" ]" && dbus-update-activation-environment "$v" >>/tmp/dbus-env.log 2>&1
+done
 # kded, kioworkers and the other services D-Bus starts need libboxfs too (it slows KDE's service-cache re-checks).
 [ -n "$FS" ] && dbus-update-activation-environment LD_PRELOAD="$FS" >>/tmp/dbus-env.log 2>&1
 # KDE's application cache was being rewritten about once a minute (each rewrite re-reads every .desktop file and
