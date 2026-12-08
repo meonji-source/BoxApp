@@ -233,6 +233,7 @@ static long h_syscall(long nr, long *a) {
     struct tp t; char pb[64];
     switch (nr) {
     case N_openat: {
+        if (((u64)a[2] & O_TMPFILE_) == O_TMPFILE_) return -95;     /* EOPNOTSUPP, as under proot: Android answers EACCES, which Qt/KDE take as fatal instead of saving through a temp file + rename */
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
