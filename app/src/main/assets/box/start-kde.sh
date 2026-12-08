@@ -82,15 +82,24 @@ echo "KWin: $MODE rendering" | tee /tmp/kwin-mode
 
 # Apps get the GPU too, not only KWin: the same settings a login shell has (Zink and Turnip, see /etc/box/env.sh).
 # Loaded after KWin has started, so KWin keeps its own set-up. `touch ~/.box-no-gpu-apps` leaves apps in software.
-[ ! -e "$HOME/.box-no-gpu-apps" ] && [ -f /etc/box/env.sh ] && . /etc/box/env.sh
+# Qt Quick (Plasma and many KDE apps) draws on the GPU too; `touch ~/.box-qt-software` puts only that back in software.
+QUICK=software
+if [ ! -e "$HOME/.box-no-gpu-apps" ] && [ -f /etc/box/env.sh ]; then
+  . /etc/box/env.sh
+  if [ -f /opt/mesa/lib/libEGL.so.1 ] && [ -f /opt/turnip/icd.json ]; then
+    export MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query"   # as for KWin
+    [ ! -e "$HOME/.box-qt-software" ] && QUICK=gpu
+  fi
+fi
 export WAYLAND_DISPLAY=wayland-1 XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
-export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
+export QT_QPA_PLATFORM=wayland
+if [ $QUICK = software ]; then export QT_QUICK_BACKEND=software; else unset QT_QUICK_BACKEND; fi
 # Services D-Bus starts on demand (kactivitymanagerd, kded, kioworker) inherit the environment of dbus-daemon,
 # which was started before these were set; hand them over explicitly.
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
-  QT_QPA_PLATFORM QT_QUICK_BACKEND XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH DBUS_SYSTEM_BUS_ADDRESS >/tmp/dbus-env.log 2>&1
+  QT_QPA_PLATFORM XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH DBUS_SYSTEM_BUS_ADDRESS >/tmp/dbus-env.log 2>&1
 # The GPU settings, for apps D-Bus starts. Only the ones that are set.
-for v in XDG_SESSION_TYPE MOZ_ENABLE_WAYLAND VK_ICD_FILENAMES LIBGL_DRIVERS_PATH LIBGL_KOPPER_DRI2 MESA_LOADER_DRIVER_OVERRIDE MESA_VK_WSI_DEBUG; do
+for v in QT_QUICK_BACKEND MESA_EXTENSION_OVERRIDE XDG_SESSION_TYPE MOZ_ENABLE_WAYLAND VK_ICD_FILENAMES LIBGL_DRIVERS_PATH LIBGL_KOPPER_DRI2 MESA_LOADER_DRIVER_OVERRIDE MESA_VK_WSI_DEBUG; do
   eval "[ -n \"\${$v:-}\" ]" && dbus-update-activation-environment "$v" >>/tmp/dbus-env.log 2>&1
 done
 # kded, kioworkers and the other services D-Bus starts need libboxfs too (it slows KDE's service-cache re-checks).
@@ -111,6 +120,12 @@ for svc in org.kde.ActivityManager org.kde.kded6; do
 done
 try=1
 while [ $try -le 4 ]; do
+  # Two failed starts on the GPU: try Plasma in software instead.
+  if [ $try -eq 3 ] && [ $QUICK = gpu ]; then
+    QUICK=software
+    export QT_QUICK_BACKEND=software
+    dbus-update-activation-environment QT_QUICK_BACKEND >>/tmp/dbus-env.log 2>&1
+  fi
   LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
   PL=$!
   t=0
@@ -125,9 +140,12 @@ while [ $try -le 4 ]; do
   cp /tmp/plasma.log /tmp/plasma.try$try.log
   kill $PL 2>/dev/null; sleep 2
   # A failed start can save a layout with no panel in it, and the next start would reuse it.
+  # Keep a copy of the layout as it was before the first retry.
+  [ $try -eq 1 ] && cp "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc" "$HOME/.config/box-appletsrc.bak" 2>/dev/null
   rm -f "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
   try=$((try + 1))
 done
+echo "Qt Quick: $QUICK rendering" >>/tmp/kwin-mode
 wait $KWIN
 rc=$?
 echo "KWin ended with status $rc" | tee /tmp/kwin-exit
