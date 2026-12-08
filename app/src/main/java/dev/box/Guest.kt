@@ -16,8 +16,10 @@ object Guest {
 
     /** The environment boxld reads: the guest root, itself, and the binds (guest path, or guest=host). */
     private fun boxEnv(c: Context, shm: File): List<String> = listOf(
-        "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root", "BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt",
-        "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}")
+        "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root",
+        "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}") +
+        // Debugging aid, off by default: create files/box-trace to log failed path calls and execs to /tmp/boxld-trace.txt in the guest.
+        (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList())
 
     /**
      * Small files a desktop needs and the Alpine image lacks. Idempotent and cheap; runs before every start,
