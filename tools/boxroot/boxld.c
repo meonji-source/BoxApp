@@ -95,6 +95,7 @@ static void die(const char *msg, int code) { s3(64, 2, (long)msg, (long)slen(msg
 
 /* ---- state ---- */
 static char ROOT[400]; static unsigned long ROOTLEN;
+static char ROOTCAN[400]; static unsigned long ROOTCANLEN;
 static char LD[400]; static char BINDS[1200];
 static char EXE[600];                       /* guest path of the running program, for /proc/self/exe */
 static int rootfd = -1;
@@ -203,6 +204,26 @@ static void pp_done(struct pp *o) { if (o->own) s1(N_close, o->fd); }
 static void fix_stat(long r, void *st) { if (r == 0 && st) { u32 *u = (u32 *)((char *)st + 24); if (u[0] == myuid) u[0] = 0; if (u[1] == myuid) u[1] = 0; } }
 static void fix_statx(long r, void *st) { if (r == 0 && st) { u32 *u = (u32 *)((char *)st + 20); if (u[0] == myuid) u[0] = 0; if (u[1] == myuid) u[1] = 0; } }
 
+/* A host path inside the guest root (kernel-resolved, so the canonical spelling) shown as the guest sees it. */
+static long strip_root(char *b, long r) {
+    unsigned long pl = 0;
+    if (ROOTLEN > 1 && (unsigned long)r >= ROOTLEN && sncmp(b, ROOT, ROOTLEN) == 0 && ((unsigned long)r == ROOTLEN || b[ROOTLEN] == '/')) pl = ROOTLEN;
+    else if (ROOTCANLEN > 1 && (unsigned long)r >= ROOTCANLEN && sncmp(b, ROOTCAN, ROOTCANLEN) == 0 && ((unsigned long)r == ROOTCANLEN || b[ROOTCANLEN] == '/')) pl = ROOTCANLEN;
+    if (!pl) return r;
+    r -= pl;
+    if (r == 0) { b[0] = '/'; return 1; }
+    memmove(b, b + pl, r);
+    return r;
+}
+static int is_self_exe(const char *p) {                              /* /proc/self/exe or /proc/<our pid>/exe */
+    if (sncmp(p, "/proc/", 6) != 0) return 0;
+    const char *q = p + 6;
+    if (sncmp(q, "self/exe", 9) == 0) return 1;
+    unsigned long pid = (unsigned long)s0(172), v = 0; int d = 0;
+    while (*q >= '0' && *q <= '9') { v = v * 10 + (*q - '0'); q++; d++; }
+    return d && v == pid && sncmp(q, "/exe", 5) == 0;
+}
+
 /* ---- the handler ---- */
 static long do_exec(int dfd, const char *path, char **argv, char **envp);
 
@@ -253,7 +274,7 @@ static long h_syscall(long nr, long *a) {
     }
     case N_readlinkat: {
         const char *p = (const char *)a[1];
-        if (p && seq(p, "/proc/self/exe")) {
+        if (p && is_self_exe(p)) {
             unsigned long n = slen(EXE); if (n > (unsigned long)a[3]) n = a[3];
             memcpy((void *)a[2], EXE, n); return (long)n;
         }
@@ -262,9 +283,7 @@ static long h_syscall(long nr, long *a) {
         long r;
         if (t.kind == 0) {
             r = s4(nr, t.dfd, (long)t.path, a[2], a[3]);
-            if (r > (long)ROOTLEN && sncmp((char *)a[2], ROOT, ROOTLEN) == 0 && ((char *)a[2])[ROOTLEN] == '/') {   /* host path of the guest root: show the guest's */
-                r -= ROOTLEN; memmove((void *)a[2], (char *)a[2] + ROOTLEN, r);
-            }
+            if (r > 0) r = strip_root((char *)a[2], r);
             return r;
         }
         long fd = open_in_root(t.path, O_PATH | O_CLOEXEC | O_NOFOLLOW, 0);
@@ -276,11 +295,7 @@ static long h_syscall(long nr, long *a) {
     case N_getcwd: {
         long r = s2(nr, a[0], a[1]);
         char *b = (char *)a[0];
-        if (r > 0 && sncmp(b, ROOT, ROOTLEN) == 0 && (b[ROOTLEN] == '/' || b[ROOTLEN] == 0)) {
-            unsigned long n = slen(b + ROOTLEN);
-            if (n == 0) { b[0] = '/'; b[1] = 0; return 2; }
-            memmove(b, b + ROOTLEN, n + 1); return (long)n + 1;
-        }
+        if (r > 0) { long n = strip_root(b, r - 1); b[n] = 0; return n + 1; }
         return r;
     }
     case N_chdir: {
@@ -613,6 +628,8 @@ void boxld_main(u64 *sp) {
     myuid = (u32)s0(N_getuid);
     parse_binds();
     open_root();
+    { char pb[40]; procpath(pb, rootfd); long n = s4(N_readlinkat, AT_FDCWD, (long)pb, (long)ROOTCAN, sizeof ROOTCAN - 1);
+      if (n > 0) { ROOTCAN[n] = 0; ROOTCANLEN = n; } }
     if (TRACE[0]) {
         long tf = s4(N_openat, AT_FDCWD, (long)TRACE, 1 | 0x40 | 0x400 | O_CLOEXEC, 0644);   /* O_WRONLY|O_CREAT|O_APPEND */
         if (tf >= 0) { long hi = s3(N_fcntl, tf, 1030, 901); if (hi >= 0) { s1(N_close, tf); tf = hi; } trace = (int)tf; }
