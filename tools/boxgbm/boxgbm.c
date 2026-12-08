@@ -10,7 +10,11 @@
  * It also gives libdrm a device to find: the compositor learns the render node number from Box (226:128) and looks it up
  * with drmGetDeviceFromDevId(); this answers with /dev/null (Mesa GBM refuses a regular file but accepts a character device). */
 #define _GNU_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
+#include <ucontext.h>
 #include <signal.h>
 #include <unwind.h>
 #include <errno.h>
@@ -188,8 +192,39 @@ static void print_stack(const char *why) {
     _Unwind_Reason_Code (*bt)(_Unwind_Trace_Fn, void *) = dlsym(RTLD_DEFAULT, "_Unwind_Backtrace");
     struct bt b = {0}; if (bt) bt(bt_frame, &b);
 }
-static void crashed(int sig) {
-    print_stack(sig == SIGSEGV ? "segmentation fault" : "bus error");
+/* A leaf function such as memcpy leaves no frame, so the unwinder cannot see past it. The registers saved in the signal
+ * context can: pc is where it faulted, lr is the caller's return address, and x0..x2 are memcpy's destination, source
+ * and length. The mapping the faulting address falls in tells whether it was unmapped, read-only or a shared buffer. */
+static const char *where(uintptr_t ip, char *buf, size_t n) {
+    Dl_info i;
+    if (dladdr((void *)ip, &i) && i.dli_fname) {
+        if (i.dli_sname) snprintf(buf, n, "%s (%s+0x%lx)", i.dli_fname, i.dli_sname, (unsigned long)(ip - (uintptr_t)i.dli_saddr));
+        else snprintf(buf, n, "%s (+0x%lx)", i.dli_fname, (unsigned long)(ip - (uintptr_t)i.dli_fbase));
+    } else snprintf(buf, n, "%p", (void *)ip);
+    return buf;
+}
+static void crashed(int sig, siginfo_t *si, void *ctx) {
+    char b[400];
+    fprintf(stderr, "boxgbm: %s at address %p (si_code %d)\n", sig == SIGSEGV ? "segmentation fault" : "bus error", si->si_addr, si->si_code);
+#if defined(__aarch64__)
+    ucontext_t *uc = ctx;
+    fprintf(stderr, "  pc %s\n  lr %s\n  x0 %#lx  x1 %#lx  x2 %#lx  sp %#lx\n",
+            where(uc->uc_mcontext.pc, b, sizeof b), where(uc->uc_mcontext.regs[30], b + 200, sizeof b - 200),
+            (unsigned long)uc->uc_mcontext.regs[0], (unsigned long)uc->uc_mcontext.regs[1], (unsigned long)uc->uc_mcontext.regs[2],
+            (unsigned long)uc->uc_mcontext.sp);
+#else
+    (void)ctx;
+#endif
+    FILE *m = fopen("/proc/self/maps", "r");
+    if (m) {
+        char line[300]; int shown = 0;
+        while (fgets(line, sizeof line, m)) {
+            unsigned long lo, hi;
+            if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && (uintptr_t)si->si_addr >= lo && (uintptr_t)si->si_addr < hi) { fprintf(stderr, "  maps: %s", line); shown = 1; }
+        }
+        if (!shown) fprintf(stderr, "  maps: the address is not mapped\n");
+        fclose(m);
+    }
     signal(sig, SIG_DFL); raise(sig);
 }
 /* Qt in the guest is built with assertions on, and one failing inside KWin (Window::transientPlacement) ends the whole
@@ -211,5 +246,7 @@ void abort(void) {
     for (;;) _exit(134);
 }
 __attribute__((constructor)) static void boxgbm_init(void) {
-    signal(SIGSEGV, crashed); signal(SIGBUS, crashed);
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
 }

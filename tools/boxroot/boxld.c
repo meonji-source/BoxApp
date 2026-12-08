@@ -329,7 +329,11 @@ static long h_syscall(long nr, long *a, void *ctx) {
         else if (nr == N_renameat2) r = s5(nr, o.fd, (long)o.name, n.fd, (long)n.name, a[4]);
         else {
             r = s5(nr, o.fd, (long)o.name, n.fd, (long)n.name, 0);
-            if ((r == -EPERM || r == -EACCES || r == -EXDEV) && ((const char *)a[1])[0] == '/')
+            const char *old = (const char *)a[1];
+            /* "/proc/<pid>/fd/N" names a different file for every process, so a symlink to it would dangle (it left
+             * KDE's ~/.cache/ksvg-elements unusable): for those the error stands. */
+            int procpath_ = old[0] == '/' && old[1] == 'p' && old[2] == 'r' && old[3] == 'o' && old[4] == 'c' && old[5] == '/';
+            if ((r == -EPERM || r == -EACCES || r == -EXDEV) && old[0] == '/' && !procpath_)
                 r = s3(N_symlinkat, a[1], n.fd, (long)n.name);        /* Android forbids hard links: a symlink to the guest path stands in (what proot --link2symlink does, simplified) */
         }
         pp_done(&o); pp_done(&n); return r;

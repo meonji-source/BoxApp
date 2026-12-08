@@ -5,6 +5,13 @@
 RT="${XDG_RUNTIME_DIR:-/tmp}"
 HOST="$WAYLAND_DISPLAY"
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
+# KDE's cache writer links an open temporary file into place ("/proc/self/fd/41"). Where hard links are not allowed that
+# became a symlink to that path, which points at nothing once the program is gone: KSvg then logged "inaccessible config
+# location" for every look-up and never rewrote ~/.cache/ksvg-elements. Remove such leftovers before KWin starts.
+for l in "$HOME"/.cache/* "$HOME"/.config/* "$HOME"/.local/share/*; do
+  [ -L "$l" ] || continue
+  case "$(readlink "$l")" in /proc/*) rm -f "$l";; esac
+done
 
 # Plasma needs a session bus. The default one never answers under proot (the user ids it checks differ),
 # so this one accepts anonymous logins. It only listens on a socket inside this system.
