@@ -229,6 +229,7 @@ static int is_self_exe(const char *p) {                              /* /proc/se
 
 /* ---- the handler ---- */
 static long do_exec(int dfd, const char *path, char **argv, char **envp);
+static void tlog(long nr, long r, const char *p);
 
 static long h_syscall(long nr, long *a, void *ctx) {
     struct tp t; char pb[64];
@@ -363,6 +364,12 @@ static long h_syscall(long nr, long *a, void *ctx) {
          * A blocked SIGSYS turns the next translated call into a kill, and programs (musl's pthread_create, foot) block everything, so it is never blocked. */
         if (a[3] < 8 || !ctx) return -EINVAL;
         u64 *cur = (u64 *)((char *)ctx + 40);
+        if (trace_all && trace >= 0) {                              /* how, requested mask, mask before */
+            char b[120]; char *w = b; *w++ = 'm'; *w++ = 'a'; *w++ = 's'; *w++ = 'k'; *w++ = ' ';
+            w = utoa(w, (unsigned long)a[0]); *w++ = ' ';
+            w = utoa(w, a[1] ? *(const u64 *)a[1] : 0); *w++ = ' '; w = utoa(w, *cur); *w = 0;
+            tlog(N_sigprocmask, 0, b);
+        }
         u64 old = *cur & ~(1UL << 30);
         if (a[2]) *(u64 *)a[2] = old;
         if (a[1]) {
