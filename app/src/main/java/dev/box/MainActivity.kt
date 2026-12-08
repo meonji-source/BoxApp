@@ -446,13 +446,13 @@ class MainActivity : ComponentActivity(), BoxController {
 echo script: ok
 ' > /tmp/boxld-s.sh; chmod +x /tmp/boxld-s.sh; /tmp/boxld-s.sh
             apk --version; ls /nb | head -3; ls /dev/shm | head -2
-            t0=${'$'}(cut -d' ' -f1 /proc/uptime | tr -d .)
-            i=0; while [ ${'$'}i -lt 200 ]; do /bin/true; i=${'$'}((i+1)); done
-            t1=${'$'}(cut -d' ' -f1 /proc/uptime | tr -d .)
-            echo "200 fork+exec: ${'$'}(( (t1-t0)*10 )) ms"
-            t0=${'$'}t1; i=0; while [ ${'$'}i -lt 20000 ]; do [ -e /etc/passwd ]; i=${'$'}((i+1)); done
-            t1=${'$'}(cut -d' ' -f1 /proc/uptime | tr -d .)
-            echo "20000 stat: ${'$'}(( (t1-t0)*10 )) ms"
+            t0=${'$'}(date +%s)
+            i=0; while [ ${'$'}i -lt 1000 ]; do /bin/true; i=${'$'}((i+1)); done
+            t1=${'$'}(date +%s)
+            echo "1000 fork+exec: ${'$'}((t1-t0)) s  (about ${'$'}(( (t1-t0)*1000 )) us each; proot is several ms each)"
+            t0=${'$'}t1; i=0; while [ ${'$'}i -lt 100000 ]; do [ -e /etc/passwd ]; i=${'$'}((i+1)); done
+            t1=${'$'}(date +%s)
+            echo "100000 stat: ${'$'}((t1-t0)) s  (about ${'$'}(( (t1-t0)*10 )) us each; proot was 156 us each)"
         """.trimIndent()
         val pb = ProcessBuilder(ld.path, "/bin/sh", "-c", script).redirectErrorStream(true)
         pb.directory(cacheDir)
