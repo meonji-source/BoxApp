@@ -51,7 +51,7 @@ start_kwin() {
     MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query" \
       kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   else
-    LD_PRELOAD="$FS" KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+    LD_PRELOAD="/nb/libboxgbm.so $FS" KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   fi
   KWIN=$!
   i=0

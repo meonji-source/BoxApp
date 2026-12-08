@@ -201,6 +201,12 @@ void _Z9qt_assertPKcS0_i(const char *assertion, const char *file, int line) {
 void _Z11qt_assert_xPKcS0_S0_i(const char *where, const char *what, const char *file, int line) {
     if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s: %s (%s:%d)\n", where, what, file, line);
 }
+/* musl's assert(): say which condition failed before the process ends, so the log names it. */
+void __assert_fail(const char *expr, const char *file, int line, const char *func) {
+    fprintf(stderr, "boxgbm: assert(%s) failed in %s (%s:%d)\n", expr, func ? func : "?", file, line);
+    abort();
+    for (;;) _exit(134);
+}
 /* abort() is called from ordinary code, so unlike a signal handler this sees the whole stack that led to it. */
 void abort(void) {
     print_stack("abort() called");
