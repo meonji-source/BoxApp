@@ -73,6 +73,8 @@ if [ $MODE = software ]; then
   if ! start_kwin software; then
     echo "KWin did not start. /tmp/kwin.log says:"
     tail -20 /tmp/kwin.log
+    echo "boxld trace (failed calls, execs):"
+    tail -25 /tmp/boxld-trace.txt 2>/dev/null
     exit 1
   fi
 fi

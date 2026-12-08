@@ -16,7 +16,7 @@ object Guest {
 
     /** The environment boxld reads: the guest root, itself, and the binds (guest path, or guest=host). */
     private fun boxEnv(c: Context, shm: File): List<String> = listOf(
-        "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root",
+        "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root", "BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt",
         "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}")
 
     /**

@@ -101,6 +101,7 @@ static int rootfd = -1;
 static u32 myuid;
 static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
+static int trace = -1; static char TRACE[400]; static unsigned long traced;
 static char **g_env;                        /* kept so a re-exec without BOX_* in its environment still gets them */
 
 static void parse_binds(void) {
@@ -345,10 +346,39 @@ static long h_syscall(long nr, long *a) {
     return -ENOSYS;
 }
 
+static const char *path_arg(long nr, long *a) {
+    switch (nr) {
+    case N_openat: case N_newfstatat: case N_statx: case N_faccessat: case N_faccessat2: case N_readlinkat: case N_mkdirat:
+    case N_mknodat: case N_unlinkat: case N_renameat: case N_renameat2: case N_linkat: case N_fchmodat: case N_fchmodat2:
+    case N_utimensat: case N_execveat: return (const char *)a[1];
+    case N_symlinkat: return (const char *)a[2];
+    case N_chdir: case N_truncate: case N_statfs: case N_execve: case N_setxattr: case N_getxattr: case N_listxattr: return (const char *)a[0];
+    case N_inotify_add_watch: return (const char *)a[1];
+    }
+    return 0;
+}
+static void tlog(long nr, long r, const char *p) {
+    char b[640]; char *w = b;
+    w = utoa(w, (unsigned long)s0(172)); *w++ = ' ';
+    w = utoa(w, (unsigned long)nr); *w++ = ' ';
+    if (r < 0) { *w++ = '-'; r = -r; } else *w++ = '+';
+    w = utoa(w, (unsigned long)r); *w++ = ' ';
+    unsigned long n = slen(p); if (n > 500) n = 500;
+    memcpy(w, p, n); w += n; *w++ = '\n';
+    s3(64, trace, (long)b, w - b);
+    traced += w - b;
+}
 static void on_sigsys(int sig, void *info, void *ctx) {
     u64 *regs = (u64 *)((char *)ctx + 184);                          /* arm64 ucontext: uc_mcontext.regs */
     long a[6]; for (int i = 0; i < 6; i++) a[i] = (long)regs[i];
-    regs[0] = (u64)h_syscall((long)regs[8], a);
+    long nr = (long)regs[8];
+    long r = h_syscall(nr, a);
+    regs[0] = (u64)r;
+    if (trace >= 0 && traced < (4UL << 20)) {                        /* debugging aid: failed path calls and every open/exec, to BOX_TRACE */
+        const char *p = path_arg(nr, a);
+        if (p && r != -14 && ((r < 0 && !(r == -ENOENT && nr != N_openat && nr != N_execve)) || nr == N_execve))
+            tlog(nr, r, p);
+    }
 }
 
 /* ---- execve: run this program again on the target ---- */
@@ -362,7 +392,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp) {
     long argc = 0, envc = 0; while (argv && argv[argc]) argc++; while (envp && envp[envc]) envc++;
     int have = 0;
     for (long i = 0; i < envc; i++) if (sncmp(envp[i], "BOX_ROOT=", 9) == 0) have = 1;
-    char *mem = (char *)s6(N_mmap, 0, (argc + envc + 16) * 8 + 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *mem = (char *)s6(N_mmap, 0, (argc + envc + 16) * 8 + 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if ((u64)mem > (u64)-4096) return -12;
     char **nargv = (char **)mem, **nenv = nargv + argc + 6;
     char *strs = (char *)(nenv + envc + 8);
@@ -374,6 +404,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp) {
         char *p = strs;
         nenv[k++] = p; memcpy(p, "BOX_ROOT=", 9); scpy(p + 9, ROOT, 400); p += 9 + slen(ROOT) + 1;
         nenv[k++] = p; memcpy(p, "BOX_LD=", 7); scpy(p + 7, LD, 400); p += 7 + slen(LD) + 1;
+        if (TRACE[0]) { nenv[k++] = p; memcpy(p, "BOX_TRACE=", 10); scpy(p + 10, TRACE, 400); p += 10 + slen(TRACE) + 1; }
         nenv[k++] = p; memcpy(p, "BOX_BINDS=", 10);
         { char *q = p + 10; for (int i = 0; i < nbinds; i++) {
             if (i) *q++ = ':';
@@ -385,7 +416,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp) {
     u64 unblock = 1UL << 30;                                         /* SIGSYS: the handler runs with it blocked, and a blocked seccomp signal kills */
     s4(N_sigprocmask, 1 /* SIG_UNBLOCK */, (long)&unblock, 0, 8);
     long r = s3(N_execve, (long)LD, (long)nargv, (long)nenv);
-    s2(N_munmap, (long)mem, (argc + envc + 16) * 8 + 8192);
+    s2(N_munmap, (long)mem, (argc + envc + 16) * 8 + 16384);
     return r;
 }
 
@@ -574,6 +605,7 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_LD=", 7) == 0) scpy(LD, *v + 7, sizeof LD);
         else if (sncmp(*v, "BOX_BINDS=", 10) == 0) scpy(BINDS, *v + 10, sizeof BINDS);
         else if (sncmp(*v, "BOX_CWD=", 8) == 0) cwd = *v + 8;
+        else if (sncmp(*v, "BOX_TRACE=", 10) == 0) scpy(TRACE, *v + 10, sizeof TRACE);
     }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
@@ -581,6 +613,10 @@ void boxld_main(u64 *sp) {
     myuid = (u32)s0(N_getuid);
     parse_binds();
     open_root();
+    if (TRACE[0]) {
+        long tf = s4(N_openat, AT_FDCWD, (long)TRACE, 1 | 0x40 | 0x400 | O_CLOEXEC, 0644);   /* O_WRONLY|O_CREAT|O_APPEND */
+        if (tf >= 0) { long hi = s3(N_fcntl, tf, 1030, 901); if (hi >= 0) { s1(N_close, tf); tf = hi; } trace = (int)tf; }
+    }
     install();
     if (cwd) { long a0[6] = { (long)cwd }; h_syscall(N_chdir, a0); }
     if (seq(argv[1], "--exec")) { if (argc < 4) die("boxld: bad --exec", 2); run(argv[2], argv + 3, envp, auxv); }
