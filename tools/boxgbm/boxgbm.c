@@ -198,6 +198,18 @@ static void sym(const char *tag, uintptr_t ip) {
 static void crashed(int sig, siginfo_t *si, void *uc) {
     uint64_t *m = (uint64_t *)((char *)uc + 176);            /* fault_address, x0..x30, sp, pc */
     uint64_t pc = m[33], sp = m[32], lr = m[31];
+    /* KWin uploads a client's shared-memory frame with glTexSubImage2D; when the frame is smaller than the area it was told to
+     * copy (a Firefox video frame after a resize), memcpy reads past the mapping and the whole desktop dies. memcpy on aarch64
+     * keeps its return address in x30, so skipping the rest of that one copy costs a glitched frame instead of the session. */
+    static int skipped;
+    if (sig == SIGSEGV) {
+        Dl_info di;
+        if (dladdr((void *)pc, &di) && di.dli_sname && (!strcmp(di.dli_sname, "memcpy") || !strcmp(di.dli_sname, "memmove")) && skipped < 100000) {
+            if (skipped++ < 5) fprintf(stderr, "boxgbm: skipped a copy that ran past its buffer (address %p, length %llx, caller %p)\n", si->si_addr, (unsigned long long)m[3], (void *)lr);
+            m[33] = lr;
+            return;
+        }
+    }
     fprintf(stderr, "boxgbm: %s at address %p, pc %p\n", sig == SIGSEGV ? "segmentation fault" : "bus error", si->si_addr, (void *)pc);
     sym("pc", pc); sym("lr", lr);
     fprintf(stderr, "  x0=%llx x1=%llx x2=%llx\n", (unsigned long long)m[1], (unsigned long long)m[2], (unsigned long long)m[3]);
@@ -234,6 +246,6 @@ void abort(void) {
     for (;;) _exit(134);
 }
 __attribute__((constructor)) static void boxgbm_init(void) {
-    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
 }
