@@ -124,7 +124,7 @@ jobs:
           $B /bin/sh -c 'apk add --no-cache file 2>&1 | tail -2; file /bin/busybox'
           # foot died with SIGSYS (exit 159) under boxld: it blocks signals in its threads. Without a display it must fail normally (exit 1), never with 159.
           $B /bin/sh -c 'apk add --no-cache foot 2>&1 | tail -1; foot --version; mkdir -p /tmp/rt; chmod 700 /tmp/rt; XDG_RUNTIME_DIR=/tmp/rt foot -s; echo "foot exit $?"'
-          BOX_TRACE="$R/tmp/ft.txt" BOX_TRACE_ALL=1 $B /bin/sh -c 'XDG_RUNTIME_DIR=/tmp/rt foot -s'; echo "== last calls before foot died (nr path; 56 openat 134 sigaction 135 sigprocmask 221 execve 200 bind 203 connect)"; tail -25 "$R/tmp/ft.txt"
+          BOX_TRACE="$R/tmp/ft.txt" BOX_TRACE_ALL=1 $B /bin/sh -c 'XDG_RUNTIME_DIR=/tmp/rt foot -s' || true; echo "== last calls before foot died (nr path; 56 openat 134 sigaction 135 sigprocmask 221 execve 200 bind 203 connect)"; tail -25 "$R/tmp/ft.txt"
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
