@@ -364,11 +364,11 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp) {
     for (long i = 0; i < envc; i++) if (sncmp(envp[i], "BOX_ROOT=", 9) == 0) have = 1;
     char *mem = (char *)s6(N_mmap, 0, (argc + envc + 16) * 8 + 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if ((u64)mem > (u64)-4096) return -12;
-    char **nargv = (char **)mem, **nenv = nargv + argc + 4;
+    char **nargv = (char **)mem, **nenv = nargv + argc + 6;
     char *strs = (char *)(nenv + envc + 8);
-    nargv[0] = LD; nargv[1] = (char *)path;
-    for (long i = 0; i < argc; i++) nargv[2 + i] = argv[i];
-    nargv[2 + argc] = 0;
+    nargv[0] = LD; nargv[1] = (char *)"--exec"; nargv[2] = (char *)path;
+    for (long i = 0; i < argc; i++) nargv[3 + i] = argv[i];
+    nargv[3 + argc] = 0;
     long k = 0; for (long i = 0; i < envc; i++) nenv[k++] = envp[i];
     if (!have) {
         char *p = strs;
@@ -442,7 +442,8 @@ static long map_elf(int fd, struct img *o) {
     u64 lo = ~0UL, hi = 0;
     for (int i = 0; i < eh.phnum; i++) if (ph[i].type == 1) {
         u64 s = ph[i].vaddr & ~(PG - 1), e = (ph[i].vaddr + ph[i].memsz + PG - 1) & ~(PG - 1);
-        if (s < lo) lo = s; if (e > hi) hi = e;
+        if (s < lo) lo = s;
+        if (e > hi) hi = e;
     }
     if (lo > hi) return -ENOEXEC;
     u64 base = 0;
@@ -488,13 +489,13 @@ static long open_prog(const char *path) {
     return s4(N_openat, t.dfd, (long)t.path, O_RDONLY | O_CLOEXEC, 0);
 }
 
-static void __attribute__((noreturn)) run(char **argv, char **envp, u64 *auxv) {
+static void __attribute__((noreturn)) run(const char *path, char **argv, char **envp, u64 *auxv) {
     static char *scr_argv[4200]; char line[300];
     static char *newargv[4200];
     int hops = 0;
     long fd;
     for (;;) {
-        fd = open_prog(argv[0]);
+        fd = open_prog(path);
         if (fd < 0) die("boxld: cannot open program", 127);
         long n = s4(N_pread64, fd, (long)line, sizeof line - 1, 0);
         if (n > 2 && line[0] == '#' && line[1] == '!') {              /* a script: run its interpreter on it */
@@ -508,17 +509,17 @@ static void __attribute__((noreturn)) run(char **argv, char **envp, u64 *auxv) {
             if (pooln + li + la > sizeof pool) pooln = 0;            /* five levels of #! never need more */
             char *pi = pool + pooln; memcpy(pi, interp, li); pooln += li;
             char *pa = 0; if (arg) { pa = pool + pooln; memcpy(pa, arg, la); pooln += la; }
-            int k = 0; scr_argv[k++] = pi; if (pa) scr_argv[k++] = pa; scr_argv[k++] = argv[0];
+            int k = 0; scr_argv[k++] = pi; if (pa) scr_argv[k++] = pa; scr_argv[k++] = (char *)path;
             int m = 1; while (argv[m] && k < 4190) scr_argv[k++] = argv[m++];
             scr_argv[k] = 0;
             for (int i = 0; i <= k; i++) newargv[i] = scr_argv[i];
-            argv = newargv;
+            argv = newargv; path = newargv[0];
             s1(N_close, fd);
             continue;
         }
         break;
     }
-    scpy(EXE, argv[0], sizeof EXE);
+    scpy(EXE, path, sizeof EXE);
     struct img prog, interp;
     long r = map_elf((int)fd, &prog);
     s1(N_close, fd);
@@ -550,10 +551,10 @@ static void __attribute__((noreturn)) run(char **argv, char **envp, u64 *auxv) {
         *w++ = t; *w++ = auxv[i * 2 + 1];
     }
     *w++ = 3; *w++ = prog.phdr; *w++ = 4; *w++ = prog.phent; *w++ = 5; *w++ = prog.phnum;
-    *w++ = 7; *w++ = ibase; *w++ = 9; *w++ = prog.entry; *w++ = 31; *w++ = (u64)argv[0];
+    *w++ = 7; *w++ = ibase; *w++ = 9; *w++ = prog.entry; *w++ = 31; *w++ = (u64)path;
     *w++ = 0; *w++ = 0;
     {   /* process name as ps shows it: the program's, not boxld's */
-        const char *b = argv[0], *q = b; for (; *q; q++) if (*q == '/') b = q + 1;
+        const char *b = path, *q = b; for (; *q; q++) if (*q == '/') b = q + 1;
         char nm[16]; scpy(nm, b, 16); s5(N_prctl, 15 /* PR_SET_NAME */, (long)nm, 0, 0, 0);
     }
     __asm__ volatile("mov x9, %0\nmov x10, %1\nmov sp, x9\nmov x0, xzr\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\nmov x4, xzr\nmov x5, xzr\nmov x6, xzr\nmov x7, xzr\n"
@@ -582,5 +583,6 @@ void boxld_main(u64 *sp) {
     open_root();
     install();
     if (cwd) { long a0[6] = { (long)cwd }; h_syscall(N_chdir, a0); }
-    run(argv + 1, envp, auxv);
+    if (seq(argv[1], "--exec")) { if (argc < 4) die("boxld: bad --exec", 2); run(argv[2], argv + 3, envp, auxv); }
+    run(argv[1], argv + 1, envp, auxv);
 }
