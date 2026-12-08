@@ -188,8 +188,25 @@ static void print_stack(const char *why) {
     _Unwind_Reason_Code (*bt)(_Unwind_Trace_Fn, void *) = dlsym(RTLD_DEFAULT, "_Unwind_Backtrace");
     struct bt b = {0}; if (bt) bt(bt_frame, &b);
 }
-static void crashed(int sig) {
-    print_stack(sig == SIGSEGV ? "segmentation fault" : "bus error");
+static void sym(const char *tag, uintptr_t ip) {
+    Dl_info i;
+    if (dladdr((void *)ip, &i) && i.dli_fname)
+        fprintf(stderr, "  %s %s (%s+0x%lx)\n", tag, i.dli_fname, i.dli_sname ? i.dli_sname : "?", i.dli_sname ? (unsigned long)(ip - (uintptr_t)i.dli_saddr) : (unsigned long)(ip - (uintptr_t)i.dli_fbase));
+}
+/* The unwinder cannot cross musl's signal return, so read the interrupted registers directly: where it faulted, who called,
+ * and every word on the stack that points into code (a rough but readable call chain). aarch64 ucontext: mcontext at +176. */
+static void crashed(int sig, siginfo_t *si, void *uc) {
+    uint64_t *m = (uint64_t *)((char *)uc + 176);            /* fault_address, x0..x30, sp, pc */
+    uint64_t pc = m[33], sp = m[32], lr = m[31];
+    fprintf(stderr, "boxgbm: %s at address %p, pc %p\n", sig == SIGSEGV ? "segmentation fault" : "bus error", si->si_addr, (void *)pc);
+    sym("pc", pc); sym("lr", lr);
+    fprintf(stderr, "  x0=%llx x1=%llx x2=%llx\n", (unsigned long long)m[1], (unsigned long long)m[2], (unsigned long long)m[3]);
+    int shown = 0;
+    for (int k = 0; k < 2048 && shown < 30; k++) {
+        uintptr_t w = ((uintptr_t *)sp)[k];
+        Dl_info i;
+        if (w > 0x10000 && dladdr((void *)w, &i) && i.dli_sname && w >= (uintptr_t)i.dli_saddr) { sym("stack", w); shown++; }
+    }
     signal(sig, SIG_DFL); raise(sig);
 }
 /* Qt in the guest is built with assertions on, and one failing inside KWin (Window::transientPlacement) ends the whole
@@ -217,5 +234,6 @@ void abort(void) {
     for (;;) _exit(134);
 }
 __attribute__((constructor)) static void boxgbm_init(void) {
-    signal(SIGSEGV, crashed); signal(SIGBUS, crashed);
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
 }
