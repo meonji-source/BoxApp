@@ -386,6 +386,9 @@ static long h_syscall(long nr, long *a, void *ctx) {
         if (a[ix] && sz >= 8) { m = *(const u64 *)a[ix] & ~(1UL << 30); a[ix] = (long)&m; }
         return s6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
     }
+    case N_sigaction:                                                /* programs (foot) reset every handler to default at start: SIGSYS's is ours, leave it */
+        if (a[0] == 31) { if (a[2]) memset((void *)a[2], 0, 32); return 0; }
+        return s4(nr, a[0], a[1], a[2], a[3]);
     case N_fchownat: case N_fchown: return 0;                        /* fake root: pretend */
     case N_utimensat: {
         const char *p = (const char *)a[1];
@@ -497,7 +500,7 @@ static void install(void) {
     if (s4(N_sigaction, 31, (long)&sa, 0, 8)) die("boxld: sigaction failed", 125);
     s5(N_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
     static const u32 nrs[] = {
-        N_getcwd, N_bind, N_connect, N_sigprocmask, N_sigsuspend, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
+        N_getcwd, N_bind, N_connect, N_sigaction, N_sigprocmask, N_sigsuspend, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
