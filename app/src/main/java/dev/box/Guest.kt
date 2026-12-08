@@ -31,7 +31,7 @@ object Guest {
         fun put(path: String, text: String, overwrite: Boolean = false) {
             val f = File(root, path)
             if (f.exists() && !overwrite) return
-            runCatching { f.parentFile?.mkdirs(); f.writeText(text) }
+            runCatching { f.parentFile?.mkdirs(); f.writeText(text); if (path.startsWith("usr/local/bin/")) f.setExecutable(true, false) }
         }
         // D-Bus, KDE and Firefox identify the machine by this id.
         val id = File(root, "etc/machine-id").takeIf { it.isFile }?.readText()?.trim().orEmpty()
@@ -45,6 +45,9 @@ object Guest {
         put("etc/box/env.sh", ENV_SH, true)
         runCatching { put("usr/local/bin/start-kde", c.assets.open("box/start-kde.sh").bufferedReader().use { it.readText() }, true) }
         runCatching { put("usr/local/bin/box-diag", c.assets.open("box/diag.sh").bufferedReader().use { it.readText() }, true) }
+        // Firefox gets Box's stand-in GPU device (libboxgbm), which it needs to share frames with the compositor.
+        put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
+            "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
         // Firefox starts without asking questions when a default profile already exists.
