@@ -111,6 +111,17 @@ jobs:
           echo "== apk add build-base"
           $P /sbin/apk add build-base 2>&1 | tee /tmp/apk.out | tail -3
           if grep -q "^ERROR" /tmp/apk.out; then echo "::error::apk add build-base had errors"; exit 1; fi
+      # boxld replaces proot: same system, no tracer. This runner is real arm64, so run it here. Informational until it is proven.
+      - name: boxld (proot replacement) smoke test
+        continue-on-error: true
+        run: |
+          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
+          cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
+          export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
+          B="$PWD/out/libboxld.so"
+          $B /bin/sh -c 'echo hello; id -u; pwd; ls -l /bin/sh; cat /etc/alpine-release; readlink /proc/self/exe; sh -c "echo nested"; apk --version'
+          $B /bin/sh -c 'printf "#!/bin/sh\necho script ok\n" > /tmp/s.sh; chmod +x /tmp/s.sh; /tmp/s.sh; ls -ld /tmp/s.sh'
+          $B /bin/sh -c 'apk add --no-cache file 2>&1 | tail -2; file /bin/busybox'
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
@@ -200,7 +211,7 @@ jobs:
         with: { name: boxd-aarch64, path: app/src/main/jniLibs/arm64-v8a }
       - name: Verify helpers are present (fatal)
         run: |
-          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so libgputest_sigdump.so libboxd.so; do
+          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so libgputest_sigdump.so libboxd.so libboxld.so; do
             test -s app/src/main/jniLibs/arm64-v8a/$f || { echo "::error::$f missing"; exit 1; }
             chmod +x app/src/main/jniLibs/arm64-v8a/$f
           done

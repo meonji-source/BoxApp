@@ -427,8 +427,44 @@ class MainActivity : ComponentActivity(), BoxController {
                 val r = File(cacheDir, "p3root"); File(r, "etc").mkdirs(); File(r, "etc/x").writeText("x")
                 say(probe3(r.path))
             }
+            9 -> boxld()
             else -> zeroCopy()
         }
+    }
+
+    /** Runs real programs from the installed system through boxld (no proot) and times fork+exec against what proot costs. */
+    private fun boxld() {
+        requireSystem()
+        val ld = File(applicationInfo.nativeLibraryDir, "libboxld.so")
+        if (!ld.exists()) { say("libboxld.so missing from this build"); return }
+        val shm = File(cacheDir, "shm").apply { mkdirs() }
+        val script = """
+            echo "uid: `id -u` (0 is the fake root)"; pwd; ls -l /bin/sh; cat /etc/alpine-release
+            echo "exe: `readlink /proc/self/exe`"
+            sh -c 'echo nested sh: ok'
+            printf '#!/bin/sh
+echo script: ok
+' > /tmp/boxld-s.sh; chmod +x /tmp/boxld-s.sh; /tmp/boxld-s.sh
+            apk --version; ls /nb | head -3; ls /dev/shm | head -2
+            t0=${'$'}(cut -d' ' -f1 /proc/uptime | tr -d .)
+            i=0; while [ ${'$'}i -lt 200 ]; do /bin/true; i=${'$'}((i+1)); done
+            t1=${'$'}(cut -d' ' -f1 /proc/uptime | tr -d .)
+            echo "200 fork+exec: ${'$'}(( (t1-t0)*10 )) ms"
+            t0=${'$'}t1; i=0; while [ ${'$'}i -lt 20000 ]; do [ -e /etc/passwd ]; i=${'$'}((i+1)); done
+            t1=${'$'}(cut -d' ' -f1 /proc/uptime | tr -d .)
+            echo "20000 stat: ${'$'}(( (t1-t0)*10 )) ms"
+        """.trimIndent()
+        val pb = ProcessBuilder(ld.path, "/bin/sh", "-c", script).redirectErrorStream(true)
+        pb.directory(cacheDir)
+        pb.environment().apply {
+            put("BOX_ROOT", Guest.rootfs(this@MainActivity).path)
+            put("BOX_LD", ld.path); put("BOX_CWD", "/root")
+            put("BOX_BINDS", "/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${applicationInfo.nativeLibraryDir}")
+            put("HOME", "/root"); put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        }
+        val p = pb.start()
+        p.inputStream.bufferedReader().forEachLine { say(it) }
+        say("exit ${p.waitFor()}")
     }
 
     private fun androidVulkan() {
