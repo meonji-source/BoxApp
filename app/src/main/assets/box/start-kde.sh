@@ -41,6 +41,14 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus
 # frames from Box (see tools/boxgbm), so nothing in KWin is patched. If KWin dies at start, it is started again in software.
 # libboxfs answers repeated stat/access/readlink calls on read-only system paths from a short cache: under proot each
 # one is a ptrace stop, and Plasma and KWin issue thousands a second. Set ~/.box-nocache to leave it out.
+# KWin asks for a cursor theme called "default", which Alpine does not ship ("Failed to load cursor theme"), so it drew a stand-in
+# arrow whose size changed with the shape. Point "default" and the environment at the Breeze cursors that are installed.
+if [ -d /usr/share/icons/breeze_cursors ]; then
+  mkdir -p /usr/share/icons/default
+  [ -f /usr/share/icons/default/index.theme ] || printf '[Icon Theme]\nName=Default\nInherits=breeze_cursors\n' > /usr/share/icons/default/index.theme
+  export XCURSOR_THEME=breeze_cursors XCURSOR_SIZE=24
+  dbus-update-activation-environment XCURSOR_THEME=breeze_cursors XCURSOR_SIZE=24 >/dev/null 2>&1 || true
+fi
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
 start_kwin() {
