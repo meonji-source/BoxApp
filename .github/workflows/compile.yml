@@ -2,7 +2,7 @@
 # build-apk needs. Runs on pushes to the bios-ui branch and by hand.
 name: compile-check
 on:
-  push: { branches: [bios-ui] }
+  push: { branches: [bios-ui, installer-profile, boot-from-image] }
   workflow_dispatch:
 jobs:
   kotlin:

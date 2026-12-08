@@ -11,6 +11,18 @@ pub struct Ahb {
     pub width: usize,
     pub height: usize,
     pub stride_px: usize,
+    /// Never reused, unlike the pointer: lets the renderer keep a texture per buffer without mistaking a new buffer for an old one.
+    pub serial: u64,
+}
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// How many hardware buffers exist right now.
+pub fn live_buffers() -> i64 {
+    LIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn next_serial() -> u64 {
+    LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 // SAFETY: AHardwareBuffer is reference counted and thread safe.
 unsafe impl Send for Ahb {}
@@ -52,6 +64,9 @@ mod ffi {
 
 impl Drop for Ahb {
     fn drop(&mut self) {
+        if self.serial != 0 {
+            LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         #[cfg(target_os = "android")]
         if !self.ptr.is_null() {
             ffi::release(self.ptr);
@@ -83,7 +98,7 @@ impl GlobalDispatch<BoxBuffersV1, ()> for State {
 }
 
 impl Dispatch<BoxBuffersV1, ()> for State {
-    fn request(_: &mut State, _: &Client, resource: &BoxBuffersV1, request: box_buffers_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, State>) {
+    fn request(state: &mut State, _: &Client, resource: &BoxBuffersV1, request: box_buffers_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, State>) {
         match request {
             box_buffers_v1::Request::GetStride { width, height } => {
                 let bytes = Ahb::alloc(width.max(0) as usize, height.max(0) as usize).map(|a| (a.stride_px * 4) as i32).unwrap_or(0);
@@ -96,12 +111,15 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                         let (stride, size) = ((ahb.stride_px * 4) as i32, (ahb.stride_px * 4 * ahb.height) as i32);
                         // wl_shm Argb8888 = 0, Xrgb8888 = 1: bytes B,G,R,A. Anything else is taken as R,G,B,A.
                         let swap = matches!(format, 0 | 1);
-                        let buffer = init.init(id, BoxBufferData { ahb: Arc::new(ahb), swap });
+                        let ahb = Arc::new(ahb);
+                        state.dmabufs.add(&fd, &ahb);
+                        let buffer = init.init(id, BoxBufferData { ahb, swap });
                         resource.buffer_fd(&buffer, fd.as_fd(), stride, size);
                     }
                     None => {
                         // The client's object must exist; it is told, and clients fall back to shared memory.
-                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0 }), swap: false });
+                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false });
+                        crate::log(&format!("hardware buffer {width}x{height} could not be allocated"));
                         resource.post_error(0u32, "cannot allocate a hardware buffer".to_string());
                     }
                 }

@@ -137,7 +137,7 @@ pub struct Gl {
     opaque: i32,
     textures: HashMap<u64, Texture>,
     hw: Option<HwExt>,
-    hw_textures: HashMap<usize, HwTexture>,
+    hw_textures: HashMap<u64, HwTexture>,
     frame: u64,
 }
 
@@ -236,6 +236,7 @@ impl Gl {
 
     /// Draws one frame: `scene` is in logical coordinates of size `logical`, scaled to fill the window.
     pub fn draw(&mut self, logical: (usize, usize), background: [f32; 3], scene: &[SceneWindow]) {
+        let started = std::time::Instant::now();
         // SAFETY: the context made current in `new` is only used on this thread.
         unsafe {
             let (mut w, mut h) = (0, 0);
@@ -258,10 +259,10 @@ impl Gl {
 
             self.frame += 1;
             for window in scene {
-                if let (Some((ahb, swap)), Some(ext)) = (window.hw, self.hw.as_ref()) {
+                if let (Some((ahb, swap, serial)), Some(ext)) = (window.hw, self.hw.as_ref()) {
                     let frame = self.frame;
                     let display = self.display;
-                    let entry = self.hw_textures.entry(ahb as usize).or_insert_with(|| {
+                    let entry = self.hw_textures.entry(serial).or_insert_with(|| {
                         let attribs = [EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE];
                         let image = (ext.create)(display, ptr::null_mut(), EGL_NATIVE_BUFFER_ANDROID, (ext.client_buffer)(ahb), attribs.as_ptr());
                         let mut id = 0;
@@ -321,7 +322,8 @@ impl Gl {
                 let frame = self.frame;
                 let display = self.display;
                 self.hw_textures.retain(|_, t| {
-                    let keep = t.seen == frame;
+                    // KWin cycles through a few buffers; importing one is slow, so keep each for a while after it was last shown.
+                    let keep = frame - t.seen < 300;
                     if !keep {
                         glDeleteTextures(1, &t.id);
                         if !t.image.is_null() {
@@ -331,7 +333,12 @@ impl Gl {
                     keep
                 });
             }
+            let submitted = started.elapsed();
             eglSwapBuffers(self.display, self.surface);
+            let total = started.elapsed();
+            if total.as_millis() > 25 {
+                crate::log(&format!("slow draw: {}ms to submit, {}ms in eglSwapBuffers, {} windows ({} hardware)", submitted.as_millis(), (total - submitted).as_millis(), scene.len(), scene.iter().filter(|w| w.hw.is_some()).count()));
+            }
         }
     }
 }

@@ -117,7 +117,7 @@ jobs:
             python3 /w/tools/mesa/apply.py /mesa-25.1.9
             meson setup build -Dbuildtype=release -Dprefix=/opt/mesa \
               -Dgallium-drivers=zink -Dvulkan-drivers= -Dplatforms=wayland -Degl=enabled -Dgles1=disabled -Dgles2=enabled \
-              -Dopengl=true -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dglvnd=disabled -Dvalgrind=disabled \
+              -Dopengl=true -Dglx=disabled -Dgbm=enabled -Dllvm=disabled -Dglvnd=disabled -Dvalgrind=disabled \
               -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dgallium-va=disabled -Dgallium-vdpau=disabled \
               -Dvideo-codecs= -Dgallium-rusticl=false -Dxlib-lease=disabled
             ninja -C build -j"$(nproc)"

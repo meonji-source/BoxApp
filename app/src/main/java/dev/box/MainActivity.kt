@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -23,6 +24,7 @@ private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
 private const val PICK_SYSTEM = 2
+private const val PICK_MEDIA = 3
 /** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
 private fun apkAdd(pkgs: String) =
     // fc-cache cannot write its cache here; apk records the failed trigger and then ends every later run
@@ -36,11 +38,14 @@ private fun apkAdd(pkgs: String) =
     "echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
 
 private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
+/** KDE Plasma 6. Big (well over a gigabyte), and drawn in software. */
+private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus foot font-dejavu xkeyboard-config coreutils")
 
 /** The screens live in Bios.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
     external fun probe(): String
     external fun probe2(): String
+    external fun probe3(root: String): String
     external fun nativeStat(p: String, n: Int): Long
     companion object { init { System.loadLibrary("probe") } }
 
@@ -50,9 +55,13 @@ class MainActivity : ComponentActivity(), BoxController {
     private var setupRequested = false      // F2 or both volume keys during launch
     private val held = HashSet<Int>()
     private var rootBytes: Long? = null
+    private var password = ""              // typed in Setup, used once, never stored
+    private val prefs by lazy { getSharedPreferences("box", MODE_PRIVATE) }
     private var counting = false
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
+    private var mediaUri: Uri? = null           // the image file chosen in the installer
+    private var installerAfterPick = false      // Boot from image > file: open the installer once a file is chosen
     private val rootfs get() = Guest.rootfs(this)
 
     private fun say(s: String) {
@@ -118,11 +127,15 @@ class MainActivity : ComponentActivity(), BoxController {
         window.navigationBarColor = 0xFF0E1A1A.toInt()
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = 0
+        state.profile = ProfileRules.clean(Profile(
+            prefs.getString("hostname", "") ?: "", prefs.getString("username", "") ?: "",
+            prefs.getString("timezone", "") ?: "", prefs.getString("keyboard", "") ?: ""))
         refreshStatus()
         refreshInfo()
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
         // or when there is nothing to boot.
         state.screen = if (state.health.ready) Screen.LAUNCH else Screen.SETUP
+        if (!state.health.ready) state.setupTab = "Boot"
         setContent { BoxApp(this@MainActivity) }
         task("Checking install...") { RootfsDirs.recover(rootfs) }
     }
@@ -178,6 +191,7 @@ class MainActivity : ComponentActivity(), BoxController {
         val fresh = system != null || !installed()   // a new system starts empty, so everything after it is needed
         val plan = ArrayList<Pair<String, () -> Unit>>()
         if (fresh) plan.add("Linux system" to { if (system != null) installFrom(system) else install(state.url.trim().ifEmpty { ALPINE_URL }) })
+        if (fresh) plan.add("Account" to { applyProfile() })
         if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { run(DESKTOP_CMD) })
         for (d in Driver.values()) {
             if (!fresh && File(rootfs, d.marker).exists()) continue
@@ -193,12 +207,125 @@ class MainActivity : ComponentActivity(), BoxController {
         say("All set.")
     }
 
+    // ---- The guided installer ----
+
+    override fun openInstaller() { state.screen = Screen.INSTALLER }
+
+    override fun closeInstaller() { state.setupTab = "Boot"; state.screen = Screen.SETUP }
+
+    override fun go(screen: Screen) { state.screen = screen }
+
+    override fun bootFromImage(source: InstallSource) {
+        state.bootSource = source
+        if (source == InstallSource.FILE) { installerAfterPick = true; pickInstallMedia() } else state.screen = Screen.INSTALLER
+    }
+
+    override fun copyLog() {
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("box", state.log))
+        toast("Copied")
+    }
+
+    override fun clearLog() { state.log = "" }
+
+    /** The finished install boots like any other launch: the start-up screen, then the desktop. */
+    override fun restart() { setupRequested = false; state.screen = Screen.LAUNCH }
+
+    override fun pickInstallMedia() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        runCatching { startActivityForResult(i, PICK_MEDIA) }.onFailure { toast("No file picker found on this device") }
+    }
+
+    private fun displayName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment ?: "image"
+
+    /** Like Install everything, but always from a fresh system, and only the drivers that were chosen. */
+    override fun runInstall(source: InstallSource, drivers: Set<Driver>, desktop: DesktopKind) {
+        var fileOpen: (() -> InputStream)? = null
+        if (source == InstallSource.FILE) {
+            val uri = mediaUri
+            if (uri == null) { toast("Choose an image file first"); return }
+            fileOpen = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
+        }
+        val link = if (source == InstallSource.LINK) state.url.trim() else ALPINE_URL
+        if (link.isEmpty()) { toast("Paste a link first"); return }
+        val open = fileOpen
+        state.log = ""
+        state.installResult = 0
+        task("Installing Box...") {
+          try {
+            val plan = ArrayList<Pair<String, () -> Unit>>()
+            plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
+            plan.add("Account" to { applyProfile() })
+            plan.add("Desktop" to {
+                run(DESKTOP_CMD)
+                writeDesktopChoice(DesktopKind.LABWC)
+            })
+            if (desktop == DesktopKind.KDE) plan.add("KDE Plasma" to {
+                run(KDE_CMD)
+                writeDesktopChoice(DesktopKind.KDE)   // only once the packages are in; otherwise the minimal desktop still starts
+            })
+            for (d in Driver.values()) {
+                if (d !in drivers) continue
+                if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; skipped."); continue }
+                plan.add(d.title to { installDriver(d) })
+            }
+            plan.forEachIndexed { i, (label, work) ->
+                runOnUiThread { state.step = "Step ${i + 1} of ${plan.size}: $label"; state.progress = i / plan.size.toFloat() }
+                work()
+            }
+            runOnUiThread { state.progress = 1f; state.step = "Done"; state.installResult = 1 }
+            say("All set.")
+          } catch (e: Throwable) {
+            runOnUiThread { state.installResult = -1 }
+            throw e   // task() prints it in the log
+          }
+        }
+    }
+
+    override fun setProfile(p: Profile) {
+        val c = ProfileRules.clean(p)
+        state.profile = c
+        prefs.edit().putString("hostname", c.hostname).putString("username", c.username)
+            .putString("timezone", c.timezone).putString("keyboard", c.keyboard).apply()
+    }
+
+    override fun setPassword(pw: String) { password = pw; state.passwordSet = pw.isNotEmpty() }
+
+    override fun applyAccount() = task("Applying account...") { requireSystem(); applyProfile() }
+
+    /**
+     * Hostname, timezone, the user and the password, inside the system. The password goes through a private
+     * file that `chpasswd` reads and deletes, so it is never on a command line or in the log.
+     */
+    private fun applyProfile() {
+        val p = state.profile
+        if (!alpine()) { say("Account setup works with the Alpine system; skipped."); return }
+        say("Setting up ${p.username.ifEmpty { "root" }}@${p.hostname}")
+        if (p.timezone != "UTC" && !File(rootfs, "usr/share/zoneinfo/${p.timezone}").exists()) run(apkAdd("tzdata"), quiet = true)
+        val pw = password
+        val file = File(rootfs, ProfileRules.PASSWORD_FILE.trimStart('/'))
+        try {
+            if (pw.isNotEmpty()) {
+                file.parentFile?.mkdirs()
+                file.writeText("${ProfileRules.passwordTarget(p)}:$pw\n")
+                file.setReadable(false, false); file.setReadable(true, true)
+            }
+            for (c in ProfileRules.setupCommands(p, pw.isNotEmpty())) run(c, quiet = false)
+            if (pw.isNotEmpty()) runOnUiThread { password = ""; state.passwordSet = false }
+        } finally { file.delete() }
+    }
+
     override fun pickSystemFile() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         runCatching { startActivityForResult(i, PICK_SYSTEM) }.onFailure { say("No file picker found on this device") }
     }
 
-    override fun testGpu() = termTask("Testing the GPU...") { gpuTest() }
+    override fun runCheck(command: String) = task("Running...") { requireSystem(); say("$ $command"); run(command) }
+
+    override fun testGpu() = task("Testing the GPU...") { gpuTest() }
 
     override fun servicesToggle() {
         if (!installed()) { toast("Install a system first"); return }
@@ -241,13 +368,35 @@ class MainActivity : ComponentActivity(), BoxController {
 
     // A whole desktop (labwc, drawn in software) inside the Wayland screen, with a terminal (foot). Leaving Setup
     // or finishing the launch screen ends here; Back from the desktop returns to the launcher, like shutting down.
+    private fun choiceFile() = File(rootfs, "etc/box/desktop")
+
+    private fun writeDesktopChoice(kind: DesktopKind) {
+        choiceFile().parentFile?.mkdirs()
+        choiceFile().writeText(kind.name.lowercase() + "\n")
+    }
+
+    /** What starts: KDE if it was chosen and is really there, otherwise the minimal desktop. */
+    private fun desktopKind(): DesktopKind {
+        val chose = runCatching { choiceFile().readText().trim() }.getOrDefault("")
+        val there = File(rootfs, "usr/bin/kwin_wayland").exists() && File(rootfs, "usr/bin/plasmashell").exists()
+        return if (chose == "kde" && there) DesktopKind.KDE else DesktopKind.LABWC
+    }
+
     override fun startDesktop() {
         if (!installed() || !alpine()) { toast("Install the Alpine system first"); return }
         if (busy) { toast("Still working, please wait"); return }
+        val command = if (desktopKind() == DesktopKind.KDE) "${keyboardEnv()}TZ=${state.profile.timezone} sh /usr/local/bin/start-kde"
+            else "${keyboardEnv()}WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot"
         startActivity(Intent(this, WaylandActivity::class.java)
-            .putExtra(WaylandActivity.COMMAND, "WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot")
+            .putExtra(WaylandActivity.COMMAND, command)
             .putExtra(WaylandActivity.FULLSCREEN, true))
         finish()
+    }
+
+    /** The chosen keyboard layout for the desktop, if the installed system has it (an unknown one would break typing). */
+    private fun keyboardEnv(): String {
+        val kb = state.profile.keyboard
+        return if (kb != "us" && File(rootfs, "usr/share/X11/xkb/symbols/$kb").exists()) "XKB_DEFAULT_LAYOUT=$kb " else ""
     }
 
     override fun launchDone() {
@@ -265,7 +414,7 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun terminalRun(command: String) { terminal.run(command) }
 
-    override fun diagnostics(kind: Int) = termTask(if (kind == 2 || kind == 3) "Benchmarking..." else "Probing...") {
+    override fun diagnostics(kind: Int) = task(if (kind == 2 || kind == 3) "Benchmarking..." else "Probing...") {
         when (kind) {
             0 -> say(probe())
             1 -> say(probe2())
@@ -273,8 +422,49 @@ class MainActivity : ComponentActivity(), BoxController {
             3 -> { requireSystem(); bench3() }
             4 -> eglInfo()
             5 -> androidVulkan()
+            7 -> dmabufToAndroid()
+            8 -> {
+                val r = File(cacheDir, "p3root"); File(r, "etc").mkdirs(); File(r, "etc/x").writeText("x")
+                say(probe3(r.path))
+            }
+            9 -> boxld()
             else -> zeroCopy()
         }
+    }
+
+    /** Runs real programs from the installed system through boxld (no proot) and times fork+exec against what proot costs. */
+    private fun boxld() {
+        requireSystem()
+        val ld = File(applicationInfo.nativeLibraryDir, "libboxld.so")
+        if (!ld.exists()) { say("libboxld.so missing from this build"); return }
+        val shm = File(cacheDir, "shm").apply { mkdirs() }
+        val script = """
+            echo "uid: `id -u` (0 is the fake root)"; pwd; ls -l /bin/sh; cat /etc/alpine-release
+            echo "exe: `readlink /proc/self/exe`"
+            sh -c 'echo nested sh: ok'
+            printf '#!/bin/sh
+echo script: ok
+' > /tmp/boxld-s.sh; chmod +x /tmp/boxld-s.sh; /tmp/boxld-s.sh
+            apk --version; ls /nb | head -3; ls /dev/shm | head -2
+            t0=${'$'}(date +%s)
+            i=0; while [ ${'$'}i -lt 1000 ]; do /bin/true; i=${'$'}((i+1)); done
+            t1=${'$'}(date +%s)
+            echo "1000 fork+exec: ${'$'}((t1-t0)) s  (about ${'$'}(( (t1-t0)*1000 )) us each; proot is several ms each)"
+            t0=${'$'}t1; i=0; while [ ${'$'}i -lt 100000 ]; do [ -e /etc/passwd ]; i=${'$'}((i+1)); done
+            t1=${'$'}(date +%s)
+            echo "100000 stat: ${'$'}((t1-t0)) s  (about ${'$'}(( (t1-t0)*10 )) us each; proot was 156 us each)"
+        """.trimIndent()
+        val pb = ProcessBuilder(ld.path, "/bin/sh", "-c", script).redirectErrorStream(true)
+        pb.directory(cacheDir)
+        pb.environment().apply {
+            put("BOX_ROOT", Guest.rootfs(this@MainActivity).path)
+            put("BOX_LD", ld.path); put("BOX_CWD", "/root")
+            put("BOX_BINDS", "/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${applicationInfo.nativeLibraryDir}")
+            put("HOME", "/root"); put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        }
+        val p = pb.start()
+        p.inputStream.bufferedReader().forEachLine { say(it) }
+        say("exit ${p.waitFor()}")
     }
 
     private fun androidVulkan() {
@@ -286,20 +476,40 @@ class MainActivity : ComponentActivity(), BoxController {
     }
 
 
+    // The other direction: the Linux GPU driver allocates and draws a buffer (as a desktop compositor does) and Android imports it.
+    private fun dmabufToAndroid() {
+        requireSystem()
+        val server = File(applicationInfo.nativeLibraryDir, "libdmabufserver.so")
+        if (!server.exists()) { say("libdmabufserver.so missing from this build"); return }
+        val shm = File(cacheDir, "shm").apply { mkdirs() }
+        val sock = File(shm, "dmabuf.sock").also { it.delete() }   // a leftover file would make the guest connect before the server listens
+        val p = ProcessBuilder(server.path, sock.path).redirectErrorStream(true).start()
+        val reader = Thread { try { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } } catch (e: IOException) { /* the server was stopped */ } }.also { it.start() }
+        for (i in 0 until 50) { if (sock.exists()) break; Thread.sleep(100) }
+        run("LD_LIBRARY_PATH=/opt/mesa/lib MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gbmsend.so /dev/shm/dmabuf.sock")
+        // The server only waits for a guest; if none came, stop it instead of leaving the app waiting on its output.
+        val ended = p.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        if (!ended) p.destroy()
+        reader.join(3000)
+        say("android side exit ${if (ended) p.exitValue() else "stopped (no result from the guest)"}")
+    }
+
     // Android allocates a hardware buffer and hands it to the Linux GPU driver, which draws into it; Android then reads it back.
     private fun zeroCopy() {
         requireSystem()
         val server = File(applicationInfo.nativeLibraryDir, "libahbserver.so")
         if (!server.exists()) { say("libahbserver.so missing from this build"); return }
         val shm = File(cacheDir, "shm").apply { mkdirs() }
-        val sock = File(shm, "ahb.sock")
+        val sock = File(shm, "ahb.sock").also { it.delete() }
         val p = ProcessBuilder(server.path, sock.path).redirectErrorStream(true).start()
-        val reader = Thread { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } }.also { it.start() }
+        val reader = Thread { try { p.inputStream.bufferedReader().forEachLine { say("[android] $it") } } catch (e: IOException) { /* the server was stopped */ } }.also { it.start() }
         for (i in 0 until 50) { if (sock.exists()) break; Thread.sleep(100) }
         run("/nb/libgputest_ahbclient.so /dev/shm/ahb.sock")
-        reader.join(20000)
-        say("android side exit ${if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) p.exitValue() else "timeout"}")
-        p.destroy()
+        // The server only waits for a guest; if none came, stop it instead of leaving the app waiting on its output.
+        val ended = p.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        if (!ended) p.destroy()
+        reader.join(3000)
+        say("android side exit ${if (ended) p.exitValue() else "stopped (no result from the guest)"}")
     }
 
     private fun eglInfo() {
@@ -346,11 +556,13 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == PICK_MEDIA && (result != RESULT_OK || data?.data == null)) installerAfterPick = false   // the picker was cancelled
         val uri = data?.data ?: return
         if (result != RESULT_OK) return
         val open = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
         when (request) {
             PICK_SYSTEM -> everything(open)
+            PICK_MEDIA -> { mediaUri = uri; state.mediaName = displayName(uri); if (installerAfterPick) { installerAfterPick = false; state.screen = Screen.INSTALLER } }
             PICK_ADDON -> { val d = pendingDriver; task("Installing ${d.title}...") { installDriver(d, "file", open) } }
         }
     }
@@ -392,6 +604,10 @@ class MainActivity : ComponentActivity(), BoxController {
         run("/nb/libgputest_vk.so")
         say("--- OpenGL through Zink ---")
         run("MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gl.so")
+        say("--- OpenGL drawing into a shared dma-buf (what a desktop compositor needs) ---")
+        run("MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_egldmabuf.so")
+        say("--- GBM device and EGL on it (what nested KWin opens first) ---")
+        run("LD_LIBRARY_PATH=/opt/mesa/lib MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink /nb/libgputest_gbm.so")
     }
 
     private fun requireSystem() {

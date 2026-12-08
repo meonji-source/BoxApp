@@ -100,6 +100,8 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
 /// draw at that scale, so scale-aware programs come out sharp and others are enlarged by the GPU.
 fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize, fullscreen: bool) -> std::io::Result<Running> {
     // Bind before returning, so the client can connect as soon as it is launched.
+    let _ = std::fs::remove_file(socket.with_file_name("box-wl.log"));
+    crate::set_log(socket.with_file_name("box-wl.log"));
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);
     // A red ring where the compositor thinks the pointer is: a finger leaves no cursor, and this shows input offsets.
@@ -125,10 +127,26 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
         }
         let frame_time = Duration::from_millis(16);
         let mut next = Instant::now();
+        let mut last_turn = Instant::now();
+        let mut reported = Instant::now();
+        let mut stats = Instant::now();
         while !stopped.load(Ordering::Relaxed) {
+            let gap = last_turn.elapsed();
+            last_turn = Instant::now();
+            if gap.as_millis() > 40 && reported.elapsed().as_millis() > 200 {
+                reported = Instant::now();
+                crate::log(&format!("loop stalled for {}ms between turns", gap.as_millis()));
+            }
+            if stats.elapsed().as_secs() >= 5 {
+                stats = Instant::now();
+                let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0);
+                let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
+                crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));
+            }
             apply(&mut server, &queue);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
-            if server.dispatch(wait.min(8)).is_err() {
+            if let Err(e) = server.dispatch(wait.min(8)) {
+                crate::log(&format!("dispatch failed, compositor stops: {e}"));
                 break;
             }
             if Instant::now() >= next {

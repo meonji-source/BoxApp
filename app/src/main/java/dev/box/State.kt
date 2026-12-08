@@ -2,6 +2,7 @@ package dev.box
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -42,9 +43,19 @@ data class SysInfo(
 )
 
 /** The launch screen runs first and boots the desktop; Setup opens only when asked for, or when nothing can boot. */
-enum class Screen { LAUNCH, SETUP }
+enum class Screen { LAUNCH, SETUP, INSTALLER, DIAGNOSTICS, PROMPT }
+
+/** Where the installer gets the Linux system from. */
+enum class InstallSource { ALPINE, FILE, LINK }
+
+/** The desktop the installer sets up. Minimal is always installed; KDE comes on top of it and is what starts when chosen. */
+enum class DesktopKind { LABWC, KDE }
 
 class BoxState {
+    /** The tab Setup is on; kept here so coming back from Diagnostics or the Command Prompt lands on the same one. */
+    var setupTab by mutableStateOf("")
+    /** Where the installer boots from, chosen in Setup > Boot. */
+    var bootSource by mutableStateOf(InstallSource.ALPINE)
     var screen by mutableStateOf(Screen.LAUNCH)
     var info by mutableStateOf(SysInfo())
     var services by mutableStateOf(emptyList<Svc>())
@@ -56,7 +67,14 @@ class BoxState {
     var progress by mutableFloatStateOf(-1f)   // -1: no known end
     var health by mutableStateOf(Health())
     var url by mutableStateOf("")
+    /** Name of the image file chosen in the installer; empty until one is picked. */
+    var mediaName by mutableStateOf("")
+    /** How the last install ended: 0 running or not started, 1 finished, -1 failed. Set by the job, not guessed from the log. */
+    var installResult by mutableIntStateOf(0)
     var driverUrl by mutableStateOf("")
+    var profile by mutableStateOf(Profile())
+    /** True while a password is waiting to be applied; the password itself is never kept in the UI state. */
+    var passwordSet by mutableStateOf(false)
     var verbose by mutableStateOf(false)
 }
 
@@ -66,7 +84,24 @@ interface BoxController {
     val reduceMotion: Boolean
     fun usePreset(alpine: Boolean)
     fun installEverything()
+    fun setProfile(p: Profile)
+    fun setPassword(pw: String)
+    /** Applies hostname, timezone, user and password to the installed system. */
+    fun applyAccount()
     fun installSystem()
+    /** The guided installer: opens it, leaves it for Setup, and picks the image file it installs from. */
+    fun openInstaller()
+    /** Boots the installer from an image, like starting from a USB stick. A file asks for the file first. */
+    fun bootFromImage(source: InstallSource)
+    fun go(screen: Screen)
+    fun copyLog()
+    fun clearLog()
+    fun closeInstaller()
+    fun pickInstallMedia()
+    /** Installs the system from [source], sets up the account, installs the desktop and the chosen GPU [drivers]. */
+    fun runInstall(source: InstallSource, drivers: Set<Driver>, desktop: DesktopKind)
+    /** Back to the start-up screen, which boots the desktop. */
+    fun restart()
     fun pickSystemFile()
     fun installDesktop()
     fun installBundled(d: Driver)
@@ -77,9 +112,11 @@ interface BoxController {
     fun showOpenGlTriangle()
     /** Types [command] into the terminal. */
     fun terminalRun(command: String)
-    /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot, 4 Android EGL, 5 Android Vulkan, 6 zero-copy buffer test. Output goes to the terminal. */
+    /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot, 4 Android EGL, 5 Android Vulkan, 6 zero-copy buffer test, 7 Linux buffer on Android, 8 seccomp path translation prototype. Output goes to the terminal. */
     fun diagnostics(kind: Int)
     fun testGpu()
+    /** Runs one command in the installed system and logs its output (the test log in System Diagnostics). */
+    fun runCheck(command: String)
     fun startDesktop()
     fun launchDone()
     fun closeBox()

@@ -1,8 +1,12 @@
 package dev.box
 
 import android.app.Activity
+import android.content.ContentValues
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -10,7 +14,11 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import dev.box.Ui.dp
@@ -23,7 +31,14 @@ import java.io.File
 class WaylandActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val COMMAND = "command"
-        const val SCALE = 2
+        /** Programs are told the screen is SCALE times smaller than the pixels Box draws (1 = ordinary desktop). */
+        const val SCALE = 1
+        /** Box draws RENDER_DIVISOR times fewer pixels each way than the panel has; Android enlarges the picture. */
+        const val RENDER_DIVISOR = 2
+        /** Pin the screen while the desktop runs, so Android keeps Alt+Tab, the Meta key and the system gestures out of it. */
+        const val PIN_SCREEN = true
+        /** Two Back presses this close together leave the desktop; a single Back is passed to it as Escape. */
+        private const val DOUBLE_BACK_MS = 700L
         const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
         init { System.loadLibrary("boxwl") }
@@ -53,13 +68,22 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var heldButtons = 0
     private var fingerDown = false
     private var client: Process? = null
+    private var lastBack = 0L
     private lateinit var messages: TextView
+    private lateinit var diagButton: Button
+    private var diagRunning = false
+    private var diagMarks = 0
     private lateinit var inputInfo: TextView
     private val lines = ArrayDeque<String>()
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        hideSystemBars()
         val screen = SurfaceView(this).apply { holder.addCallback(this@WaylandActivity) }
         messages = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8)) }
         inputInfo = TextView(this).apply {
@@ -70,8 +94,111 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             addView(screen)
             addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            diagButton = Button(this@WaylandActivity).apply {
+                text = "Run diagnostics"; setAllCaps(false); alpha = 0.85f
+                setOnClickListener { diagClick() }
+            }
+            addView(diagButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
         })
-        say("Press Back (or swipe back) to close. Mouse and keyboard work; a finger acts as a left-click.")
+        say("Back is sent to the desktop as Esc; press Back twice quickly to close. Mouse and keyboard work; a finger acts as a left-click.")
+    }
+
+    /** Full-screen without the status or navigation bar; a swipe from the edge shows them for a moment only. */
+    private fun hideSystemBars() {
+        window.decorView   // creates the decor view; the insets controller does not exist before it
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Never let a failure here take the app down: the bars are cosmetic.
+            runCatching {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.let {
+                    it.hide(WindowInsets.Type.systemBars())
+                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        if (PIN_SCREEN) runCatching { startLockTask() }   // Android asks once to confirm; leave with Back twice
+    }
+
+    // ---- diagnostics: runs /usr/local/bin/box-diag in the guest next to the running desktop (see assets/box/diag.sh) ----
+
+    private fun diagClick() {
+        if (!diagRunning) startDiagnostics() else {
+            // During the stall test every tap is a timestamp, compared afterwards with the stalls the script measures.
+            diagMarks++
+            runCatching {
+                File(Guest.rootfs(this), "tmp/box-diag-marks").appendText(java.lang.String.format(java.util.Locale.US, "%.3f\n", SystemClock.elapsedRealtime() / 1000.0))
+            }
+            diagButton.text = "Tap when it stalls ($diagMarks)"
+        }
+    }
+
+    private fun startDiagnostics() {
+        diagRunning = true
+        diagMarks = 0
+        runCatching { File(Guest.rootfs(this), "tmp/box-diag-marks").delete() }
+        diagButton.text = "Diagnostics running..."
+        say("Diagnostics started: about 1 minute. Leave the desktop idle; when the button says \"Tap when it stalls\", tap it each time you feel a stall.")
+        Thread {
+            var ok = false
+            runCatching {
+                val p = Guest.process(this, "sh /usr/local/bin/box-diag").start()
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.startsWith("##PROGRESS")) {
+                        val msg = line.removePrefix("##PROGRESS ").trim()
+                        say("Diagnostics $msg")
+                        runOnUiThread { if (msg.contains("Stall test")) diagButton.text = "Tap when it stalls ($diagMarks)" else if (diagMarks == 0) diagButton.text = "Diagnostics running..." }
+                    }
+                    if (line.startsWith("##DONE")) ok = true
+                }
+                p.waitFor()
+            }
+            val where = if (ok) saveReport() else null
+            runOnUiThread {
+                diagRunning = false
+                diagButton.text = "Run diagnostics"
+                say(if (where != null) "Diagnostics done. Report saved to $where" else "Diagnostics failed; no report was written.")
+            }
+        }.start()
+    }
+
+    /** Copies the guest's report to Downloads/Box (visible in the Files app); returns where it went, or null. */
+    private fun saveReport(): String? = runCatching {
+        val src = File(Guest.rootfs(this), "root/box-diag.txt")
+        if (!src.isFile) return@runCatching null
+        val name = "box-diag-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Box")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+            contentResolver.openOutputStream(uri)?.use { it.write(src.readBytes()) }
+            "Downloads/Box/$name"
+        } else {
+            val dir = getExternalFilesDir(null) ?: return@runCatching null
+            File(dir, name).also { src.copyTo(it, true) }.path
+        }
+    }.getOrNull()
+
+    private fun leave() {
+        runCatching { stopLockTask() }
+        finish()
     }
 
     private fun say(s: String) = runOnUiThread {
@@ -84,6 +211,13 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (compositor != 0L) return
+        // Draw fewer pixels than the panel has: the surface is given a smaller fixed size, which makes this callback run again.
+        val viewW = window.decorView.width.takeIf { it > 0 } ?: width
+        val viewH = window.decorView.height.takeIf { it > 0 } ?: height
+        if (RENDER_DIVISOR > 1 && width > viewW / RENDER_DIVISOR + 1) {
+            holder.setFixedSize(viewW / RENDER_DIVISOR, viewH / RENDER_DIVISOR)
+            return
+        }
         val command = intent.getStringExtra(COMMAND) ?: return
         try {
             val xkb = File(Guest.rootfs(this), "usr/share/X11/xkb")
@@ -93,8 +227,9 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             // Full resolution, drawn by the GPU. Programs are told the screen is SCALE times smaller (as on a
             // high-density display), so they are sharp if they support that and enlarged if not.
             compositor = nativeStart(holder.surface, File(dir, "wayland-0").path, xkb.path, width, height, SCALE, intent.getBooleanExtra(FULLSCREEN, false))
-            scaleX = 1f / SCALE
-            scaleY = 1f / SCALE
+            // Touch and mouse positions are in panel pixels; the compositor's coordinates are its drawn size divided by SCALE.
+            scaleX = (width.toFloat() / SCALE) / viewW
+            scaleY = (height.toFloat() / SCALE) / viewH
             val started = compositor
             window.decorView.postDelayed({
                 if (compositor == started && started != 0L)
@@ -178,6 +313,17 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.keyCode == KeyEvent.KEYCODE_BACK) {
+            // Back (key or gesture) belongs to the desktop as Escape; two quick presses leave.
+            if (e.action == KeyEvent.ACTION_UP) {
+                val now = SystemClock.uptimeMillis()
+                if (compositor == 0L || now - lastBack < DOUBLE_BACK_MS) { leave(); return true }
+                lastBack = now
+                nativeKey(compositor, 1, true)   // KEY_ESC
+                nativeKey(compositor, 1, false)
+            }
+            return true
+        }
         // scanCode is the Linux key code for physical keyboards (0 for on-screen keyboards, handled later).
         note("key ${KeyEvent.keyCodeToString(e.keyCode)} scan=${e.scanCode} ${if (e.action == KeyEvent.ACTION_DOWN) "down" else "up"}" +
             if (e.scanCode == 0) " (no scan code: not forwarded)" else if (e.keyCode in SYSTEM_KEYS) " (kept by Android)" else "")
@@ -189,6 +335,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     override fun onPause() {
         releaseAll()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        runCatching { stopLockTask() }
+        super.onDestroy()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

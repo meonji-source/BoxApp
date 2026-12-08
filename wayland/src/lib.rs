@@ -41,6 +41,7 @@ use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time
 #[cfg(target_os = "android")]
 mod android;
 mod gl;
+mod dmabuf;
 mod hw;
 
 const BACKGROUND: u32 = rgba(30, 34, 46);
@@ -172,7 +173,7 @@ pub struct SceneWindow<'a> {
     pub pixels: &'a [u32],
     /// Set for windows backed by a hardware buffer (then `pixels` is empty): AHardwareBuffer pointer, and whether
     /// the texture's red and blue must be swapped.
-    pub hw: Option<(*mut std::ffi::c_void, bool)>,
+    pub hw: Option<(*mut std::ffi::c_void, bool, u64)>,
 }
 
 impl Window {
@@ -206,13 +207,38 @@ struct State {
     next_window_id: u64,
     /// Ask every new window to fill the screen (for a desktop running as one window).
     fullscreen: bool,
+    /// Which dma-buf is which hardware buffer (see dmabuf.rs).
+    dmabufs: dmabuf::Registry,
 }
 
 #[derive(Default)]
 struct ClientState(CompositorClientState);
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    fn disconnected(&self, id: ClientId, reason: DisconnectReason) {
+        log(&format!("client {id:?} left: {reason:?}"));
+    }
+}
+
+static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// Appends a line to the compositor's log file (next to its socket, so the guest can read it), if one was set.
+pub fn log(line: &str) {
+    eprintln!("boxwl: {line}");
+    if let Some(path) = LOG.get() {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{:>9}ms {line}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
+        }
+    }
+}
+pub fn live_hw_buffers() -> i64 {
+    hw::live_buffers()
+}
+/// Sends the compositor's log to `path` and records panics there.
+pub fn set_log(path: std::path::PathBuf) {
+    if LOG.set(path).is_ok() {
+        std::panic::set_hook(Box::new(|info| log(&format!("PANIC {info}"))));
+    }
 }
 
 pub struct Server {
@@ -278,6 +304,7 @@ impl Server {
             dirty: true,
             next_window_id: 1,
             fullscreen: false,
+            dmabufs: Default::default(),
         };
         // A socket left behind by a killed app would make bind fail.
         let _ = std::fs::remove_file(socket_path);
@@ -339,6 +366,7 @@ impl Server {
     /// scene: those buffers are sampled by the GPU and cannot be drawn by the CPU renderer.
     pub fn enable_hw_buffers(&mut self) {
         hw::create_global(&self.display.handle());
+        dmabuf::create_global(&self.display.handle());
     }
 
     pub fn set_fullscreen(&mut self, on: bool) {
@@ -356,7 +384,7 @@ impl Server {
             .flat_map(|index| self.state.layers(index))
             .map(|l| {
                 let c = l.content;
-                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap)) }
+                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial)) }
             })
             .chain(self.marker.as_ref().map(|px| {
                 let (x, y) = self.state.pointer_pos;
