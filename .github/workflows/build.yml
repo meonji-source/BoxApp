@@ -167,8 +167,8 @@ jobs:
           $B /bin/sh -c 'apk add --no-cache firefox ttf-dejavu strace mesa-dri-gallium mesa-egl >/dev/null 2>&1; ls /dev/dri 2>&1'
           timeout 90 $B /bin/sh -c "export HOME=/root MOZ_HEADLESS=1; echo hi > /tmp/p.html; strace -f -o /tmp/ff.st -s 200 -e trace=execve,openat,clone,clone3,exit_group,wait4,read,write,kill,tgkill firefox --headless --screenshot /tmp/s.png file:///tmp/p.html 2>&1 | grep -i 'glx\|gfx\|gpu' | head" || true
           echo "== glxtest in strace"; grep -n -i "glxtest" "$R/tmp/ff.st" | head -10 | cut -c1-250
-          echo "== EGL/GL libs opened"; grep -o 'openat([^"]*"[^"]*\(libEGL\|libGL\|libgbm\|dri\|drm\|renderD\)[^"]*"[^)]*' "$R/tmp/ff.st" | sort | uniq -c | sort -rn | head -20
-          echo "== killed/failed children"; grep -n "killed by\|exited with [1-9]" "$R/tmp/ff.st" | head -10 | cut -c1-200
+          g=$(grep -m1 'glxtest", \["/usr/lib/firefox/glxtest"' "$R/tmp/ff.st" | cut -d' ' -f1); echo "== glxtest pid $g (all but mmaps)"; grep "^$g " "$R/tmp/ff.st" | grep -v "mmap\|mprotect\|munmap" | tail -45 | cut -c1-230
+          echo "== parent side (reads on the pipe, wait4)"; grep -n "wait4($g\|wait4(-1" "$R/tmp/ff.st" | head -3 | cut -c1-200
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
