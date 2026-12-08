@@ -157,10 +157,10 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache breeze breeze-icons kwin >/dev/null 2>&1; echo "== themes"; ls /usr/share/icons; echo "== cursor dirs"; find /usr/share/icons -maxdepth 2 -name cursors; echo "== default"; ls -l /usr/share/icons/default 2>&1; cat /usr/share/icons/default/index.theme 2>&1; echo "== search"; apk search -q "*cursor*" ; apk search -q "adwaita*"; echo "== files"; find /usr/share/icons -maxdepth 3 -path "*cursors/*" | head -5'
-      - name: who provides libGL.so.1 in Alpine
+      - name: glxtest options
         continue-on-error: true
         run: |
-          docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache firefox >/dev/null 2>&1; echo "== firefox deps"; apk info -R firefox | grep -i "gl\|mesa\|egl"; echo "== libGL files"; ls -l /usr/lib/libGL* /usr/lib/libEGL* /usr/lib/libGLES* 2>&1; apk info -W /usr/lib/libGL.so.1; echo "== glxtest"; ldd /usr/lib/firefox/glxtest; MOZ_ENABLE_WAYLAND=1 WAYLAND_DISPLAY=wayland-9 XDG_RUNTIME_DIR=/tmp /usr/lib/firefox/glxtest -f 1; echo exit $?; echo "== search"; apk search -q "*libgl*" "mesa-gl*" | head'
+          docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache firefox binutils >/dev/null 2>&1; echo "== strings"; strings -n 3 /usr/lib/firefox/glxtest | grep -i "^-[-a-z]\|wayland\|WAYLAND\|\.so\|ERROR\|usage\|drm\|render" | head -60; echo "== run variants"; for a in "-f 1 -w" "-f 1 --wayland" "-f 1 -d"; do echo "-- $a"; MOZ_ENABLE_WAYLAND=1 WAYLAND_DISPLAY=wayland-9 XDG_RUNTIME_DIR=/tmp /usr/lib/firefox/glxtest $a 2>&1 | head -5; done'
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
