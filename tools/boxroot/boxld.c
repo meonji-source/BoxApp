@@ -500,13 +500,13 @@ static void install(void) {
     if (s4(N_sigaction, 31, (long)&sa, 0, 8)) die("boxld: sigaction failed", 125);
     s5(N_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
     static const u32 nrs[] = {
-        N_getcwd, N_bind, N_connect, N_sigaction, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
+        N_getcwd, N_bind, N_connect, N_sigaction, N_sigprocmask, N_sigsuspend, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
         N_setxattr, N_lsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
     enum { NN = sizeof nrs / sizeof nrs[0] };
-    static const struct { u32 nr, arg; } cond[] = { { 0x7fff, 0 } };   /* none: ppoll/epoll_pwait/sigprocmask are hot in event loops and need no handling (kept as a mechanism for argument-conditional traps) */
+    static const struct { u32 nr, arg; } cond[] = { { 0x7fff, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
     enum { NC = sizeof cond / sizeof cond[0] };
     static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
