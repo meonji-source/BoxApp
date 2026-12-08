@@ -1,0 +1,26 @@
+# Scratch: asserts what the informational boxld jobs only print, on a real arm64 runner.
+name: boxld-check
+on: { push: { branches: [scratch/boxld-check] } }
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build boxld and fetch a system
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/w" -w /w arm64v8/alpine:3.22 sh -c 'apk add -q build-base && sh tools/boxroot/build.sh /w out/libboxld.so'
+          chmod 755 out/libboxld.so
+          mkdir -p root; docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C root
+          cp /etc/resolv.conf root/etc/resolv.conf; mkdir -p root/tmp root/root
+          sudo apt-get install -y proot >/dev/null
+      - run: bash tests/boxld/assert.sh
+  kwin:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build boxld
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/w" -w /w arm64v8/alpine:3.22 sh -c 'apk add -q build-base && sh tools/boxroot/build.sh /w out/libboxld.so'
+      - run: bash tests/boxld/kwin-assert.sh
