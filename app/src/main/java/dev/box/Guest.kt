@@ -9,6 +9,16 @@ object Guest {
 
     fun proot(c: Context) = File(c.applicationInfo.nativeLibraryDir, "libproot.so")
 
+    fun boxld(c: Context) = File(c.applicationInfo.nativeLibraryDir, "libboxld.so")
+
+    /** boxld (seccomp, no tracer) is the default; create files/use-proot to go back to proot. */
+    fun useBoxld(c: Context) = boxld(c).exists() && !File(c.filesDir, "use-proot").exists()
+
+    /** The environment boxld reads: the guest root, itself, and the binds (guest path, or guest=host). */
+    private fun boxEnv(c: Context, shm: File): List<String> = listOf(
+        "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root",
+        "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}")
+
     /**
      * Small files a desktop needs and the Alpine image lacks. Idempotent and cheap; runs before every start,
      * so systems installed by older versions get them too. Never overwrites what the user changed.
@@ -68,11 +78,14 @@ fi
         // Stand-in render node: a desktop compositor is told to open it (see tools/boxgbm); it only has to exist.
         runCatching { File(shm, "box-render-node").takeIf { !it.exists() }?.createNewFile() }
         val gpu = if (File(root, "opt/turnip/icd.json").exists()) listOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyList()
+        val inner = listOf("/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
+            gpu + env + listOf("/bin/sh", "-c", command)
+        if (useBoxld(c)) return ProcessBuilder(listOf(boxld(c).path) + inner).redirectErrorStream(true).apply {
+            boxEnv(c, shm).forEach { val (k, v) = it.split("=", limit = 2); environment()[k] = v }
+        }
         val args = listOf(proot(c).path) + options +
             listOf("--link2symlink", "-0", "-r", root.path, "-w", "/root",
-                "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb",
-                "/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
-            gpu + env + listOf("/bin/sh", "-c", command)
+                "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb") + inner
         return ProcessBuilder(args).redirectErrorStream(true).apply {
             environment()["PROOT_TMP_DIR"] = tmp.path
             // Our proot counts the paths and calls it translates and writes the busiest to this file every 5 s (guest: /dev/shm/proot-profile.txt).
@@ -90,11 +103,12 @@ fi
         // Stand-in render node: a desktop compositor is told to open it (see tools/boxgbm); it only has to exist.
         runCatching { File(shm, "box-render-node").takeIf { !it.exists() }?.createNewFile() }
         val gpu = if (File(root, "opt/turnip/icd.json").exists()) listOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyList()
-        val argv = listOf(proot(c).path, "--link2symlink", "-0", "-r", root.path, "-w", "/root",
-            "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb",
-            "/usr/bin/env", "-i", "HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8",
+        val inner = listOf("/usr/bin/env", "-i", "HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8",
             "SHELL=/bin/sh", "ENV=/etc/box/env.sh", "PS1=\\u@box:\\w# ", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + listOf("/bin/sh")
+        if (useBoxld(c)) return (listOf(boxld(c).path) + inner) to (boxEnv(c, shm) + "PATH=/system/bin")
+        val argv = listOf(proot(c).path, "--link2symlink", "-0", "-r", root.path, "-w", "/root",
+            "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb") + inner
         return argv to listOf("PROOT_TMP_DIR=${tmp.path}", "PROOT_PROFILE=${File(shm, "proot-profile.txt").path}", "PATH=/system/bin")
     }
 }
