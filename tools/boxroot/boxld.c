@@ -49,7 +49,7 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 #define MAP_STACK 0x20000
 
 enum {
-    N_getcwd = 17, N_fcntl = 25, N_inotify_add_watch = 27, N_mknodat = 33, N_mkdirat = 34, N_unlinkat = 35, N_symlinkat = 36,
+    N_getcwd = 17, N_bind = 200, N_connect = 203, N_fcntl = 25, N_inotify_add_watch = 27, N_mknodat = 33, N_mkdirat = 34, N_unlinkat = 35, N_symlinkat = 36,
     N_linkat = 37, N_renameat = 38, N_statfs = 43, N_truncate = 45, N_faccessat = 48, N_chdir = 49, N_fchdir = 50,
     N_fchmodat = 53, N_fchownat = 54, N_fchown = 55, N_openat = 56, N_close = 57, N_pread64 = 67, N_readlinkat = 78,
     N_newfstatat = 79, N_fstat = 80, N_utimensat = 88, N_exit = 93, N_exit_group = 94, N_sigaction = 134, N_sigprocmask = 135,
@@ -336,6 +336,26 @@ static long h_syscall(long nr, long *a) {
         long r = s4(N_fchmodat, AT_FDCWD, (long)procpath(pb, fd), a[2], 0);
         s1(N_close, fd); return r;
     }
+    case N_bind: case N_connect: {                                   /* AF_UNIX path sockets: the path is inside the address */
+        const char *ad = (const char *)a[1];
+        if (!ad || a[2] < 4 || a[2] > 110 || *(const u16 *)ad != 1 /* AF_UNIX */ || ad[2] == 0) return s3(nr, a[0], a[1], a[2]);
+        char path[112]; unsigned long n = a[2] - 2; if (n > 108) n = 108;
+        memcpy(path, ad + 2, n); path[n] = 0;
+        struct { u16 fam; char p[108]; } sa; memset(&sa, 0, sizeof sa); sa.fam = 1;
+        classify(&t, AT_FDCWD, path);
+        if (t.kind < 0) return t.kind;
+        if (t.kind == 0) {
+            unsigned long l = slen(t.path); if (l > 107) return -ENAMETOOLONG;
+            memcpy(sa.p, t.path, l + 1);
+            return s3(nr, a[0], (long)&sa, 2 + l + 1);
+        }
+        struct pp o; long r = parent_of(&o, AT_FDCWD, path); if (r < 0) return r;
+        char *w = sa.p; memcpy(w, "/proc/self/fd/", 14); w += 14; w = utoa(w, (unsigned long)o.fd); *w++ = '/';
+        unsigned long l = slen(o.name); if ((w - sa.p) + l > 107) { pp_done(&o); return -ENAMETOOLONG; }
+        memcpy(w, o.name, l + 1); w += l;
+        r = s3(nr, a[0], (long)&sa, 2 + (w - sa.p) + 1);
+        pp_done(&o); return r;
+    }
     case N_fchownat: case N_fchown: return 0;                        /* fake root: pretend */
     case N_utimensat: {
         const char *p = (const char *)a[1];
@@ -446,7 +466,7 @@ static void install(void) {
     if (s4(N_sigaction, 31, (long)&sa, 0, 8)) die("boxld: sigaction failed", 125);
     s5(N_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
     static const u32 nrs[] = {
-        N_getcwd, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
+        N_getcwd, N_bind, N_connect, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
