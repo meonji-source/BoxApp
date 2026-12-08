@@ -157,14 +157,10 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache breeze breeze-icons kwin >/dev/null 2>&1; echo "== themes"; ls /usr/share/icons; echo "== cursor dirs"; find /usr/share/icons -maxdepth 2 -name cursors; echo "== default"; ls -l /usr/share/icons/default 2>&1; cat /usr/share/icons/default/index.theme 2>&1; echo "== search"; apk search -q "*cursor*" ; apk search -q "adwaita*"; echo "== files"; find /usr/share/icons -maxdepth 3 -path "*cursors/*" | head -5'
-      - name: firefox glxtest under boxld
+      - name: who provides libGL.so.1 in Alpine
         continue-on-error: true
         run: |
-          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
-          cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
-          export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
-          B="$PWD/out/libboxld.so"
-          $B /bin/sh -c 'apk add --no-cache firefox >/dev/null 2>&1; cat /proc/bus/pci/devices | wc -c; /usr/lib/firefox/glxtest -f 1 > /tmp/g.txt 2>/tmp/g.err; echo "glxtest exit $?"; cat /tmp/g.txt /tmp/g.err | head'
+          docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache firefox >/dev/null 2>&1; echo "== firefox deps"; apk info -R firefox | grep -i "gl\|mesa\|egl"; echo "== libGL files"; ls -l /usr/lib/libGL* /usr/lib/libEGL* /usr/lib/libGLES* 2>&1; apk info -W /usr/lib/libGL.so.1; echo "== glxtest"; ldd /usr/lib/firefox/glxtest; MOZ_ENABLE_WAYLAND=1 WAYLAND_DISPLAY=wayland-9 XDG_RUNTIME_DIR=/tmp /usr/lib/firefox/glxtest -f 1; echo exit $?; echo "== search"; apk search -q "*libgl*" "mesa-gl*" | head'
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
