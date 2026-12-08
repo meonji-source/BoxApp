@@ -49,6 +49,12 @@ if [ -d /usr/share/icons/breeze_cursors ]; then
   export XCURSOR_THEME=breeze_cursors XCURSOR_SIZE=24
   dbus-update-activation-environment XCURSOR_THEME=breeze_cursors XCURSOR_SIZE=24 >/dev/null 2>&1 || true
 fi
+# Plasma's "Shake Cursor" effect enlarges the pointer while it is moved around quickly and shrinks it when it stops. Not wanted here.
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+  kwriteconfig6 --file kwinrc --group Plugins --key shakecursorEnabled false
+elif [ ! -f "$HOME/.config/kwinrc" ]; then
+  mkdir -p "$HOME/.config"; printf '[Plugins]\nshakecursorEnabled=false\n' > "$HOME/.config/kwinrc"
+fi
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
 start_kwin() {
