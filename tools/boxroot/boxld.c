@@ -229,7 +229,7 @@ static int is_self_exe(const char *p) {                              /* /proc/se
 /* ---- the handler ---- */
 static long do_exec(int dfd, const char *path, char **argv, char **envp);
 
-static long h_syscall(long nr, long *a) {
+static long h_syscall(long nr, long *a, void *ctx) {
     struct tp t; char pb[64];
     switch (nr) {
     case N_openat: {
@@ -357,11 +357,25 @@ static long h_syscall(long nr, long *a) {
         r = s3(nr, a[0], (long)&sa, 2 + (w - sa.p) + 1);
         pp_done(&o); return r;
     }
-    case N_sigprocmask: case N_sigsuspend: case N_ppoll: case N_epoll_pwait: case N_epoll_pwait2: {
-        /* A blocked SIGSYS turns the next translated call into a kill, and programs (musl's pthread_create, foot) block everything. Never let it be blocked. */
-        long ix = nr == N_sigprocmask ? 1 : nr == N_sigsuspend ? 0 : nr == N_ppoll ? 3 : 4;
-        long sz = nr == N_sigprocmask ? a[3] : nr == N_sigsuspend ? a[1] : nr == N_ppoll ? a[4] : a[5];
-        if (a[ix] && sz >= 8) { u64 m = *(const u64 *)a[ix]; m &= ~(1UL << 30); a[ix] = (long)&m; return s6(nr, a[0], a[1], a[2], a[3], a[4], a[5]); }
+    case N_sigprocmask: {
+        /* Emulated on the saved context: a mask change made inside the handler would be undone by the return from it.
+         * A blocked SIGSYS turns the next translated call into a kill, and programs (musl's pthread_create, foot) block everything, so it is never blocked. */
+        if (a[3] < 8 || !ctx) return -EINVAL;
+        u64 *cur = (u64 *)((char *)ctx + 40);
+        u64 old = *cur & ~(1UL << 30);
+        if (a[2]) *(u64 *)a[2] = old;
+        if (a[1]) {
+            u64 m = *(const u64 *)a[1], nw;
+            if (a[0] == 0) nw = old | m; else if (a[0] == 1) nw = old & ~m; else if (a[0] == 2) nw = m; else return -EINVAL;
+            *cur = nw & ~(1UL << 30);
+        }
+        return 0;
+    }
+    case N_sigsuspend: case N_ppoll: case N_epoll_pwait: case N_epoll_pwait2: {
+        long ix = nr == N_sigsuspend ? 0 : nr == N_ppoll ? 3 : 4;
+        long sz = nr == N_sigsuspend ? a[1] : nr == N_ppoll ? a[4] : a[5];
+        u64 m;
+        if (a[ix] && sz >= 8) { m = *(const u64 *)a[ix] & ~(1UL << 30); a[ix] = (long)&m; }
         return s6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
     }
     case N_fchownat: case N_fchown: return 0;                        /* fake root: pretend */
@@ -418,7 +432,7 @@ static void on_sigsys(int sig, void *info, void *ctx) {
     u64 *regs = (u64 *)((char *)ctx + 184);                          /* arm64 ucontext: uc_mcontext.regs */
     long a[6]; for (int i = 0; i < 6; i++) a[i] = (long)regs[i];
     long nr = (long)regs[8];
-    long r = h_syscall(nr, a);
+    long r = h_syscall(nr, a, ctx);
     regs[0] = (u64)r;
     if (trace >= 0 && traced < (4UL << 20)) {                        /* debugging aid: failed path calls and every open/exec, to BOX_TRACE */
         const char *p = path_arg(nr, a);
@@ -496,6 +510,7 @@ static void install(void) {
     int l_nr = n; f[n++] = (struct sf){ LD_, 0, 0, 0 };              /* nr */
     int first = n; n += NN;
     int cfirst = n; n += NC;
+    f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };                   /* nothing matched: allow */
     int bbase = n;
     int l_allow = bbase + 5 * NC, l_trap = l_allow + 1;              /* allow/trap come last so every jump goes forward */
     int blk[NC];
@@ -681,7 +696,7 @@ void boxld_main(u64 *sp) {
         if (tf >= 0) { long hi = s3(N_fcntl, tf, 1030, 901); if (hi >= 0) { s1(N_close, tf); tf = hi; } trace = (int)tf; }
     }
     install();
-    if (cwd) { long a0[6] = { (long)cwd }; h_syscall(N_chdir, a0); }
+    if (cwd) { long a0[6] = { (long)cwd }; h_syscall(N_chdir, a0, 0); }
     if (seq(argv[1], "--exec")) { if (argc < 4) die("boxld: bad --exec", 2); run(argv[2], argv + 3, envp, auxv); }
     run(argv[1], argv + 1, envp, auxv);
 }
