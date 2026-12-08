@@ -140,6 +140,17 @@ jobs:
             if [ $mode = off ]; then X="export MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_UTILITY_SANDBOX=1;"; else X=""; fi
             timeout 120 $B /bin/sh -c "$X export HOME=/root MOZ_SANDBOX_LOGGING=1 MOZ_HEADLESS=1; echo '<h1>hi</h1>' > /tmp/p.html; firefox --headless --screenshot /tmp/s.png file:///tmp/p.html 2>&1 | tail -30; echo exit \$?; ls -l /tmp/s.png" || true
           done
+      - name: boxld firefox sandbox trace
+        continue-on-error: true
+        run: |
+          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
+          cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
+          export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
+          B="$PWD/out/libboxld.so"
+          $B /bin/sh -c 'apk add --no-cache firefox ttf-dejavu strace >/dev/null 2>&1'
+          timeout 60 $B /bin/sh -c "export HOME=/root MOZ_HEADLESS=1; echo hi > /tmp/p.html; strace -f -o /tmp/ff.st -s 120 firefox --headless --screenshot /tmp/s.png file:///tmp/p.html >/dev/null 2>&1" || true
+          echo "== procs/last lines per pid"; for p in $(cut -d' ' -f1 "$R/tmp/ff.st" | sort -u | head -40); do echo "-- $p: $(grep -m1 execve "$R/tmp/ff.st" | head -0)"; grep "^$p " "$R/tmp/ff.st" | tail -3 | cut -c1-220; done
+          echo "== SIGSYS/ENOSYS/EPERM/EACCES"; grep -n "SIGSYS\|si_signo=SIGSYS\|+++ killed\|exited with" "$R/tmp/ff.st" | head -20 | cut -c1-220
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
