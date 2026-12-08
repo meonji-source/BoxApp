@@ -123,6 +123,11 @@ done
 # application directories exist,.
 mkdir -p /root/.local/share/applications /usr/local/share/applications
 rm -f "$HOME"/.cache/ksycoca6_* 2>/dev/null
+# The launcher starts /usr/lib/firefox/firefox by full path, so /usr/local/bin/firefox (which loads Box's stand-in GPU device) would
+# be skipped. Point the menu entry at the wrapper; the cache below is rebuilt right after.
+if [ -f /usr/share/applications/firefox.desktop ] && grep -q "^Exec=/usr/lib/firefox/firefox" /usr/share/applications/firefox.desktop; then
+  sed -i 's|^Exec=/usr/lib/firefox/firefox|Exec=/usr/local/bin/firefox|' /usr/share/applications/firefox.desktop
+fi
 kbuildsycoca6 --noincremental >/tmp/sycoca.log 2>&1
 foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
