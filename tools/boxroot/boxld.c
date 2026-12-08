@@ -130,7 +130,9 @@ static void open_root(void) {
 struct open_how { u64 flags, mode, resolve; };
 /* open a path (relative to the guest root, no leading slash) inside the guest root */
 static long open_in_root(const char *rel, u64 flags, u64 mode) {
-    struct open_how h = { flags & ~(u64)O_LARGEFILE, mode, RESOLVE_IN_ROOT };
+    flags &= ~(u64)O_LARGEFILE;
+    if (flags & O_PATH) flags &= O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;   /* open() ignores other flags with O_PATH, openat2() refuses them (musl's realpath passes O_NONBLOCK) */
+    struct open_how h = { flags, mode, RESOLVE_IN_ROOT };
     if (!(flags & (O_CREAT | O_TMPFILE_))) h.mode = 0;
     if (!rel[0]) rel = ".";
     long r = s4(N_openat2, rootfd, (long)rel, (long)&h, sizeof h);
