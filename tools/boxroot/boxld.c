@@ -102,6 +102,7 @@ static int rootfd = -1;
 static u32 myuid;
 static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
+static int trace_all;
 static int trace = -1; static char TRACE[400]; static unsigned long traced;
 static char **g_env;                        /* kept so a re-exec without BOX_* in its environment still gets them */
 
@@ -432,9 +433,10 @@ static void on_sigsys(int sig, void *info, void *ctx) {
     u64 *regs = (u64 *)((char *)ctx + 184);                          /* arm64 ucontext: uc_mcontext.regs */
     long a[6]; for (int i = 0; i < 6; i++) a[i] = (long)regs[i];
     long nr = (long)regs[8];
+    if (trace_all && trace >= 0) { const char *tp = path_arg(nr, a); tlog(nr, 0, tp ? tp : "-"); }   /* BOX_TRACE_ALL: every call, before it runs */
     long r = h_syscall(nr, a, ctx);
     regs[0] = (u64)r;
-    if (trace >= 0 && traced < (4UL << 20)) {                        /* debugging aid: failed path calls and every open/exec, to BOX_TRACE */
+    if (trace >= 0 && traced < (64UL << 20)) {                        /* debugging aid: failed path calls and every open/exec, to BOX_TRACE */
         const char *p = path_arg(nr, a);
         if (p && r != -14 && ((r < 0 && !(r == -ENOENT && nr != N_openat && nr != N_execve)) || nr == N_execve))
             tlog(nr, r, p);
@@ -682,6 +684,7 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_BINDS=", 10) == 0) scpy(BINDS, *v + 10, sizeof BINDS);
         else if (sncmp(*v, "BOX_CWD=", 8) == 0) cwd = *v + 8;
         else if (sncmp(*v, "BOX_TRACE=", 10) == 0) scpy(TRACE, *v + 10, sizeof TRACE);
+        else if (sncmp(*v, "BOX_TRACE_ALL=", 14) == 0) trace_all = 1;
     }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
