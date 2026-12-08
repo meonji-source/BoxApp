@@ -149,7 +149,10 @@ jobs:
           B="$PWD/out/libboxld.so"
           $B /bin/sh -c 'apk add --no-cache firefox ttf-dejavu strace >/dev/null 2>&1'
           timeout 60 $B /bin/sh -c "export HOME=/root MOZ_HEADLESS=1; echo hi > /tmp/p.html; strace -f -o /tmp/ff.st -s 120 firefox --headless --screenshot /tmp/s.png file:///tmp/p.html >/dev/null 2>&1" || true
-          k=$(grep -m1 "killed by SIGSYS" "$R/tmp/ff.st" | cut -d' ' -f1); echo "== first killed pid $k"; grep "^$k " "$R/tmp/ff.st" | grep -v "mmap\|mprotect\|munmap" | tail -30 | cut -c1-250
+          echo "== SIGSYS syscalls"; grep -o "si_syscall=[A-Za-z_0-9]*" "$R/tmp/ff.st" | sort | uniq -c | sort -rn | head
+          echo "== seccomp/unshare/clone calls"; grep -n "seccomp\|unshare\|chroot\|CLONE_NEW\|PR_SET_SECCOMP\|PR_SET_NO_NEW" "$R/tmp/ff.st" | head -20 | cut -c1-250
+          echo "== SIGSYS with unusual addr"; grep "SIGSYS {" "$R/tmp/ff.st" | grep -v "si_syscall=__NR_\(getuid\|rt_sigprocmask\|openat\|newfstatat\|statx\|faccessat\|readlinkat\|geteuid\|getgid\|getegid\|fstat\|execve\|rt_sigaction\|connect\|bind\)" | head -10 | cut -c1-250
+          echo "== last 12 SIGSYS lines"; grep -n "SIGSYS {" "$R/tmp/ff.st" | tail -12 | cut -c1-250
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
