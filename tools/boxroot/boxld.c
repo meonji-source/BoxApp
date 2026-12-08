@@ -292,6 +292,7 @@ static long h_syscall(long nr, long *a) {
         if (fd < 0) return fd;
         r = s4(nr, fd, (long)"", a[2], a[3]);
         s1(N_close, fd);
+        if (r == -ENOENT) r = -EINVAL;                               /* the target exists (we opened it) and is not a link; musl's realpath relies on EINVAL */
         return r;
     }
     case N_getcwd: {
