@@ -50,6 +50,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         @JvmStatic private external fun nativeButton(handle: Long, code: Int, pressed: Boolean)
         @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
         @JvmStatic private external fun nativeKey(handle: Long, code: Int, pressed: Boolean)
+        @JvmStatic private external fun nativeRelative(handle: Long, dx: Float, dy: Float)
+        @JvmStatic private external fun nativeLocked(handle: Long): Boolean
 
         // Linux button codes, and the Android button each one stands for.
         private val BUTTONS = listOf(
@@ -231,6 +233,9 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             scaleX = (width.toFloat() / SCALE) / viewW
             scaleY = (height.toFloat() / SCALE) / viewH
             val started = compositor
+            window.decorView.isFocusable = true
+            window.decorView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
+            followPointerLock()
             window.decorView.postDelayed({
                 if (compositor == started && started != 0L)
                     say("Screen ${width}x$height, drawn by " + if (nativeRenderer(started)) "the GPU (OpenGL ES)" else "the CPU (OpenGL ES unavailable)")
@@ -257,6 +262,33 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
             say("ERROR: $e")
         }
+    }
+
+    private var captured = false
+
+    /** A game that locks the pointer (Wayland pointer lock) needs raw mouse movement: capture the mouse while the lock is held. */
+    private fun followPointerLock() {
+        val view = window.decorView
+        if (compositor != 0L) {
+            val want = nativeLocked(compositor)
+            if (want != captured) {
+                captured = want
+                if (want) { view.requestFocus(); view.requestPointerCapture() } else view.releasePointerCapture()
+                note(if (want) "pointer locked by the program: mouse captured" else "pointer released")
+            }
+        }
+        view.postDelayed({ followPointerLock() }, 100)
+    }
+
+    private fun capturedEvent(e: MotionEvent): Boolean {
+        if (compositor == 0L) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> nativeAxis(compositor,
+                e.getAxisValue(MotionEvent.AXIS_HSCROLL) * SCROLL_PIXELS,
+                -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * SCROLL_PIXELS)
+            else -> { nativeRelative(compositor, e.x, e.y); syncButtons(e.buttonState) }
+        }
+        return true
     }
 
     /** What Android delivered, shown at the top so a missing event can be told apart from a client that ignores it. */

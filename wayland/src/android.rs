@@ -75,12 +75,15 @@ enum Input {
     Button(u32, bool),
     Axis(f64, f64),
     Key(u32, bool),
+    Relative(f64, f64),
 }
 
 struct Running {
     stop: Arc<AtomicBool>,
     /// True once the compositor thread is drawing with OpenGL ES (false: the slower CPU fallback).
     gpu: Arc<AtomicBool>,
+    /// True while a client (a game) has locked the pointer: the UI should capture the mouse.
+    locked: Arc<AtomicBool>,
     thread: JoinHandle<()>,
     input: Sender<Input>,
 }
@@ -92,6 +95,7 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
             Input::Button(code, pressed) => server.pointer_button(code, pressed),
             Input::Axis(dx, dy) => server.pointer_axis(dx, dy),
             Input::Key(code, pressed) => server.key(code, pressed),
+            Input::Relative(dx, dy) => server.pointer_relative(dx, dy),
         }
     }
 }
@@ -110,6 +114,8 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
     let stopped = stop.clone();
     let gpu = Arc::new(AtomicBool::new(false));
     let gpu_flag = gpu.clone();
+    let locked = Arc::new(AtomicBool::new(false));
+    let locked_flag = locked.clone();
     let (input, queue) = channel();
     let thread = std::thread::spawn(move || {
         // OpenGL ES must be set up on the thread that draws with it. If that fails, draw on the CPU at the
@@ -144,6 +150,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
                 crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));
             }
             apply(&mut server, &queue);
+            locked_flag.store(server.pointer_locked(), Ordering::Relaxed);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
             if let Err(e) = server.dispatch(wait.min(8)) {
                 crate::log(&format!("dispatch failed, compositor stops: {e}"));
@@ -167,7 +174,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
             }
         }
     });
-    Ok(Running { stop, gpu, thread, input })
+    Ok(Running { stop, gpu, locked, thread, input })
 }
 
 #[no_mangle]
@@ -242,6 +249,22 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeAxis<'local>(_env: JNI
 #[no_mangle]
 pub extern "system" fn Java_dev_box_WaylandActivity_nativeKey<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
     send(handle, Input::Key(code as u32, pressed != 0));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeRelative<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
+    send(handle, Input::Relative(dx as f64, dy as f64));
+}
+
+/// Whether a client has locked the pointer (the UI then captures the mouse and sends relative motion).
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeLocked<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
+    if handle == 0 {
+        return 0;
+    }
+    // SAFETY: as in nativeRenderer.
+    let running = unsafe { &*(handle as *const Running) };
+    running.locked.load(Ordering::Relaxed) as jboolean
 }
 
 /// Whether the compositor is drawing with OpenGL ES (the GPU) rather than the CPU fallback.

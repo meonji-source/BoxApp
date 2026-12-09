@@ -2,11 +2,11 @@
 //! This file has no Android code, so it can be run and tested on any Linux machine.
 
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle, RelativeMotionEvent},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -28,6 +28,8 @@ use smithay::{
             SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
         },
         output::OutputHandler,
+        pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState},
+        relative_pointer::RelativePointerManagerState,
         shell::xdg::{PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState},
         selection::{
             data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
@@ -209,6 +211,10 @@ struct State {
     fullscreen: bool,
     /// Which dma-buf is which hardware buffer (see dmabuf.rs).
     dmabufs: dmabuf::Registry,
+    /// Pointer lock (games capture the mouse): the surface whose lock is active, and the protocol globals.
+    locked: Option<WlSurface>,
+    _constraints: PointerConstraintsState,
+    _relative: RelativePointerManagerState,
 }
 
 #[derive(Default)]
@@ -289,6 +295,9 @@ impl Server {
             shm: ShmState::new::<State>(&dh, vec![]),
             data_device: DataDeviceState::new::<State>(&dh),
             _viewporter: ViewporterState::new::<State>(&dh),
+            locked: None,
+            _constraints: PointerConstraintsState::new::<State>(&dh),
+            _relative: RelativePointerManagerState::new::<State>(&dh),
             display_handle: dh.clone(),
             output: output.clone(),
             scale: scale as i32,
@@ -418,6 +427,9 @@ impl Server {
 
     /// Pointer moved to (x, y) in screen pixels. Sends enter/leave/motion to whichever window is under it.
     pub fn pointer_motion(&mut self, x: f64, y: f64) {
+        if self.state.locked.is_some() {
+            return; // a locked pointer does not move; the mouse reports relative motion instead
+        }
         let (sw, sh) = self.state.size;
         self.state.pointer_pos = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
         if self.marker.is_some() {
@@ -435,6 +447,30 @@ impl Server {
         let pointer = self.state.pointer.clone();
         let time = self.time();
         pointer.motion(&mut self.state, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(&mut self.state);
+        self.state.update_lock();
+    }
+
+    /// True while a client (a game) holds the pointer locked: the UI should then capture the mouse and send `pointer_relative`.
+    pub fn pointer_locked(&self) -> bool {
+        self.state.locked.is_some()
+    }
+
+    /// Mouse movement by (dx, dy) device pixels. Locked: sent to the client as relative motion and the pointer stays put.
+    /// Otherwise it just moves the pointer.
+    pub fn pointer_relative(&mut self, dx: f64, dy: f64) {
+        let scale = self.state.scale.max(1) as f64;
+        if self.state.locked.is_none() {
+            let (x, y) = self.state.pointer_pos;
+            self.pointer_motion(x + dx / scale, y + dy / scale);
+            return;
+        }
+        let (x, y) = self.state.pointer_pos;
+        let focus = self.state.window_at(x, y);
+        let pointer = self.state.pointer.clone();
+        let utime = self.started.elapsed().as_micros() as u64;
+        let delta = (dx / scale, dy / scale);
+        pointer.relative_motion(&mut self.state, focus, &RelativeMotionEvent { delta: delta.into(), delta_unaccel: delta.into(), utime });
         pointer.frame(&mut self.state);
     }
 
@@ -1046,3 +1082,47 @@ delegate_output!(State);
 delegate_seat!(State);
 delegate_data_device!(State);
 delegate_viewporter!(State);
+delegate_pointer_constraints!(State);
+delegate_relative_pointer!(State);
+
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<State>) {
+        self.update_lock();
+    }
+    fn cursor_position_hint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<State>, _location: Point<f64, smithay::utils::Logical>) {}
+}
+
+impl State {
+    /// Keep the pointer lock in step with focus: a lock is active only while its window is under the pointer.
+    fn update_lock(&mut self) {
+        let pointer = self.pointer.clone();
+        let focus = pointer.current_focus();
+        if let Some(held) = self.locked.clone() {
+            let alive = with_pointer_constraint(&held, &pointer, |c| c.is_some_and(|c| c.is_active()));
+            if !alive || focus.as_ref() != Some(&held) {
+                with_pointer_constraint(&held, &pointer, |c| {
+                    if let Some(c) = c {
+                        if c.is_active() {
+                            c.deactivate();
+                        }
+                    }
+                });
+                self.locked = None;
+            }
+        }
+        if self.locked.is_none() {
+            if let Some(surface) = focus {
+                let locked = with_pointer_constraint(&surface, &pointer, |c| match c {
+                    Some(c) if matches!(*c, PointerConstraint::Locked(_)) => {
+                        c.activate();
+                        true
+                    }
+                    _ => false,
+                });
+                if locked {
+                    self.locked = Some(surface);
+                }
+            }
+        }
+    }
+}

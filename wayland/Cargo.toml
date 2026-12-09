@@ -17,3 +17,7 @@ jni = "0.21"
 
 [profile.release]
 strip = true
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
