@@ -174,7 +174,7 @@ jobs:
           export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
           B="$PWD/out/libboxld.so"
           $B /bin/sh -c 'apk add --no-cache alsa-utils alsa-lib >/dev/null 2>&1; aplay --version | head -1; mkfifo /tmp/x.fifo && ls -l /tmp/x.fifo'
-          printf 'pcm.!default {\n  type plug\n  slave { pcm "box_out"\n    rate 48000\n    channels 2\n    format S16_LE\n    buffer_time 40000\n    period_time 10000 }\n}\npcm.box_out {\n  type file\n  slave.pcm "null"\n  file "/tmp/box-audio.pcm"\n  format "raw"\n}\n' > "$R/etc/asound.conf"
+          printf 'pcm.!default {\n  type plug\n  slave { pcm "box_out"\n    rate 48000\n    channels 2\n    format S16_LE }\n}\npcm.box_out {\n  type file\n  slave.pcm "null"\n  file "/tmp/box-audio.pcm"\n  format "raw"\n}\n' > "$R/etc/asound.conf"
           mkfifo "$R/tmp/box-audio.pcm"
           # the reader stands in for the app: it takes whatever the guest plays
           (timeout 40 dd if="$R/tmp/box-audio.pcm" of=/tmp/captured.pcm bs=4096 2>/dev/null) &

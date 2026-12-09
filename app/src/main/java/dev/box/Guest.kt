@@ -49,9 +49,9 @@ object Guest {
         put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
             "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/null}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
         // Sound: ALSA's default device writes raw PCM into a pipe that AudioBridge plays (see AudioBridge.kt).
-        // The null device behind it always reports an empty buffer, so a program would write its whole buffer at once and its audio
-        // clock (which Firefox plays video by) would jump in big steps. A small buffer (40 ms) keeps those steps small.
-        put("etc/asound.conf", "pcm.!default {\n  type plug\n  slave { pcm \"box_out\"\n    rate 48000\n    channels 2\n    format S16_LE\n    buffer_time 40000\n    period_time 10000 }\n}\n" +
+        // The null device behind it always reports an empty buffer, so a program writes its whole buffer at once and its audio clock
+        // (which Firefox plays video by) moves in steps as big as that buffer. Firefox's own default is 100 ms; see user.js below.
+        put("etc/asound.conf", "pcm.!default {\n  type plug\n  slave { pcm \"box_out\"\n    rate 48000\n    channels 2\n    format S16_LE }\n}\n" +
             "pcm.box_out {\n  type file\n  slave.pcm \"null\"\n  file \"/tmp/box-audio.pcm\"\n  format \"raw\"\n}\n", true)
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
@@ -62,6 +62,14 @@ object Guest {
         // Firefox may not trust a GPU without a DRM render node; ask for GPU drawing. Written once, so it can be changed.
         if (File(root, "opt/mesa/lib/libEGL.so.1").exists())
             put("root/.mozilla/firefox/box.default/user.js", "user_pref(\"gfx.webrender.all\", true);\n")
+        // A small audio buffer keeps Firefox's audio clock, and so its video, moving in small steps (see asound.conf above).
+        // Added to an existing user.js too, once, so a value the user changed later stays.
+        File(root, "root/.mozilla/firefox/box.default/user.js").takeIf { it.isFile }?.let { f ->
+            runCatching {
+                val text = f.readText()
+                if (!text.contains("media.cubeb_latency_playback_ms")) f.appendText((if (text.endsWith("\n")) "" else "\n") + "user_pref(\"media.cubeb_latency_playback_ms\", 30);\n")
+            }
+        }
     }
 
     /** Variables for graphical programs. Sourced by login shells, and by interactive ones through ENV. */
