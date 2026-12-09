@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -234,6 +235,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             scaleY = (height.toFloat() / SCALE) / viewH
             val started = compositor
             window.decorView.isFocusable = true
+            // The desktop draws its own pointer; Android's arrow on top of it would be a second one.
+            window.decorView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
             window.decorView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             followPointerLock()
             AudioBridge.start(Guest.rootfs(this))
