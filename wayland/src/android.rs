@@ -108,8 +108,9 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
     crate::set_log(socket.with_file_name("box-wl.log"));
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);
-    // A red ring where the compositor thinks the pointer is: a finger leaves no cursor, and this shows input offsets.
-    server.show_pointer(true);
+    // No marker of our own at the pointer: the desktop (KWin) draws its cursor, and Android's pointer is hidden.
+    // (A red ring used to show where the compositor thought the pointer was, from when a finger left no cursor at all.)
+    server.show_pointer(false);
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     let gpu = Arc::new(AtomicBool::new(false));
