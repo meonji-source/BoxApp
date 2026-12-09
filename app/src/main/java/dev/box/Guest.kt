@@ -50,8 +50,8 @@ object Guest {
             "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/null}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
         // Sound: ALSA's default device writes raw PCM into a pipe that AudioBridge plays (see AudioBridge.kt).
         // The null device behind it always reports an empty buffer, so a program would write its whole buffer at once and its audio
-        // clock (which Firefox plays video by) would jump in big steps. A small buffer (43 ms) keeps those steps small.
-        put("etc/asound.conf", "pcm.!default {\n  type plug\n  slave { pcm \"box_out\"\n    rate 48000\n    channels 2\n    format S16_LE\n    buffer_size 2048\n    period_size 512 }\n}\n" +
+        // clock (which Firefox plays video by) would jump in big steps. A small buffer (40 ms) keeps those steps small.
+        put("etc/asound.conf", "pcm.!default {\n  type plug\n  slave { pcm \"box_out\"\n    rate 48000\n    channels 2\n    format S16_LE\n    buffer_time 40000\n    period_time 10000 }\n}\n" +
             "pcm.box_out {\n  type file\n  slave.pcm \"null\"\n  file \"/tmp/box-audio.pcm\"\n  format \"raw\"\n}\n", true)
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
