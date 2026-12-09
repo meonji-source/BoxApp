@@ -10,7 +10,7 @@ import java.io.FileInputStream
 /**
  * Sound for the guest. Programs in the guest play through ALSA's default device, which /etc/asound.conf points at a named pipe
  * (tmp/box-audio.pcm in the system folder, raw 48 kHz 16-bit stereo). This reads that pipe and plays it with an AudioTrack.
- * The pipe fills up when the reader is slower than real time, which blocks the program's write, so the reader sets the pace.
+ * The pipe is kept tiny so the reader sets the pace: a write blocks until the AudioTrack has played what came before it.
  */
 object AudioBridge {
     private var thread: Thread? = null
@@ -42,6 +42,10 @@ object AudioBridge {
             try {
                 // Opening a pipe for reading waits for a writer; reading returns -1 when the last writer closes, then we wait again.
                 FileInputStream(fifo).use { input ->
+                    // The null device behind ALSA accepts data at any speed, so the pipe is the only thing that holds the program
+                    // back. A deep pipe lets it run seconds ahead of the speakers and then stall in bursts; Firefox follows the
+                    // audio clock for video, so that shows as lag in both. Keep the pipe at one page.
+                    runCatching { Os.fcntlInt(input.fd, 1031 /* F_SETPIPE_SZ */, 4096) }
                     while (true) {
                         val n = input.read(buffer)
                         if (n < 0) break
