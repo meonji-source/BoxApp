@@ -48,11 +48,10 @@ object Guest {
         // Firefox gets Box's stand-in GPU device (libboxgbm), which it needs to share frames with the compositor.
         put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
             "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/null}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
-        // Sound: ALSA's default device writes raw PCM into a pipe that AudioBridge plays (see AudioBridge.kt).
-        // The null device behind it always reports an empty buffer, so a program writes its whole buffer at once and its audio clock
-        // (which Firefox plays video by) moves in steps as big as that buffer. Firefox's own default is 100 ms; see user.js below.
-        put("etc/asound.conf", "pcm.!default {\n  type plug\n  slave { pcm \"box_out\"\n    rate 48000\n    channels 2\n    format S16_LE }\n}\n" +
-            "pcm.box_out {\n  type file\n  slave.pcm \"null\"\n  file \"/tmp/box-audio.pcm\"\n  format \"raw\"\n}\n", true)
+        // Sound: ALSA's default device is libboxalsa, which hands raw PCM to a pipe that AudioBridge plays (see AudioBridge.kt).
+        // It keeps its own time: a write only copies into a ring and the position it reports is what has really been delivered.
+        // (ALSA's file plugin with a null slave blocked the program's write behind a lock that Firefox's audio clock needs.)
+        put("etc/asound.conf", "pcm_type.box {\n  lib \"/nb/libboxalsa.so\"\n}\npcm.!default {\n  type box\n  file \"/tmp/box-audio.pcm\"\n}\n", true)
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
         // Firefox starts without asking questions when a default profile already exists.
@@ -62,12 +61,14 @@ object Guest {
         // Firefox may not trust a GPU without a DRM render node; ask for GPU drawing. Written once, so it can be changed.
         if (File(root, "opt/mesa/lib/libEGL.so.1").exists())
             put("root/.mozilla/firefox/box.default/user.js", "user_pref(\"gfx.webrender.all\", true);\n")
-        // A small audio buffer keeps Firefox's audio clock, and so its video, moving in small steps (see asound.conf above).
-        // Added to an existing user.js too, once, so a value the user changed later stays.
+        // Firefox asks the audio device for a 60 ms buffer (its default is 100 ms). Added to an existing user.js too, once, so a
+        // value the user changed later stays; the 30 ms an earlier version added is raised to 60.
         File(root, "root/.mozilla/firefox/box.default/user.js").takeIf { it.isFile }?.let { f ->
             runCatching {
                 val text = f.readText()
-                if (!text.contains("media.cubeb_latency_playback_ms")) f.appendText((if (text.endsWith("\n")) "" else "\n") + "user_pref(\"media.cubeb_latency_playback_ms\", 30);\n")
+                val key = "user_pref(\"media.cubeb_latency_playback_ms\", "
+                if (!text.contains("media.cubeb_latency_playback_ms")) f.appendText((if (text.endsWith("\n")) "" else "\n") + key + "60);\n")
+                else if (text.contains(key + "30);")) f.writeText(text.replace(key + "30);", key + "60);"))
             }
         }
     }

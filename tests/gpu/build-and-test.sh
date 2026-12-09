@@ -15,10 +15,11 @@ gcc -O2 -Wall -I/tmp tests/gpu/egl_dmabuf.c -o out/libgputest_egldmabuf.so -lvul
 gcc -O2 -Wall tests/gpu/gbm_dmabuf.c -o out/libgputest_gbm.so -lEGL -lGLESv2 -ldl
 gcc -O2 -Wall tests/gpu/gbm_send.c -o out/libgputest_gbmsend.so -lEGL -lGLESv2 -ldl
 sh tools/boxgbm/build.sh "$PWD" out/libboxgbm.so
+sh tools/boxalsa/build.sh "$PWD" out/libboxalsa.so
 sh tools/boxfs/build.sh "$PWD" out/libboxfs.so
 sh tools/boxlogin1/build.sh "$PWD" out/libboxlogin1.so
 sh tools/boxroot/build.sh "$PWD" out/libboxld.so
-chmod 755 out/libboxld.so out/libboxgbm.so out/libboxfs.so out/libboxlogin1.so out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_egldmabuf.so out/libgputest_gbm.so out/libgputest_gbmsend.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
+chmod 755 out/libboxld.so out/libboxgbm.so out/libboxalsa.so out/libboxfs.so out/libboxlogin1.so out/libgputest_ahbclient.so out/libgputest_dmabuf.so out/libgputest_dmaheap.so out/libgputest_egldmabuf.so out/libgputest_gbm.so out/libgputest_gbmsend.so out/libgputest_vk.so out/libgputest_gl.so out/libgputest_sigdump.so
 export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
 out/libgputest_vk.so
 LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink out/libgputest_gl.so
