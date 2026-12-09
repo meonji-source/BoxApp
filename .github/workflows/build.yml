@@ -179,7 +179,7 @@ jobs:
           # the reader stands in for the app: it takes whatever the guest plays
           (timeout 40 dd if="$R/tmp/box-audio.pcm" of=/tmp/captured.pcm bs=4096 2>/dev/null) &
           sleep 1
-          time $B /bin/sh -c 'timeout 30 aplay -v -D default -f S16_LE -r 44100 -c 2 -d 2 /dev/zero 2>&1 | grep -i "buffer_size\|period_size\|Rate"; echo aplay exit $?'
+          time $B /bin/sh -c 'timeout 30 aplay -v -D default -f S16_LE -r 44100 -c 2 -d 2 /dev/zero >/tmp/aplay.txt 2>&1; echo aplay exit $?; grep -i "buffer_size\|period_size\|rate\|error\|ALSA lib" /tmp/aplay.txt | head -20'
           sleep 1; kill %1 2>/dev/null || true; pkill dd || true
           ls -l /tmp/captured.pcm
           test "$(stat -c %s /tmp/captured.pcm)" -ge 300000
