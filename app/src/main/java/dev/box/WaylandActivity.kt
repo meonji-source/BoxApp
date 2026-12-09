@@ -236,6 +236,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             window.decorView.isFocusable = true
             window.decorView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             followPointerLock()
+            AudioBridge.start(Guest.rootfs(this))
             window.decorView.postDelayed({
                 if (compositor == started && started != 0L)
                     say("Screen ${width}x$height, drawn by " + if (nativeRenderer(started)) "the GPU (OpenGL ES)" else "the CPU (OpenGL ES unavailable)")
