@@ -455,7 +455,9 @@ impl Server {
             .chain(self.state.cursor.as_ref().filter(|c| c.content.has_content() && self.state.locked.is_none()).map(|c| {
                 let (x, y) = self.state.pointer_pos;
                 let k = &c.content;
-                SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: k.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial, f.alpha)) }
+                // Read live: the client can change the hotspot with set_cursor without committing again.
+                let hot = with_states(&c.surface, |st| st.data_map.get::<CursorImageSurfaceData>().map(|d| { let h = d.lock().unwrap().hotspot; (h.x, h.y) })).unwrap_or(c.hotspot);
+                SceneWindow { id: k.id, generation: k.generation, x: x as isize - hot.0 as isize, y: y as isize - hot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: k.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial, f.alpha)) }
             }))
             .chain(self.state.named.as_ref().filter(|_| self.state.locked.is_none()).map(|n| {
                 let (x, y) = self.state.pointer_pos;
@@ -1137,6 +1139,17 @@ impl SeatHandler for State {
                     let id = self.next_window_id;
                     self.next_window_id += 1;
                     self.cursor = Some(Cursor { surface, content: Content::new(id), hotspot: (0, 0) });
+                }
+                if let Some(c) = self.cursor.as_ref() {
+                    let hot = with_states(&c.surface, |st| st.data_map.get::<CursorImageSurfaceData>().map(|d| { let h = d.lock().unwrap().hotspot; (h.x, h.y) }));
+                    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+                    let line = format!("cursor surface: size {}x{} (buffer {}x{}), hotspot {:?}", c.content.width, c.content.height, c.content.px_width, c.content.px_height, hot);
+                    if let Ok(mut last) = LAST.lock() {
+                        if *last != line {
+                            log(&line);
+                            *last = line;
+                        }
+                    }
                 }
             }
             CursorImageStatus::Named(icon) => {
