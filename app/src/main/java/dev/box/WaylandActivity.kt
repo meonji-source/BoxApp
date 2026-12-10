@@ -253,9 +253,20 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             val started = compositor
             runtimeDir = dir
             outW = width; outH = height; outHz = (display?.refreshRate ?: 60f)
+            // Android keeps an app at a lower rate unless it asks: ask for the panel's fastest mode at its own size.
+            runCatching {
+                val cur = display?.mode
+                val best = display?.supportedModes?.filter { cur != null && it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                    ?.maxByOrNull { it.refreshRate }
+                if (best != null) {
+                    outHz = best.refreshRate
+                    window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+                }
+            }
             publishModes()
             // Start at the panel's own refresh rate (the compositor begins at 60 Hz).
             nativeSetOutput(started, width, height, outHz)
+            hintFrameRate(outHz)
             window.decorView.isFocusable = true
             // The desktop draws its own pointer; Android's arrow on top of it would be a second one.
             window.decorView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
@@ -344,6 +355,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    /** Tells Android the rate this surface is meant to run at (API 30+), on top of the preferred display mode. */
+    private fun hintFrameRate(hz: Float) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) runCatching { surfaceHolder?.surface?.setFrameRate(hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+    }
+
     private fun checkDisplayRequest() {
         val dir = runtimeDir ?: return
         val f = File(dir, "box-request")
@@ -369,6 +385,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             scaleX = (w.toFloat() / SCALE) / viewW
             scaleY = (h.toFloat() / SCALE) / viewH
             nativeSetOutput(compositor, w, h, hz.toFloat())
+            hintFrameRate(hz.toFloat())
             publishModes()
             say("Display: ${w}x$h at $hz Hz")
         }
