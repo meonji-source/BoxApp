@@ -96,7 +96,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         }
         setContentView(FrameLayout(this).apply {
             // Captured mouse events go to whichever view has focus: keep the focus on this root, never on a child.
-            rootView = this
+            deskRoot = this
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             isFocusable = true; isFocusableInTouchMode = true
             addView(screen)
@@ -253,7 +253,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             // The desktop draws its own pointer; Android's arrow on top of it would be a second one.
             window.decorView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
             window.decorView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
-            rootView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
+            deskRoot.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             followPointerLock()
             AudioBridge.start(Guest.rootfs(this))
             window.decorView.postDelayed({
@@ -285,7 +285,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private var captured = false
-    private lateinit var rootView: FrameLayout
+    private lateinit var deskRoot: FrameLayout
     private var capturedEvents = 0
 
     /**
@@ -296,8 +296,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun followPointerLock() {
         val view = window.decorView
         if (compositor != 0L && hasWindowFocus()) {
-            if (!rootView.isFocused) rootView.requestFocus()
-            if (!rootView.hasPointerCapture()) rootView.requestPointerCapture()
+            if (!deskRoot.isFocused) deskRoot.requestFocus()
+            if (!deskRoot.hasPointerCapture()) deskRoot.requestPointerCapture()
             val locked = nativeLocked(compositor)
             if (locked != captured) {
                 captured = locked
