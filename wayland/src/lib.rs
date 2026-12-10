@@ -1,12 +1,13 @@
 //! Box's Wayland compositor. Step 1: software (wl_shm) clients only, no input.
 //! This file has no Android code, so it can be run and tested on any Linux machine.
 
+use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_cursor_shape, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
-        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, PointerHandle, RelativeMotionEvent},
+        pointer::{CursorIcon, AxisFrame, ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, PointerHandle, RelativeMotionEvent},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -45,6 +46,7 @@ mod android;
 mod gl;
 mod dmabuf;
 mod hw;
+mod xcursor;
 
 const BACKGROUND: u32 = rgba(30, 34, 46);
 /// The same colour for the GPU renderer.
@@ -58,6 +60,32 @@ const fn rgba(r: u8, g: u8, b: u8) -> u32 {
 /// Like `rgba`, with the alpha of a premultiplied Argb8888 pixel.
 const fn rgba_a(r: u8, g: u8, b: u8, a: u8) -> u32 {
     u32::from_le_bytes([r, g, b, a])
+}
+
+/// A pointer shape the client asked for by name (wp_cursor_shape): drawn from the theme, animated by time.
+struct Named {
+    frames: Arc<Vec<xcursor::Frame>>,
+    id: u64,
+    started: Instant,
+    shown: usize,
+}
+
+impl Named {
+    fn frame_index(&self) -> usize {
+        let total: u32 = self.frames.iter().map(|f| f.delay_ms.max(1)).sum();
+        if self.frames.len() < 2 || total == 0 {
+            return 0;
+        }
+        let mut t = (self.started.elapsed().as_millis() as u32) % total;
+        for (i, f) in self.frames.iter().enumerate() {
+            let d = f.delay_ms.max(1);
+            if t < d {
+                return i;
+            }
+            t -= d;
+        }
+        0
+    }
 }
 
 /// The pointer picture a client set with wl_pointer.set_cursor, and which pixel of it is the pointer's tip.
@@ -211,6 +239,10 @@ struct State {
     pointer_pos: (f64, f64),
     /// The picture a client (KWin, for the nested desktop) asked to show as the pointer.
     cursor: Option<Cursor>,
+    named: Option<Named>,
+    theme: xcursor::Theme,
+    theme_cache: std::collections::HashMap<&'static str, Option<Arc<Vec<xcursor::Frame>>>>,
+    _cursor_shape: smithay::wayland::cursor_shape::CursorShapeManagerState,
     grab: Option<Grab>,
     /// Where the pointer was when a button was last pressed (what a move or resize starts from).
     press_pos: (f64, f64),
@@ -318,6 +350,10 @@ impl Server {
             size: (width, height),
             pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
             cursor: None,
+            named: None,
+            theme: xcursor::Theme::new(socket_path.ancestors().nth(3).unwrap_or(Path::new("/"))),
+            theme_cache: Default::default(),
+            _cursor_shape: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<State>(&dh),
             grab: None,
             press_pos: (width as f64 / 2.0, height as f64 / 2.0),
             dirty: true,
@@ -369,6 +405,13 @@ impl Server {
                 self.state.dirty = true;
             }
         }
+        if let Some(n) = self.state.named.as_mut() {
+            let i = n.frame_index();
+            if i != n.shown {
+                n.shown = i;
+                self.state.dirty = true;
+            }
+        }
         let changed = self.state.dirty || before != self.state.windows.len();
         self.state.dirty = false;
         let time = self.started.elapsed().as_millis() as u32;
@@ -413,6 +456,12 @@ impl Server {
                 let (x, y) = self.state.pointer_pos;
                 let k = &c.content;
                 SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: k.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial, f.alpha)) }
+            }))
+            .chain(self.state.named.as_ref().filter(|_| self.state.locked.is_none()).map(|n| {
+                let (x, y) = self.state.pointer_pos;
+                let scale = self.state.scale.max(1) as usize;
+                let f = &n.frames[n.frame_index()];
+                SceneWindow { id: n.id, generation: n.frame_index() as u64, x: x as isize - f.xhot as isize / scale as isize, y: y as isize - f.yhot as isize / scale as isize, width: f.width / scale, height: f.height / scale, px_width: f.width, px_height: f.height, pixels: &f.pixels, hw: None }
             }))
             .collect()
     }
@@ -1082,13 +1131,21 @@ impl SeatHandler for State {
     fn cursor_image(&mut self, _seat: &Seat<State>, image: CursorImageStatus) {
         match image {
             CursorImageStatus::Surface(surface) => {
+                self.named = None;
                 if self.cursor.as_ref().is_none_or(|c| c.surface != surface) {
                     let id = self.next_window_id;
                     self.next_window_id += 1;
                     self.cursor = Some(Cursor { surface, content: Content::new(id), hotspot: (0, 0) });
                 }
             }
-            _ => self.cursor = None,
+            CursorImageStatus::Named(icon) => {
+                self.cursor = None;
+                self.set_named(icon);
+            }
+            CursorImageStatus::Hidden => {
+                self.cursor = None;
+                self.named = None;
+            }
         }
         self.dirty = true;
     }
@@ -1138,7 +1195,27 @@ impl PointerConstraintsHandler for State {
     fn cursor_position_hint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<State>, _location: Point<f64, smithay::utils::Logical>) {}
 }
 
+impl TabletSeatHandler for State {}
+delegate_cursor_shape!(State);
+
 impl State {
+    /// Show a pointer shape by name, from the theme in the guest (nothing if the theme lacks it).
+    fn set_named(&mut self, icon: CursorIcon) {
+        let key = icon.name();
+        if !self.theme_cache.contains_key(key) {
+            let mut names = vec![key];
+            names.extend_from_slice(icon.alt_names());
+            let frames = self.theme.load(&names, 24 * self.scale.max(1) as u32);
+            log(&format!("cursor shape {key}: {}", match &frames { Some(f) => format!("{} frame(s), {}x{}", f.len(), f[0].width, f[0].height), None => "not in the theme".into() }));
+            self.theme_cache.insert(key, frames);
+        }
+        self.named = self.theme_cache.get(key).cloned().flatten().map(|frames| {
+            let id = self.next_window_id;
+            self.next_window_id += 1;
+            Named { frames, id, started: Instant::now(), shown: 0 }
+        });
+    }
+
     /// Keep the pointer lock in step with focus: a lock is active only while its window is under the pointer.
     fn update_lock(&mut self) {
         let pointer = self.pointer.clone();
