@@ -280,15 +280,19 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     private var captured = false
 
-    /** A game that locks the pointer (Wayland pointer lock) needs raw mouse movement: capture the mouse while the lock is held. */
+    /**
+     * The mouse always belongs to the desktop: Android's pointer capture hands over raw movement only, so the Android
+     * pointer never reaches a screen edge (no edge gestures) and Box moves KWin's cursor itself. Capture is dropped when
+     * the window loses focus, so it is asked for again whenever it is missing.
+     */
     private fun followPointerLock() {
         val view = window.decorView
-        if (compositor != 0L) {
-            val want = nativeLocked(compositor)
-            if (want != captured) {
-                captured = want
-                if (want) { view.requestFocus(); view.requestPointerCapture() } else view.releasePointerCapture()
-                note(if (want) "pointer locked by the program: mouse captured" else "pointer released")
+        if (compositor != 0L && hasWindowFocus()) {
+            if (!view.hasPointerCapture()) { view.requestFocus(); view.requestPointerCapture() }
+            val locked = nativeLocked(compositor)
+            if (locked != captured) {
+                captured = locked
+                note(if (locked) "pointer locked by the program" else "pointer lock released")
             }
         }
         view.postDelayed({ followPointerLock() }, 100)
