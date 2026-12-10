@@ -103,7 +103,17 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             }
             addView(diagButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
         })
-        say("Back is sent to the desktop as Esc; press Back twice quickly to close. Mouse and keyboard work; a finger acts as a left-click.")
+        // The debug overlay is Android UI on top of the desktop: it would hide part of the screen and take the mouse there.
+        // It stays out of the way until Ctrl+Alt+D (or three fingers are not needed: a key is enough).
+        setOverlay(false)
+        say("Back is sent to the desktop as Esc; press Back twice quickly to close. Ctrl+Alt+D hides this overlay.")
+    }
+
+    private var overlayOn = false
+    private fun setOverlay(on: Boolean) {
+        overlayOn = on
+        val v = if (on) View.VISIBLE else View.GONE
+        inputInfo.visibility = v; messages.visibility = v; diagButton.visibility = v
     }
 
     /** Full-screen without the status or navigation bar; a swipe from the edge shows them for a moment only. */
@@ -358,6 +368,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
                 nativeKey(compositor, 1, true)   // KEY_ESC
                 nativeKey(compositor, 1, false)
             }
+            return true
+        }
+        // Ctrl+Alt+D shows or hides the debug overlay (never sent to the desktop).
+        if (e.keyCode == KeyEvent.KEYCODE_D && e.isCtrlPressed && e.isAltPressed) {
+            if (e.action == KeyEvent.ACTION_UP) setOverlay(!overlayOn)
             return true
         }
         // scanCode is the Linux key code for physical keyboards (0 for on-screen keyboards, handled later).
