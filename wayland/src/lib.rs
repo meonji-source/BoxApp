@@ -6,7 +6,7 @@ use smithay::{
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle, RelativeMotionEvent},
+        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, PointerHandle, RelativeMotionEvent},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -58,6 +58,13 @@ const fn rgba(r: u8, g: u8, b: u8) -> u32 {
 /// Like `rgba`, with the alpha of a premultiplied Argb8888 pixel.
 const fn rgba_a(r: u8, g: u8, b: u8, a: u8) -> u32 {
     u32::from_le_bytes([r, g, b, a])
+}
+
+/// The pointer picture a client set with wl_pointer.set_cursor, and which pixel of it is the pointer's tip.
+struct Cursor {
+    surface: WlSurface,
+    content: Content,
+    hotspot: (i32, i32),
 }
 
 /// What one surface shows: its size, and either its pixels or a hardware buffer.
@@ -202,6 +209,8 @@ struct State {
     frame_callbacks: Vec<wl_callback::WlCallback>,
     size: (usize, usize),
     pointer_pos: (f64, f64),
+    /// The picture a client (KWin, for the nested desktop) asked to show as the pointer.
+    cursor: Option<Cursor>,
     grab: Option<Grab>,
     /// Where the pointer was when a button was last pressed (what a move or resize starts from).
     press_pos: (f64, f64),
@@ -308,6 +317,7 @@ impl Server {
             frame_callbacks: Vec::new(),
             size: (width, height),
             pointer_pos: (width as f64 / 2.0, height as f64 / 2.0),
+            cursor: None,
             grab: None,
             press_pos: (width as f64 / 2.0, height as f64 / 2.0),
             dirty: true,
@@ -398,6 +408,12 @@ impl Server {
             .chain(self.marker.as_ref().map(|px| {
                 let (x, y) = self.state.pointer_pos;
                 SceneWindow { id: u64::MAX, generation: 0, x: x as isize - 12, y: y as isize - 12, width: 25, height: 25, px_width: 25, px_height: 25, pixels: px, hw: None }
+            }))
+            .chain(self.state.cursor.as_ref().filter(|c| c.content.has_content() && self.state.locked.is_none()).map(|c| {
+                // The picture a client (KWin) chose for the pointer, drawn on top, its tip at the pointer position.
+                let (x, y) = self.state.pointer_pos;
+                let k = &c.content;
+                SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: None }
             }))
             .collect()
     }
@@ -867,8 +883,23 @@ impl CompositorHandler for State {
             }
         }
 
+        if let Some(cursor) = self.cursor.as_mut().filter(|c| &c.surface == surface) {
+            match buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) => cursor.content.attach(&buffer, buffer_scale),
+                Some(BufferAssignment::Removed) => cursor.content.detach(),
+                None => {}
+            }
+            cursor.hotspot = with_states(surface, |states| {
+                states.data_map.get::<CursorImageSurfaceData>().map(|d| {
+                    let h = d.lock().unwrap().hotspot;
+                    (h.x, h.y)
+                }).unwrap_or((0, 0))
+            });
+            self.dirty = true;
+            return;
+        }
         let Some(window) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &root || w.popups.iter().any(|p| p.popup.wl_surface() == &root)) else {
-            // Cursor images and other surfaces we do not draw yet: let the client reuse the buffer.
+            // Other surfaces we do not draw yet: let the client reuse the buffer.
             if let Some(BufferAssignment::NewBuffer(buffer)) = buffer {
                 buffer.release();
             }
@@ -1048,6 +1079,21 @@ impl SeatHandler for State {
     }
 
     // The clipboard follows the keyboard: the focused window's client may read the selection.
+    // The pointer picture: a client sets a surface to show (or hides it). Its pixels arrive with its commits.
+    fn cursor_image(&mut self, _seat: &Seat<State>, image: CursorImageStatus) {
+        match image {
+            CursorImageStatus::Surface(surface) => {
+                if self.cursor.as_ref().is_none_or(|c| c.surface != surface) {
+                    let id = self.next_window_id;
+                    self.next_window_id += 1;
+                    self.cursor = Some(Cursor { surface, content: Content::new(id), hotspot: (0, 0) });
+                }
+            }
+            _ => self.cursor = None,
+        }
+        self.dirty = true;
+    }
+
     fn focus_changed(&mut self, seat: &Seat<State>, focused: Option<&WlSurface>) {
         set_data_device_focus(&self.display_handle, seat, focused.and_then(|surface| surface.client()));
     }
@@ -1086,7 +1132,8 @@ delegate_pointer_constraints!(State);
 delegate_relative_pointer!(State);
 
 impl PointerConstraintsHandler for State {
-    fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<State>) {
+    fn new_constraint(&mut self, surface: &WlSurface, _pointer: &PointerHandle<State>) {
+        log(&format!("pointer constraint requested by {:?}; pointer focus is {}", surface.id(), if self.pointer.current_focus().as_ref() == Some(surface) { "that surface" } else { "another surface or none" }));
         self.update_lock();
     }
     fn cursor_position_hint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<State>, _location: Point<f64, smithay::utils::Logical>) {}
@@ -1108,6 +1155,7 @@ impl State {
                     }
                 });
                 self.locked = None;
+                log(&format!("pointer lock released (alive: {alive})"));
             }
         }
         if self.locked.is_none() {
@@ -1120,6 +1168,7 @@ impl State {
                     _ => false,
                 });
                 if locked {
+                    log("pointer lock active");
                     self.locked = Some(surface);
                 }
             }
