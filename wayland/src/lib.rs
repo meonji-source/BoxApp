@@ -413,7 +413,7 @@ impl Server {
                 // The picture a client (KWin) chose for the pointer, drawn on top, its tip at the pointer position.
                 let (x, y) = self.state.pointer_pos;
                 let k = &c.content;
-                SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: None }
+                SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: k.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial)) }
             }))
             .collect()
     }

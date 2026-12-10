@@ -286,6 +286,9 @@ impl Gl {
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                     continue;
                 }
+                if window.pixels.len() < window.px_width * window.px_height * 4 || window.px_width == 0 || window.px_height == 0 {
+                    continue; // nothing to upload; never hand the driver a short buffer
+                }
                 glUniform1f(self.swap, 0.0);
                 glUniform1f(self.opaque, 0.0);
                 let texture = self.textures.entry(window.id).or_insert_with(|| {
