@@ -16,6 +16,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -94,6 +95,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             setPadding(dp(12), dp(8), dp(12), dp(8)); text = "Input: move the mouse or press a key"
         }
         setContentView(FrameLayout(this).apply {
+            // Captured mouse events go to whichever view has focus: keep the focus on this root, never on a child.
+            rootView = this
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isFocusable = true; isFocusableInTouchMode = true
             addView(screen)
             addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -248,6 +253,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             // The desktop draws its own pointer; Android's arrow on top of it would be a second one.
             window.decorView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
             window.decorView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
+            rootView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             followPointerLock()
             AudioBridge.start(Guest.rootfs(this))
             window.decorView.postDelayed({
@@ -279,6 +285,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private var captured = false
+    private lateinit var rootView: FrameLayout
     private var capturedEvents = 0
 
     /**
@@ -289,7 +296,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun followPointerLock() {
         val view = window.decorView
         if (compositor != 0L && hasWindowFocus()) {
-            if (!view.hasPointerCapture()) { view.requestFocus(); view.requestPointerCapture() }
+            if (!rootView.isFocused) rootView.requestFocus()
+            if (!rootView.hasPointerCapture()) rootView.requestPointerCapture()
             val locked = nativeLocked(compositor)
             if (locked != captured) {
                 captured = locked
