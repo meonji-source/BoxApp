@@ -254,6 +254,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             runtimeDir = dir
             outW = width; outH = height; outHz = (display?.refreshRate ?: 60f)
             publishModes()
+            // Start at the panel's own refresh rate (the compositor begins at 60 Hz).
+            nativeSetOutput(started, width, height, outHz)
             window.decorView.isFocusable = true
             // The desktop draws its own pointer; Android's arrow on top of it would be a second one.
             window.decorView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
