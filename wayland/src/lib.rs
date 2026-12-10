@@ -496,7 +496,8 @@ impl Server {
         }
         let (sw, sh) = self.state.size;
         self.state.pointer_pos = (x.clamp(0.0, sw as f64 - 1.0), y.clamp(0.0, sh as f64 - 1.0));
-        if self.marker.is_some() {
+        // The pointer picture is drawn by us, so it must be redrawn wherever it moves.
+        if self.marker.is_some() || self.state.cursor.is_some() || self.state.named.is_some() {
             self.state.dirty = true;
         }
         if self.state.drag() {
