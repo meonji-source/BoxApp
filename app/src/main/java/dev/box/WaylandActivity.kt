@@ -54,6 +54,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         @JvmStatic private external fun nativeKey(handle: Long, code: Int, pressed: Boolean)
         @JvmStatic private external fun nativeRelative(handle: Long, dx: Float, dy: Float)
         @JvmStatic private external fun nativeLocked(handle: Long): Boolean
+        @JvmStatic private external fun nativeSetOutput(handle: Long, width: Int, height: Int, hz: Float)
 
         // Linux button codes, and the Android button each one stands for.
         private val BUTTONS = listOf(
@@ -228,6 +229,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) {}
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceHolder = holder
         if (compositor != 0L) return
         // Draw fewer pixels than the panel has: the surface is given a smaller fixed size, which makes this callback run again.
         val viewW = window.decorView.width.takeIf { it > 0 } ?: width
@@ -249,6 +251,9 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             scaleX = (width.toFloat() / SCALE) / viewW
             scaleY = (height.toFloat() / SCALE) / viewH
             val started = compositor
+            runtimeDir = dir
+            outW = width; outH = height; outHz = (display?.refreshRate ?: 60f)
+            publishModes()
             window.decorView.isFocusable = true
             // The desktop draws its own pointer; Android's arrow on top of it would be a second one.
             window.decorView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
@@ -285,6 +290,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private var captured = false
+    private var surfaceHolder: SurfaceHolder? = null
+    private var runtimeDir: File? = null
+    private var outW = 0
+    private var outH = 0
+    private var outHz = 60f
     private lateinit var deskRoot: FrameLayout
     private var capturedEvents = 0
 
@@ -295,6 +305,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
      */
     private fun followPointerLock() {
         val view = window.decorView
+        if (compositor != 0L) checkDisplayRequest()
         if (compositor != 0L && hasWindowFocus()) {
             if (!deskRoot.isFocused) deskRoot.requestFocus()
             if (!deskRoot.hasPointerCapture()) deskRoot.requestPointerCapture()
@@ -305,6 +316,60 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         view.postDelayed({ followPointerLock() }, 100)
+    }
+
+    // ---- display settings: the guest tool box-display (assets/box/display.sh) asks for a resolution and refresh rate ----
+
+    private fun nativeSize(): Pair<Int, Int> {
+        val m = display?.mode
+        return if (m != null) maxOf(m.physicalWidth, m.physicalHeight) to minOf(m.physicalWidth, m.physicalHeight) else outW to outH
+    }
+
+    /** Writes what the screen can do where the guest can read it: resolutions (the panel's, and fractions of it) and refresh rates. */
+    private fun publishModes() {
+        val dir = runtimeDir ?: return
+        runCatching {
+            val (nw, nh) = nativeSize()
+            val landscape = outW >= outH
+            val res = listOf(1.0, 0.9, 0.8, 0.75, 2.0 / 3, 0.6, 0.5).map { f ->
+                var w = (nw * f / 8).toInt() * 8; var h = (nh * f / 2).toInt() * 2
+                if (!landscape) { val t = w; w = h; h = t }
+                "${w}x$h"
+            }.distinct()
+            val hz = (display?.supportedModes ?: emptyArray()).filter { it.physicalWidth * it.physicalHeight == nw * nh }
+                .map { Math.round(it.refreshRate) }.distinct().sorted().ifEmpty { listOf(Math.round(outHz)) }
+            File(dir, "box-modes").writeText("current ${outW}x$outH@${Math.round(outHz)}\n" + res.joinToString("") { "res $it\n" } + hz.joinToString("") { "hz $it\n" })
+        }
+    }
+
+    private fun checkDisplayRequest() {
+        val dir = runtimeDir ?: return
+        val f = File(dir, "box-request")
+        if (!f.exists()) return
+        val text = runCatching { f.readText().trim() }.getOrDefault("")
+        runCatching { f.delete() }
+        val m = Regex("(\\d+)x(\\d+)@(\\d+)").matchEntire(text) ?: return
+        val (w, h, hz) = m.destructured.toList().map { it.toInt() }
+        if (w < 320 || h < 240 || w > 8192 || h > 8192) return
+        runOnUiThread {
+            // The refresh rate is the panel's: pick its display mode (same size as now, closest rate).
+            runCatching {
+                val cur = display?.mode
+                val best = display?.supportedModes?.filter { cur != null && it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                    ?.minByOrNull { Math.abs(it.refreshRate - hz) }
+                if (best != null) window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            }
+            // The resolution is what Box draws: a fixed-size surface that Android scales to the panel.
+            surfaceHolder?.setFixedSize(w, h)
+            outW = w; outH = h; outHz = hz.toFloat()
+            val viewW = window.decorView.width.takeIf { it > 0 } ?: w
+            val viewH = window.decorView.height.takeIf { it > 0 } ?: h
+            scaleX = (w.toFloat() / SCALE) / viewW
+            scaleY = (h.toFloat() / SCALE) / viewH
+            nativeSetOutput(compositor, w, h, hz.toFloat())
+            publishModes()
+            say("Display: ${w}x$h at $hz Hz")
+        }
     }
 
     private fun capturedEvent(e: MotionEvent): Boolean {
@@ -318,7 +383,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
                 var dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
                 var dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
                 if (dx == 0f && dy == 0f && e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) { dx = e.x; dy = e.y }
-                if (dx != 0f || dy != 0f) nativeRelative(compositor, dx, dy)
+                // Panel pixels to drawn pixels: the same hand movement crosses the screen at any resolution.
+                if (dx != 0f || dy != 0f) nativeRelative(compositor, dx * scaleX * SCALE, dy * scaleY * SCALE)
                 syncButtons(e.buttonState)
                 capturedEvents++
                 if (capturedEvents % 20 == 1) note("captured mouse: $capturedEvents events, last move $dx,$dy")

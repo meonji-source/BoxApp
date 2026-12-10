@@ -44,6 +44,10 @@ object Guest {
         put("etc/shells", "/bin/sh\n/bin/ash\n")
         put("etc/box/env.sh", ENV_SH, true)
         runCatching { put("usr/local/bin/start-kde", c.assets.open("box/start-kde.sh").bufferedReader().use { it.readText() }, true) }
+        runCatching { put("usr/local/bin/box-display", c.assets.open("box/display.sh").bufferedReader().use { it.readText() }, true) }
+        // Shows up in the application launcher as "Display (Box)".
+        put("usr/share/applications/box-display.desktop",
+            "[Desktop Entry]\nType=Application\nName=Display (Box)\nComment=Resolution and refresh rate\nExec=/usr/local/bin/box-display\nIcon=preferences-desktop-display\nTerminal=false\nCategories=Settings;\n", true)
         runCatching { put("usr/local/bin/box-diag", c.assets.open("box/diag.sh").bufferedReader().use { it.readText() }, true) }
         // Firefox gets Box's stand-in GPU device (libboxgbm), which it needs to share frames with the compositor.
         put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +

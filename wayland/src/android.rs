@@ -76,6 +76,8 @@ enum Input {
     Axis(f64, f64),
     Key(u32, bool),
     Relative(f64, f64),
+    /// New resolution (real pixels) and refresh rate (millihertz).
+    Output(usize, usize, i32),
 }
 
 struct Running {
@@ -88,7 +90,9 @@ struct Running {
     input: Sender<Input>,
 }
 
-fn apply(server: &mut Server, queue: &Receiver<Input>) {
+/// Applies queued input; returns a new refresh rate (millihertz) if the output changed.
+fn apply(server: &mut Server, queue: &Receiver<Input>) -> Option<i32> {
+    let mut refresh = None;
     while let Ok(event) = queue.try_recv() {
         match event {
             Input::Motion(x, y) => server.pointer_motion(x, y),
@@ -96,8 +100,13 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) {
             Input::Axis(dx, dy) => server.pointer_axis(dx, dy),
             Input::Key(code, pressed) => server.key(code, pressed),
             Input::Relative(dx, dy) => server.pointer_relative(dx, dy),
+            Input::Output(w, h, mhz) => {
+                server.set_output(w, h, mhz);
+                refresh = Some(mhz);
+            }
         }
     }
+    refresh
 }
 
 /// `width` x `height` are the surface's real pixels; clients see a screen `scale` times smaller and
@@ -132,7 +141,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
             // SAFETY: valid window; the system scales buffers of this size up to the surface.
             unsafe { ANativeWindow_setBuffersGeometry(window.0, logical_w as i32, logical_h as i32, RGBA_8888) };
         }
-        let frame_time = Duration::from_millis(16);
+        let mut frame_time = Duration::from_millis(16);
         let mut next = Instant::now();
         let mut last_turn = Instant::now();
         let mut reported = Instant::now();
@@ -150,7 +159,9 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
                 let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
                 crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));
             }
-            apply(&mut server, &queue);
+            if let Some(mhz) = apply(&mut server, &queue) {
+                frame_time = Duration::from_micros((1_000_000_000u64 / mhz.max(1000) as u64).max(4000));
+            }
             locked_flag.store(server.pointer_locked(), Ordering::Relaxed);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
             if let Err(e) = server.dispatch(wait.min(8)) {
@@ -229,6 +240,14 @@ fn send(handle: jlong, event: Input) {
         // SAFETY: `handle` came from nativeStart and stays valid until nativeStop, which runs on this same (UI) thread.
         let running = unsafe { &*(handle as *const Running) };
         let _ = running.input.send(event);
+    }
+}
+
+/// Change the screen's resolution (real pixels) and refresh rate (Hz) while the desktop runs.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeSetOutput<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, width: jint, height: jint, hz: f32) {
+    if width > 0 && height > 0 {
+        send(handle, Input::Output(width as usize, height as usize, (hz * 1000.0) as i32));
     }
 }
 

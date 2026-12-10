@@ -431,6 +431,34 @@ impl Server {
         dmabuf::create_global(&self.display.handle());
     }
 
+    /// Change the screen's resolution (real pixels) and refresh rate (millihertz) while running: clients are told
+    /// the new output mode, and full-screen or maximised windows are resized to fit.
+    pub fn set_output(&mut self, width: usize, height: usize, refresh_mhz: i32) {
+        let scale = self.state.scale.max(1) as usize;
+        let (lw, lh) = ((width / scale).max(1), (height / scale).max(1));
+        self.state.size = (lw, lh);
+        self.frame = vec![BACKGROUND; lw * lh];
+        let mode = Mode { size: (width as i32, height as i32).into(), refresh: refresh_mhz.max(1000) };
+        self.state.output.change_current_state(Some(mode), None, None, None);
+        self.state.output.set_preferred(mode);
+        let (px, py) = self.state.pointer_pos;
+        self.state.pointer_pos = (px.clamp(0.0, lw as f64 - 1.0), py.clamp(0.0, lh as f64 - 1.0));
+        for win in &self.state.windows {
+            let resize = win.toplevel.with_pending_state(|st| {
+                let big = st.states.contains(xdg_toplevel::State::Fullscreen) || st.states.contains(xdg_toplevel::State::Maximized);
+                if big {
+                    st.size = Some((lw as i32, lh as i32).into());
+                }
+                big
+            });
+            if resize {
+                win.toplevel.send_pending_configure();
+            }
+        }
+        self.state.dirty = true;
+        log(&format!("output is now {width}x{height} at {:.1} Hz (clients see {lw}x{lh})", refresh_mhz as f64 / 1000.0));
+    }
+
     pub fn set_fullscreen(&mut self, on: bool) {
         self.state.fullscreen = on;
     }
