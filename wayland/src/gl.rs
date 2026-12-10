@@ -259,7 +259,7 @@ impl Gl {
 
             self.frame += 1;
             for window in scene {
-                if let (Some((ahb, swap, serial)), Some(ext)) = (window.hw, self.hw.as_ref()) {
+                if let (Some((ahb, swap, serial, alpha)), Some(ext)) = (window.hw, self.hw.as_ref()) {
                     let frame = self.frame;
                     let display = self.display;
                     let entry = self.hw_textures.entry(serial).or_insert_with(|| {
@@ -280,7 +280,7 @@ impl Gl {
                     entry.seen = frame;
                     glBindTexture(GL_TEXTURE_2D, entry.id);
                     glUniform1f(self.swap, if swap { 1.0 } else { 0.0 });
-                    glUniform1f(self.opaque, 1.0);
+                    glUniform1f(self.opaque, if alpha { 0.0 } else { 1.0 });
                     let (lw, lh) = (logical.0 as f32, logical.1 as f32);
                     glUniform4f(self.rect, window.x as f32 / lw * 2.0 - 1.0, 1.0 - window.y as f32 / lh * 2.0, (window.x as f32 + window.width as f32) / lw * 2.0 - 1.0, 1.0 - (window.y as f32 + window.height as f32) / lh * 2.0);
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

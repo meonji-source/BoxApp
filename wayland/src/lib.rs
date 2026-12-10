@@ -113,7 +113,7 @@ impl Content {
             self.scale = scale;
             (self.width, self.height) = (data.ahb.width / scale, data.ahb.height / scale);
             self.pixels = Vec::new();
-            self.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap });
+            self.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap, alpha: data.alpha });
             self.generation += 1;
             return;
         }
@@ -182,7 +182,7 @@ pub struct SceneWindow<'a> {
     pub pixels: &'a [u32],
     /// Set for windows backed by a hardware buffer (then `pixels` is empty): AHardwareBuffer pointer, and whether
     /// the texture's red and blue must be swapped.
-    pub hw: Option<(*mut std::ffi::c_void, bool, u64)>,
+    pub hw: Option<(*mut std::ffi::c_void, bool, u64, bool)>,
 }
 
 impl Window {
@@ -259,7 +259,6 @@ pub fn set_log(path: std::path::PathBuf) {
 pub struct Server {
     /// A small ring drawn where the compositor believes the pointer is (for finding input offsets).
     marker: Option<Vec<u32>>,
-    arrow: Vec<u32>,
     display: Display<State>,
     socket: ListeningSocket,
     state: State,
@@ -329,7 +328,7 @@ impl Server {
         // A socket left behind by a killed app would make bind fail.
         let _ = std::fs::remove_file(socket_path);
         let socket = ListeningSocket::bind_absolute(socket_path.to_path_buf()).map_err(io::Error::other)?;
-        Ok(Server { marker: None, arrow: arrow_pixels(), display, socket, state, frame: vec![BACKGROUND; width * height], started: Instant::now(), _output: output })
+        Ok(Server { marker: None, display, socket, state, frame: vec![BACKGROUND; width * height], started: Instant::now(), _output: output })
     }
 
     /// Waits up to `timeout_ms` for client traffic and handles it.
@@ -404,7 +403,7 @@ impl Server {
             .flat_map(|index| self.state.layers(index))
             .map(|l| {
                 let c = l.content;
-                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial)) }
+                SceneWindow { id: c.id, generation: c.generation, x: l.x, y: l.y, width: c.width, height: c.height, px_width: c.px_width, px_height: c.px_height, pixels: &c.pixels, hw: c.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial, false)) }
             })
             .chain(self.marker.as_ref().map(|px| {
                 let (x, y) = self.state.pointer_pos;
@@ -413,11 +412,7 @@ impl Server {
             .chain(self.state.cursor.as_ref().filter(|c| c.content.has_content() && self.state.locked.is_none()).map(|c| {
                 let (x, y) = self.state.pointer_pos;
                 let k = &c.content;
-                if k.hw.is_some() {
-                    // A GPU-drawn cursor would cost a buffer import per image and has no alpha here: draw a plain arrow.
-                    return SceneWindow { id: u64::MAX - 1, generation: 0, x: x as isize, y: y as isize, width: ARROW_W, height: ARROW_H, px_width: ARROW_W, px_height: ARROW_H, pixels: &self.arrow, hw: None };
-                }
-                SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: None }
+                SceneWindow { id: k.id, generation: k.generation, x: x as isize - c.hotspot.0 as isize, y: y as isize - c.hotspot.1 as isize, width: k.width, height: k.height, px_width: k.px_width, px_height: k.px_height, pixels: &k.pixels, hw: k.hw.as_ref().map(|f| (f.ahb.ptr, f.swap, f.ahb.serial, f.alpha)) }
             }))
             .collect()
     }
@@ -1178,20 +1173,4 @@ impl State {
             }
         }
     }
-}
-
-const ARROW_W: usize = 12;
-const ARROW_H: usize = 19;
-const ARROW: [&str; ARROW_H] = [
-    "X...........", "XX..........", "XWX.........", "XWWX........", "XWWWX.......", "XWWWWX......", "XWWWWWX.....",
-    "XWWWWWWX....", "XWWWWWWWX...", "XWWWWWWWWX..", "XWWWWWXXXXX.", "XWWXWWX.....", "XWX.XWWX....", "XX..XWWX....",
-    "X....XWWX...", ".....XWWX...", "......XWWX..", "......XWWX..", ".......XX...",
-];
-
-fn arrow_pixels() -> Vec<u32> {
-    ARROW.iter().flat_map(|row| row.bytes().map(|b| match b {
-        b'X' => rgba_a(0, 0, 0, 255),
-        b'W' => rgba_a(255, 255, 255, 255),
-        _ => 0,
-    })).collect()
 }

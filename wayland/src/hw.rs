@@ -34,11 +34,14 @@ pub struct HwFrame {
     pub ahb: Arc<Ahb>,
     /// The client's pixels are B,G,R,A in memory (wl_shm argb/xrgb); the texture sees them as R,G,B,A.
     pub swap: bool,
+    pub alpha: bool,
 }
 
 pub struct BoxBufferData {
     pub ahb: Arc<Ahb>,
     pub swap: bool,
+    /// The format has an alpha channel (premultiplied, as Wayland defines it).
+    pub alpha: bool,
 }
 
 use crate::State;
@@ -113,12 +116,12 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                         let swap = matches!(format, 0 | 1);
                         let ahb = Arc::new(ahb);
                         state.dmabufs.add(&fd, &ahb);
-                        let buffer = init.init(id, BoxBufferData { ahb, swap });
+                        let buffer = init.init(id, BoxBufferData { ahb, swap, alpha: matches!(format, 0 | 0x3432_4241) });
                         resource.buffer_fd(&buffer, fd.as_fd(), stride, size);
                     }
                     None => {
                         // The client's object must exist; it is told, and clients fall back to shared memory.
-                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false });
+                        let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false, alpha: false });
                         crate::log(&format!("hardware buffer {width}x{height} could not be allocated"));
                         resource.post_error(0u32, "cannot allocate a hardware buffer".to_string());
                     }
