@@ -279,6 +279,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private var captured = false
+    private var capturedEvents = 0
 
     /**
      * The mouse always belongs to the desktop: Android's pointer capture hands over raw movement only, so the Android
@@ -304,7 +305,16 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             MotionEvent.ACTION_SCROLL -> nativeAxis(compositor,
                 e.getAxisValue(MotionEvent.AXIS_HSCROLL) * SCROLL_PIXELS,
                 -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * SCROLL_PIXELS)
-            else -> { nativeRelative(compositor, e.x, e.y); syncButtons(e.buttonState) }
+            else -> {
+                // Captured movement is relative: the dedicated axes when the device reports them, else x and y.
+                var dx = e.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+                var dy = e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+                if (dx == 0f && dy == 0f && e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) { dx = e.x; dy = e.y }
+                if (dx != 0f || dy != 0f) nativeRelative(compositor, dx, dy)
+                syncButtons(e.buttonState)
+                capturedEvents++
+                if (capturedEvents % 20 == 1) note("captured mouse: $capturedEvents events, last move $dx,$dy")
+            }
         }
         return true
     }
