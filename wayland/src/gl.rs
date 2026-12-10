@@ -339,6 +339,14 @@ impl Gl {
             let submitted = started.elapsed();
             eglSwapBuffers(self.display, self.surface);
             let total = started.elapsed();
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let m = &crate::metrics::DRAWS;
+                m.fetch_add(1, Relaxed);
+                crate::metrics::DRAW_US.fetch_add(total.as_micros() as u64, Relaxed);
+                crate::metrics::SWAP_US.fetch_add((total - submitted).as_micros() as u64, Relaxed);
+                crate::metrics::DRAW_MAX_US.fetch_max(total.as_micros() as u64, Relaxed);
+            }
             if total.as_millis() > 25 {
                 crate::log(&format!("slow draw: {}ms to submit, {}ms in eglSwapBuffers, {} windows ({} hardware)", submitted.as_millis(), (total - submitted).as_millis(), scene.len(), scene.iter().filter(|w| w.hw.is_some()).count()));
             }

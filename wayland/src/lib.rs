@@ -415,7 +415,9 @@ impl Server {
         let changed = self.state.dirty || before != self.state.windows.len();
         self.state.dirty = false;
         let time = self.started.elapsed().as_millis() as u32;
+        metrics::TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for callback in self.state.frame_callbacks.drain(..) {
+            metrics::CALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             callback.done(time);
         }
         self.display.flush_clients()?;
@@ -939,11 +941,15 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        metrics::COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (buffer, callbacks, buffer_scale) = with_states(surface, |states| {
             let mut guard = states.cached_state.get::<SurfaceAttributes>();
             let attributes = guard.current();
             (attributes.buffer.take(), std::mem::take(&mut attributes.frame_callbacks), attributes.buffer_scale.max(1) as usize)
         });
+        if buffer.is_some() {
+            metrics::COMMITS_WITH_BUFFER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.frame_callbacks.extend(callbacks);
 
         // xdg-shell: the first commit has no buffer, and the client waits for our configure.
@@ -1291,5 +1297,37 @@ impl State {
                 }
             }
         }
+    }
+}
+
+/// Counters for the frame-rate report in the log (reset every time they are printed).
+pub mod metrics {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static COMMITS: AtomicU64 = AtomicU64::new(0);
+    pub static COMMITS_WITH_BUFFER: AtomicU64 = AtomicU64::new(0);
+    pub static CALLBACKS: AtomicU64 = AtomicU64::new(0);
+    pub static TICKS: AtomicU64 = AtomicU64::new(0);
+    pub static DRAWS: AtomicU64 = AtomicU64::new(0);
+    pub static DRAW_US: AtomicU64 = AtomicU64::new(0);
+    pub static SWAP_US: AtomicU64 = AtomicU64::new(0);
+    pub static DRAW_MAX_US: AtomicU64 = AtomicU64::new(0);
+
+    pub fn take(counter: &AtomicU64) -> u64 {
+        counter.swap(0, Relaxed)
+    }
+
+    /// One line: per-second rates over `secs` seconds.
+    pub fn report(secs: f64) -> String {
+        let per = |c: &AtomicU64| take(c) as f64 / secs;
+        let draws = DRAWS.load(Relaxed).max(1) as f64;
+        let line = format!(
+            "frames: commits {:.0}/s ({:.0}/s with a buffer), frame callbacks {:.0}/s, loop turns {:.0}/s, draws {:.0}/s, draw {:.1} ms avg ({:.1} in swap), {:.1} ms max",
+            per(&COMMITS), per(&COMMITS_WITH_BUFFER), per(&CALLBACKS), per(&TICKS), DRAWS.load(Relaxed) as f64 / secs,
+            DRAW_US.load(Relaxed) as f64 / draws / 1000.0, SWAP_US.load(Relaxed) as f64 / draws / 1000.0, DRAW_MAX_US.load(Relaxed) as f64 / 1000.0,
+        );
+        for c in [&DRAWS, &DRAW_US, &SWAP_US, &DRAW_MAX_US] {
+            take(c);
+        }
+        line
     }
 }

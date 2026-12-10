@@ -154,6 +154,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
                 crate::log(&format!("loop stalled for {}ms between turns", gap.as_millis()));
             }
             if stats.elapsed().as_secs() >= 5 {
+                crate::log(&crate::metrics::report(stats.elapsed().as_secs_f64()));
                 stats = Instant::now();
                 let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0);
                 let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
