@@ -166,7 +166,15 @@ full_session() {
       echo "Full session: KWin crashed and was restarted $restarts times without Plasma coming up; giving up on it."
       return 1
     fi
+    # A terminal inside KWin while Plasma is still starting, so there is something to type into (and a way to look around).
+    if [ -z "$FOOT" ] && [ -S "$RT/wayland-1" ] && [ $i -ge 5 ]; then
+      FOOT=1; WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &
+    fi
     sleep 1; i=$((i + 1))
+    if [ $((i % 30)) -eq 0 ]; then
+      echo "Full session: running now: $(ps -eo comm 2>/dev/null | grep -E 'plasma|ksm|kwin|kded|kcm|kdeinit|kactivity|Xwayland|polkit|baloo|kglobal|org_kde|xdg-desktop' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+      echo "Full session: log tail: $(grep -v XSERV /tmp/startplasma.log 2>/dev/null | tail -4 | cut -c1-140 | tr '\n' '|')"
+    fi
     [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s): plasmashell $(pidof plasmashell >/dev/null 2>&1 && echo up || echo missing), kwin_wayland $([ -n "$kw" ] && echo up || echo missing), KWin restarts so far: $restarts"
   done
   return 1
@@ -174,7 +182,7 @@ full_session() {
 if [ -e "$HOME/.box-full-session" ] && command -v startplasma-wayland >/dev/null 2>&1; then
   if full_session; then
     echo "Full session: running" | tee /tmp/kwin-mode
-    LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &
+    [ -z "$FOOT" ] && { WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 & }
     [ -x /usr/local/bin/box-clipboard ] && { /usr/local/bin/box-clipboard >/tmp/clipboard.log 2>&1 & }
     wait $SP
     echo "Full session ended with status $?" | tee /tmp/kwin-exit
