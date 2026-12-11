@@ -26,6 +26,11 @@ CONF
 # The portal service cannot authenticate under proot ("Error sending credentials") and only delays startup.
 mkdir -p /usr/local/share/dbus-1/services
 printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' > /usr/local/share/dbus-1/services/org.freedesktop.portal.Desktop.service
+# What D-Bus starts (kded6, the activity manager, ...) gets the bus's own environment, and the bus here refuses to pass one on
+# afterwards ("unknown uid"). kded6 without these built the application cache from the wrong menu (applications.menu instead of
+# plasma-applications.menu) while plasmashell built it from the right one, and the two replaced each other's cache about twice a second,
+# which is what emptied the application launcher.
+export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
 sleep 2
 # Plasma's shutdown/logout code talks to logind on the "system" bus. There is none here, so this same bus plays that role
@@ -166,6 +171,9 @@ foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma i
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
 # kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
 # helpers one at a time first, and if plasmashell still logs the error, start it again.
+# kded6 is started here, with the full environment (and libboxfs), instead of by D-Bus.
+LD_PRELOAD="$PRE" kded6 >/tmp/kded6.log 2>&1 &
+sleep 1
 for svc in org.kde.ActivityManager org.kde.kded6; do
   dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
     org.freedesktop.DBus.StartServiceByName string:$svc uint32:0 >>/tmp/dbus-env.log 2>&1
