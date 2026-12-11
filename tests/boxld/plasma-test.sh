@@ -63,4 +63,7 @@ for MODE in plain pre; do
   env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root MODE=$MODE BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
     timeout 240 out/libboxld.so /bin/sh /tmp/inner.sh
   echo "exit $?"
+  # everything the first run left behind (process names are cut to 15 letters, so pkill by name inside missed them)
+  pkill -KILL -f 'libboxld.so --exec' 2>/dev/null; sleep 2
+  rm -rf "$R"/tmp/box-bus "$R"/tmp/.X11-unix "$R"/tmp/.X*-lock "$R"/tmp/rt/* "$R"/tmp/startplasma.log "$R"/tmp/host-kwin.log 2>/dev/null
 done
