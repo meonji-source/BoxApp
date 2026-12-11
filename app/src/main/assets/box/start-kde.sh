@@ -150,7 +150,7 @@ full_session() {
   while kill -0 $SP 2>/dev/null; do
     pidof plasmashell >/dev/null 2>&1 && pidof kwin_wayland >/dev/null 2>&1 && return 0
     sleep 1; i=$((i + 1))
-    [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s)..."
+    [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s): plasmashell $(pidof plasmashell >/dev/null 2>&1 && echo up || echo missing), kwin_wayland $(pidof kwin_wayland >/dev/null 2>&1 && echo up || echo missing)"
   done
   return 1
 }
