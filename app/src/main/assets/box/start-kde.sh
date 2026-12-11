@@ -147,6 +147,12 @@ full_session() {
     fi
   done
   pkill -KILL kcminit 2>/dev/null
+  # plasma_session starts kded6 and waits for it to take its D-Bus name org.kde.kded6; here that never happened (log: Starting "kded6",
+  # no "finished"). Started first, like the usual start does, the name is taken and plasma_session goes on.
+  LD_PRELOAD="$PRE" kded6 >/tmp/kded6.log 2>&1 &
+  j=0
+  while [ $j -lt 30 ] && ! dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus / org.freedesktop.DBus.GetNameOwner string:org.kde.kded6 >/dev/null 2>&1; do sleep 1; j=$((j + 1)); done
+  echo "Full session: kded6 owns its D-Bus name after ${j}s ($([ $j -lt 30 ] && echo yes || echo NO))"
   startplasma-wayland >/tmp/startplasma.log 2>&1 &
   SP=$!
   ( while kill -0 $SP 2>/dev/null; do
