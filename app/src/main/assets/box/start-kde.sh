@@ -57,15 +57,22 @@ elif [ ! -f "$HOME/.config/kwinrc" ]; then
 fi
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
+# X11 programs: KWin starts a rootless Xwayland when asked (it takes display :0 here) and Plasma hands DISPLAY to what it starts.
+XW=""
+if [ -x /usr/bin/Xwayland ]; then
+  XW="--xwayland"
+  rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null
+  mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix 2>/dev/null
+fi
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then
     LD_PRELOAD="/nb/libboxgbm.so $FS" LD_LIBRARY_PATH=/opt/mesa/lib VK_ICD_FILENAMES=/opt/turnip/icd.json \
     MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink KWIN_COMPOSE=O2 \
     MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query" \
-      kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+      kwin_wayland $XW --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   else
-    LD_PRELOAD="/nb/libboxgbm.so $FS" KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+    LD_PRELOAD="/nb/libboxgbm.so $FS" KWIN_COMPOSE=Q kwin_wayland $XW --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   fi
   KWIN=$!
   i=0
@@ -105,12 +112,13 @@ if [ ! -e "$HOME/.box-no-gpu-apps" ] && [ -f /etc/box/env.sh ]; then
     [ ! -e "$HOME/.box-qt-software" ] && QUICK=gpu
   fi
 fi
+[ -n "$XW" ] && export DISPLAY=:0
 export WAYLAND_DISPLAY=wayland-1 XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 export QT_QPA_PLATFORM=wayland
 if [ $QUICK = software ]; then export QT_QUICK_BACKEND=software; else unset QT_QUICK_BACKEND; fi
 # Services D-Bus starts on demand (kactivitymanagerd, kded, kioworker) inherit the environment of dbus-daemon,
 # which was started before these were set; hand them over explicitly.
-dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+dbus-update-activation-environment ${DISPLAY:+DISPLAY} WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH DBUS_SYSTEM_BUS_ADDRESS >/tmp/dbus-env.log 2>&1
 # The GPU settings, for apps D-Bus starts. Only the ones that are set.
 for v in QT_QUICK_BACKEND MESA_EXTENSION_OVERRIDE XDG_SESSION_TYPE MOZ_ENABLE_WAYLAND VK_ICD_FILENAMES LIBGL_DRIVERS_PATH LIBGL_KOPPER_DRI2 MESA_LOADER_DRIVER_OVERRIDE MESA_VK_WSI_DEBUG; do
