@@ -470,6 +470,7 @@ static void on_sigsys(int sig, void *info, void *ctx) {
 /* ---- execve: run this program again on the target ---- */
 static long do_exec(int dfd, const char *path, char **argv, char **envp) {
     if (!path) return -EINVAL;
+    if (EXE[0] && is_self_exe(path)) path = EXE;                     /* Chromium starts its helper processes (network service, GPU) as /proc/self/exe */
     long fd = path_fd(dfd, path, 1, 0);                              /* ENOENT/ENOTDIR here, as the caller expects (shells search PATH) */
     if (fd < 0) return fd;
     long ok = s4(N_faccessat2, fd, (long)"", 1 /* X_OK */, AT_EMPTY_PATH);

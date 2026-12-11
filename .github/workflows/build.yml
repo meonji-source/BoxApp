@@ -122,6 +122,8 @@ jobs:
           export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
           B="$PWD/out/libboxld.so"
           $B /bin/sh -c 'echo hello; id -u; pwd; ls -l /bin/sh; cat /etc/alpine-release; readlink /proc/self/exe; sh -c "echo nested"; apk --version'
+          # Chromium starts its helper processes with execve("/proc/self/exe"): it must run the guest program again, not the loader.
+          $B /bin/sh -c 'exec /proc/self/exe -c "echo self-exec ok"'
           $B /bin/sh -c 'printf "#!/bin/sh\necho script ok\n" > /tmp/s.sh; chmod +x /tmp/s.sh; /tmp/s.sh; ls -ld /tmp/s.sh'
           $B /bin/sh -c 'apk add --no-cache file 2>&1 | tail -2; file /bin/busybox'
           # foot died with SIGSYS (exit 159) under boxld: it blocks signals in its threads. Without a display it must fail normally (exit 1), never with 159.
