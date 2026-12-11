@@ -125,6 +125,13 @@ full_session() {
   dbus-update-activation-environment ${DISPLAY:+DISPLAY} XDG_SESSION_TYPE >/dev/null 2>&1
   # Diagnostics: why does the session shut itself down? Plasma's startup log rules plus a once-a-second list of its processes.
   export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true;kde.ksmserver.debug=true;kwin_core.debug=true"
+  # kcminit (applies the font and style settings first thing) hangs here and plasma_session waits for it forever, so plasmashell
+  # never starts. The settings are read by the programs themselves anyway: the early step is skipped.
+  if [ -x /usr/bin/kcminit_startup ] && ! grep -q BOX_SKIP /usr/bin/kcminit_startup 2>/dev/null; then
+    [ -e /usr/bin/kcminit_startup.real ] || mv /usr/bin/kcminit_startup /usr/bin/kcminit_startup.real
+    printf '#!/bin/sh\n# BOX_SKIP\nexit 0\n' > /usr/bin/kcminit_startup; chmod 755 /usr/bin/kcminit_startup
+  fi
+  pkill -KILL kcminit 2>/dev/null
   startplasma-wayland >/tmp/startplasma.log 2>&1 &
   SP=$!
   ( while kill -0 $SP 2>/dev/null; do

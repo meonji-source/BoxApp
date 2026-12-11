@@ -15,6 +15,7 @@ while [ $i -lt 60 ]; do
   i=$((i + 1)); sleep 2
 done
 
+echo "klipper answers: $([ $i -lt 60 ] && echo yes || echo NO) (pid $(pidof klipper)); dbus-send: $(command -v dbus-send)"
 last=$(get)          # what is there at the start is not sent anywhere
 rm -f /tmp/box-clip-poke
 # Klipper announces every change; the periodic check below is the fallback if the announcement does not arrive.
@@ -27,7 +28,7 @@ while :; do
   if [ -f "$D/box-clip-in" ]; then
     in=$(cat "$D/box-clip-in"); rm -f "$D/box-clip-in"
     if [ -n "$in" ] && [ "$in" != "$last" ]; then
-      last="$in"
+      last="$in"; echo "android -> desktop: ${#in} chars"
       dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:$in" >/dev/null 2>&1
     fi
   fi
@@ -36,7 +37,7 @@ while :; do
     rm -f /tmp/box-clip-poke
     cur=$(get)
     if [ -n "$cur" ] && [ "$cur" != "$last" ]; then
-      last="$cur"
+      last="$cur"; echo "desktop -> android: ${#cur} chars"
       printf '%s' "$cur" > "$D/box-clip-out.tmp" && mv "$D/box-clip-out.tmp" "$D/box-clip-out"
     fi
   fi
