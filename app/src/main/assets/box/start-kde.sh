@@ -116,7 +116,7 @@ killp() {
   sig=$1; shift
   for n in "$@"; do pkill -"$sig" -f "/usr/bin/$n( |\$)" 2>/dev/null; done
 }
-SESSION_PROGS="startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
+SESSION_PROGS="startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
 full_session() {
   killp KILL $SESSION_PROGS; sleep 1
   rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock"
@@ -131,6 +131,10 @@ full_session() {
   if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file kscreenlockerrc --group Daemon --key Autolock false
     kwriteconfig6 --file kscreenlockerrc --group Daemon --key LockOnResume false
+    # The splash screen (ksplashqml) is a Qt window that has to draw before Plasma's startup goes on; its eglSwapBuffers fails here
+    # (the last line in startplasma.log) and the session waits behind it. No splash: Plasma starts without waiting for it.
+    kwriteconfig6 --file ksplashrc --group KSplash --key Engine none
+    kwriteconfig6 --file ksplashrc --group KSplash --key Theme None
   fi
   export WAYLAND_DISPLAY="$HOST"          # the host compositor: KWin runs nested inside it
   [ -n "$XW" ] && export DISPLAY=:0
@@ -156,7 +160,7 @@ full_session() {
   startplasma-wayland >/tmp/startplasma.log 2>&1 &
   SP=$!
   ( while kill -0 $SP 2>/dev/null; do
-      echo "== $(date +%T)"; ps -eo pid,ppid,etime,args 2>/dev/null | grep -E "startplasma|plasma_session|ksmserver|kwin_wayland|plasmashell|kded6|Xwayland|kcminit|kdeinit" | grep -v grep
+      echo "== $(date +%T)"; ps -eo pid,ppid,etime,args 2>/dev/null | grep -E "startplasma|plasma_session|ksmserver|ksplash|kwin_wayland|plasmashell|kded6|Xwayland|kcminit|kdeinit" | grep -v grep
       sleep 1
     done; echo "== $(date +%T) startplasma-wayland exited" ) >/tmp/full-ps.log 2>&1 &
   # No time limit: it can take minutes, and stopping it half-way left the session running behind the usual start (two desktops on
@@ -178,7 +182,7 @@ full_session() {
     fi
     sleep 1; i=$((i + 1))
     if [ $((i % 30)) -eq 0 ]; then
-      echo "Full session: running now: $(ps -eo comm 2>/dev/null | grep -E 'plasma|ksm|kwin|kded|kcm|kdeinit|kactivity|Xwayland|polkit|baloo|kglobal|org_kde|xdg-desktop' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+      echo "Full session: running now: $(ps -eo comm 2>/dev/null | grep -E 'plasma|ksm|ksplash|kwin|kded|kcm|kdeinit|kactivity|Xwayland|polkit|baloo|kglobal|org_kde|xdg-desktop' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
       echo "Full session: startup log: $(grep -E 'org\.kde\.(startup|plasma\.session)|ksmserver|plasmashell' /tmp/startplasma.log 2>/dev/null | tail -5 | cut -c1-110 | tr '\n' '|')"
       echo "Full session: D-Bus names: $(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | grep -E 'org\.(kde|freedesktop\.(Notifications|ScreenSaver))' | tr '\n' ' ' | cut -c1-300)"
     fi

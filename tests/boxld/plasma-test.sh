@@ -53,7 +53,7 @@ while [ $t -lt 150 ]; do
   sleep 5; t=$((t+5))
   [ $((t % 30)) -eq 0 ] && echo "waiting ${t}s: $(ps -eo comm | grep -E 'plasma|ksm|kwin|kded' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
 done
-echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
+echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|ksplash|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
 echo "--- D-Bus names"; dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | sort | tr '\n' ' '
 echo; pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 Xwayland dbus-daemon 2>/dev/null; rm -f /tmp/box-bus /tmp/.X11-unix/X* /tmp/.X*-lock /tmp/rt/*; true
