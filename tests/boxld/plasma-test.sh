@@ -4,10 +4,11 @@
 # Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
 set -u
 docker rm -f pl >/dev/null 2>&1
-docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
 R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
-mkdir -p "$R/tmp/rt" "$R/root"; chmod 700 "$R/tmp/rt"
+mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
+cp out/libboxgbm.so out/libboxfs.so "$R/nb/" 2>/dev/null; ls "$R/nb"
 cat > "$R/tmp/inner.sh" <<'IN'
 export HOME=/root XDG_RUNTIME_DIR=/tmp/rt PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE XDG_SESSION_TYPE=wayland KWIN_COMPOSE=Q QT_QPA_PLATFORM=wayland
@@ -39,6 +40,8 @@ kwin_wayland --virtual --socket host --no-lockscreen --no-global-shortcuts >/tmp
 i=0; while [ ! -S /tmp/rt/host ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 echo "host compositor socket after ${i}s: $(ls /tmp/rt)"
 export WAYLAND_DISPLAY=host
+# MODE=pre: the stand-in libraries Box preloads into everything in the session (GPU stand-in and the stat cache), as start-kde.sh does
+[ "${MODE:-plain}" = pre ] && { export LD_PRELOAD="/nb/libboxgbm.so /nb/libboxfs.so" MOZ_DRM_DEVICE=/dev/null; echo "preloading: $LD_PRELOAD"; }
 kded6 >/tmp/kded6.log 2>&1 &
 sleep 2
 startplasma-wayland >/tmp/startplasma.log 2>&1 &
@@ -53,8 +56,11 @@ done
 echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
 echo "--- D-Bus names"; dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | sort | tr '\n' ' '
-echo; pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null; true
+echo; pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 Xwayland dbus-daemon 2>/dev/null; rm -f /tmp/box-bus /tmp/.X11-unix/X* /tmp/.X*-lock /tmp/rt/*; true
 IN
-env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
-  timeout 240 out/libboxld.so /bin/sh /tmp/inner.sh
-echo "exit $?"
+for MODE in plain pre; do
+  echo "=================== session under boxld, MODE=$MODE"
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root MODE=$MODE BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
+    timeout 240 out/libboxld.so /bin/sh /tmp/inner.sh
+  echo "exit $?"
+done
