@@ -4,6 +4,25 @@
 h() { echo; echo "=== $*"; }
 apk add --no-cache plasma-workspace plasma-desktop kwin >/tmp/apk.log 2>&1 || { echo "apk add failed:"; tail -8 /tmp/apk.log; }
 
+h "command-line options (Qt offscreen, so no display is needed)"
+export QT_QPA_PLATFORM=offscreen
+for b in /usr/bin/ksmserver /usr/bin/plasma_session /usr/bin/ksplashqml /usr/bin/plasma-shutdown /usr/lib/libexec/kscreenlocker_greet /usr/lib/libexec/ksmserver-logout-greeter /usr/bin/plasma_waitforname /usr/bin/kcminit; do
+  echo "-- $b --help"; timeout 8 $b --help 2>&1 | head -14 | cut -c1-150
+done
+h "ksplashqml: the look-and-feel theme name it expects"
+ls /usr/share/plasma/look-and-feel/
+h "what startplasma-wayland runs (command names inside the binary)"
+grep -a -o -E '(ksplashqml|kcminit[a-z_]*|plasma_session|ksmserver|plasma-shutdown|plasmashell|kwin_wayland[a-z_]*|kded6|kglobalacceld|kactivitymanagerd|xdg-desktop-portal[a-z-]*|dbus-update-activation-environment|plasma_waitforname|startplasma|systemctl|--no-lockscreen|--replace|--restore|--lockscreen)' /usr/bin/startplasma-wayland | sort | uniq -c | sort -rn | head -24
+h "what plasma_session runs"
+grep -a -o -E '(ksmserver|kwin_wayland|plasmashell|kded6|--no-lockscreen|--lockscreen|--restore|--replace|org\.kde\.[A-Za-z.]+|startplasma|waitforname)' /usr/bin/plasma_session | sort | uniq -c | sort -rn | head -14
+h "ksmserver: names, config keys, and what it needs from KWin"
+grep -a -o -E '(org\.kde\.[A-Za-z.]+|org\.freedesktop\.[A-Za-z.]+|ksmserverrc|confirmLogout|loginMode|excludeApps|--lockscreen|--no-lockscreen|--restore|--replace)' /usr/bin/ksmserver | sort -u | head -24
+h "PAM service the lock screen uses: /etc/pam.d/kde"
+cat /etc/pam.d/kde 2>&1 | head -12
+ls -l /usr/lib/security/pam_unix.so /lib/security/pam_unix.so /usr/sbin/unix_chkpwd /sbin/unix_chkpwd 2>&1 | head -4
+h "kscreenlocker config keys"
+grep -a -o -E '(Autolock|LockOnResume|LockGrace|Timeout|PasswordRequired|kscreenlockerrc)' /usr/lib/libexec/kscreenlocker_greet /usr/lib/libKScreenLocker.so.6 2>/dev/null | sort -u | head
+
 h "versions"
 apk info -v | grep -E '^(plasma-workspace|plasma-desktop|kwin|kscreenlocker|breeze|ksmserver|kglobalacceld|powerdevil|linux-pam|libplasma)-[0-9]'
 h "kscreenlocker / linux-pam installed, and who needs them"
