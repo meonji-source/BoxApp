@@ -91,6 +91,50 @@ start_kwin() {
   while [ ! -S "$RT/wayland-1" ] && [ $i -lt 60 ] && kill -0 $KWIN 2>/dev/null; do sleep 1; i=$((i + 1)); done
   [ -S "$RT/wayland-1" ] && kill -0 $KWIN 2>/dev/null
 }
+# ---- Full session (experimental): `touch ~/.box-full-session`, then start KDE. ----
+# Plasma's own startup (startplasma-wayland) starts KWin, the session manager (ksmserver: Logout, Restart, Shutdown), the splash screen
+# and the other session parts, instead of this script starting KWin and plasmashell by hand. Everything shares one environment, so
+# the settings KWin and the programs need are all set here. If it does not bring up a desktop within 2 minutes, everything it started
+# is stopped and the usual start below is used. Logs: /tmp/startplasma.log (and /tmp/kwin.log).
+full_session() {
+  rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
+  . /etc/box/env.sh 2>/dev/null
+  export LD_PRELOAD="$PRE" KWIN_COMPOSE=O2 XDG_SESSION_TYPE=wayland
+  if [ -f /opt/mesa/lib/libEGL.so.1 ] && [ -f /opt/turnip/icd.json ] && [ ! -e "$HOME/.box-software" ]; then
+    export GALLIUM_DRIVER=zink MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query"
+  else
+    export KWIN_COMPOSE=Q
+  fi
+  export WAYLAND_DISPLAY="$HOST"          # the host compositor: KWin runs nested inside it
+  [ -n "$XW" ] && export DISPLAY=:0
+  dbus-update-activation-environment ${DISPLAY:+DISPLAY} XDG_SESSION_TYPE >/dev/null 2>&1
+  startplasma-wayland >/tmp/startplasma.log 2>&1 &
+  SP=$!
+  i=0
+  while [ $i -lt 120 ]; do
+    kill -0 $SP 2>/dev/null || break
+    pidof plasmashell >/dev/null 2>&1 && pidof kwin_wayland >/dev/null 2>&1 && return 0
+    sleep 1; i=$((i + 1))
+  done
+  return 1
+}
+if [ -e "$HOME/.box-full-session" ] && command -v startplasma-wayland >/dev/null 2>&1; then
+  if full_session; then
+    echo "Full session: running" | tee /tmp/kwin-mode
+    LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &
+    [ -x /usr/local/bin/box-clipboard ] && { /usr/local/bin/box-clipboard >/tmp/clipboard.log 2>&1 & }
+    wait $SP
+    echo "Full session ended with status $?" | tee /tmp/kwin-exit
+    exit 0
+  fi
+  echo "Full session did not come up; /tmp/startplasma.log says:"
+  tail -30 /tmp/startplasma.log
+  kill $SP 2>/dev/null; pkill -TERM plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null; sleep 2
+  pkill -KILL plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null
+  unset LD_PRELOAD KWIN_COMPOSE GALLIUM_DRIVER MESA_EXTENSION_OVERRIDE
+  export WAYLAND_DISPLAY="$HOST"
+  echo "Continuing with the usual start."
+fi
 MODE=software
 # Compare modes: `touch ~/.box-software` before starting KDE to skip the GPU attempt, remove the file to allow it again.
 if [ ! -e "$HOME/.box-software" ] && [ -f /nb/libboxgbm.so ] && [ -f /opt/mesa/lib/libgbm.so.1 ] && [ -e /dev/shm/box-render-node ] && start_kwin gpu; then
