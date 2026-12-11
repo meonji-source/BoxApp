@@ -266,6 +266,12 @@ static int in_kwin(void) {                                   /* the memcpy rescu
 __attribute__((constructor)) static void boxgbm_init(void) {
     is_kwin = in_kwin();
     if (!is_kwin) return;
+    /* Say whether the assertion replacements above come first in the symbol lookup. If they do not, a failed Qt assertion in KWin
+     * still ends the desktop (this is what the log of a crash loop would show). */
+    void *qa = dlsym(RTLD_DEFAULT, "_Z9qt_assertPKcS0_i"), *qx = dlsym(RTLD_DEFAULT, "_Z11qt_assert_xPKcS0_S0_i");
+    fprintf(stderr, "boxgbm: assertion replacements %s (qt_assert %p, qt_assert_x %p)\n",
+            qa == (void *)_Z9qt_assertPKcS0_i && qx == (void *)_Z11qt_assert_xPKcS0_S0_i ? "first in lookup order" : "NOT first in lookup order",
+            qa, qx);
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
 }

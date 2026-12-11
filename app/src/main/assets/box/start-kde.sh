@@ -110,9 +110,15 @@ start_kwin() {
 # Plasma's own startup (startplasma-wayland) starts KWin, the session manager (ksmserver: Logout, Restart, Shutdown), the splash screen
 # and the other session parts, instead of this script starting KWin and plasmashell by hand. Everything shares one environment, so
 # the settings KWin and the programs need are all set here. It can take a few minutes. Only if Plasma's startup ends by itself is the usual start below used. Logs: /tmp/startplasma.log (and /tmp/kwin.log).
+# Ends the session's programs by their command line. (pkill takes ONE pattern, and process names are cut to 15 letters, so
+# `pkill startplasma-wayland ...` matched nothing and earlier attempts stayed alive behind the new one.)
+killp() {
+  sig=$1; shift
+  for n in "$@"; do pkill -"$sig" -f "/usr/bin/$n( |\$)" 2>/dev/null; done
+}
+SESSION_PROGS="startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
 full_session() {
-  pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup 2>/dev/null
-  pkill -KILL Xwayland.real Xwayland 2>/dev/null; sleep 1
+  killp KILL $SESSION_PROGS; sleep 1
   rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock"
   . /etc/box/env.sh 2>/dev/null
   export LD_PRELOAD="$PRE" KWIN_COMPOSE=O2 XDG_SESSION_TYPE=wayland
@@ -146,11 +152,19 @@ full_session() {
     done; echo "== $(date +%T) startplasma-wayland exited" ) >/tmp/full-ps.log 2>&1 &
   # No time limit: it can take minutes, and stopping it half-way left the session running behind the usual start (two desktops on
   # top of each other). Only if startplasma-wayland itself ends does this return failure.
-  i=0
+  # KWin that dies is started again by its wrapper about once a second, so "kwin_wayland is running" proves nothing. A changing
+  # process id is a restart; after 5 of them before Plasma is up, the full session is given up and the usual start takes over.
+  i=0; seen=""; restarts=0
   while kill -0 $SP 2>/dev/null; do
-    pidof plasmashell >/dev/null 2>&1 && pidof kwin_wayland >/dev/null 2>&1 && return 0
+    kw=$(pidof kwin_wayland 2>/dev/null)
+    if [ -n "$kw" ] && [ "$kw" != "$seen" ]; then [ -n "$seen" ] && restarts=$((restarts + 1)); seen=$kw; fi
+    pidof plasmashell >/dev/null 2>&1 && [ -n "$kw" ] && return 0
+    if [ $restarts -ge 5 ]; then
+      echo "Full session: KWin crashed and was restarted $restarts times without Plasma coming up; giving up on it."
+      return 1
+    fi
     sleep 1; i=$((i + 1))
-    [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s): plasmashell $(pidof plasmashell >/dev/null 2>&1 && echo up || echo missing), kwin_wayland $(pidof kwin_wayland >/dev/null 2>&1 && echo up || echo missing)"
+    [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s): plasmashell $(pidof plasmashell >/dev/null 2>&1 && echo up || echo missing), kwin_wayland $([ -n "$kw" ] && echo up || echo missing), KWin restarts so far: $restarts"
   done
   return 1
 }
@@ -165,9 +179,8 @@ if [ -e "$HOME/.box-full-session" ] && command -v startplasma-wayland >/dev/null
   fi
   echo "Full session did not come up; /tmp/startplasma.log says:"
   tail -30 /tmp/startplasma.log
-  kill $SP 2>/dev/null; pkill -TERM plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null; sleep 2
-  pkill -KILL plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null
-  pkill -KILL Xwayland.real Xwayland 2>/dev/null   # the display number :0 must be free again for the usual start
+  kill $SP 2>/dev/null; killp TERM $SESSION_PROGS; sleep 2
+  killp KILL $SESSION_PROGS   # includes Xwayland: the display number :0 must be free again for the usual start
   rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock" 2>/dev/null
   unset LD_PRELOAD KWIN_COMPOSE GALLIUM_DRIVER MESA_EXTENSION_OVERRIDE
   export WAYLAND_DISPLAY="$HOST"
