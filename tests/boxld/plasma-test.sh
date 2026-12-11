@@ -12,10 +12,26 @@ cat > "$R/tmp/inner.sh" <<'IN'
 export HOME=/root XDG_RUNTIME_DIR=/tmp/rt PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE XDG_SESSION_TYPE=wayland KWIN_COMPOSE=Q QT_QPA_PLATFORM=wayland
 export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true"
-dbus-uuidgen --ensure 2>/dev/null
-export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/rt/bus
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
-sleep 1; echo "bus: $(ls /tmp/rt)"
+# the same bus Box uses (start-kde.sh): anonymous logins, because the usual user-id check fails under a loader like boxld
+cat > /tmp/box-dbus.conf <<'CONF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=/tmp/box-bus</listen>
+  <auth>ANONYMOUS</auth>
+  <allow_anonymous/>
+  <standard_session_servicedirs/>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONF
+dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
+sleep 2
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/box-bus
+echo "bus: $(ls -l /tmp/box-bus 2>&1)"; cat /tmp/dbus.log
 # as on the device: the early kcminit steps are skipped
 for kp in kcminit_startup kcminit; do mv /usr/bin/$kp /usr/bin/$kp.real 2>/dev/null; printf '#!/bin/sh\nexit 0\n' > /usr/bin/$kp; chmod 755 /usr/bin/$kp; done
 mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix
