@@ -121,6 +121,11 @@ full_session() {
   else
     export KWIN_COMPOSE=Q
   fi
+  # Plasma's own session locks the screen after a few minutes idle; on a tablet that only gets in the way (Android has its own lock).
+  if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kscreenlockerrc --group Daemon --key Autolock false
+    kwriteconfig6 --file kscreenlockerrc --group Daemon --key LockOnResume false
+  fi
   export WAYLAND_DISPLAY="$HOST"          # the host compositor: KWin runs nested inside it
   [ -n "$XW" ] && export DISPLAY=:0
   dbus-update-activation-environment ${DISPLAY:+DISPLAY} XDG_SESSION_TYPE >/dev/null 2>&1
