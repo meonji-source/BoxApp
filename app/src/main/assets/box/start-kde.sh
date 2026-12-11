@@ -167,7 +167,7 @@ echo "$(date +%T) skipped kbuildsycoca6 $* (parent $PPID: $(tr '\0' ' ' </proc/$
 exit 0
 WRAP
 chmod 755 /usr/bin/kbuildsycoca6
-foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
+LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
 # kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
 # helpers one at a time first, and if plasmashell still logs the error, start it again.
