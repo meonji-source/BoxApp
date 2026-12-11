@@ -41,6 +41,12 @@ private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston
 /** KDE Plasma 6. Big (well over a gigabyte), and drawn in software. */
 private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus foot font-dejavu xkeyboard-config coreutils")
 
+/** The everyday KDE programs: System Settings, files, terminal, editor, and so on. One at a time, so a name this Alpine lacks is skipped, not fatal. */
+private const val KDE_APPS = "systemsettings kscreen dolphin konsole kate kdialog kinfocenter plasma-systemmonitor ark gwenview spectacle kcalc"
+private val KDE_APPS_CMD =
+    "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
+    "apk update >/dev/null 2>&1; for p in $KDE_APPS; do apk info -e \$p >/dev/null 2>&1 || apk add \$p >/dev/null 2>&1 || echo \"skipped \$p\"; done; true"
+
 /** The screens live in Bios.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
     external fun probe(): String
@@ -267,6 +273,7 @@ class MainActivity : ComponentActivity(), BoxController {
                 run(KDE_CMD)
                 writeDesktopChoice(DesktopKind.KDE)   // only once the packages are in; otherwise the minimal desktop still starts
             })
+            if (desktop == DesktopKind.KDE) plan.add("KDE apps (Settings, Files, Terminal, Editor)" to { run(KDE_APPS_CMD) })
             for (d in Driver.values()) {
                 if (d !in drivers) continue
                 if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; skipped."); continue }
