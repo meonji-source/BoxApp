@@ -74,6 +74,8 @@ if [ -x /usr/bin/Xwayland ]; then
   rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null
   mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix 2>/dev/null
 fi
+# Xwayland draws with the CPU: its GPU path (glamor) needs a GBM device and crashed it over and over ("crashed 4 times").
+export XWAYLAND_NO_GLAMOR=1
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then
