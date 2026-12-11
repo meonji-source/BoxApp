@@ -3,7 +3,7 @@
 
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_cursor_shape, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
+    delegate_compositor, delegate_presentation, delegate_data_device, delegate_output, delegate_cursor_shape, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
@@ -39,7 +39,7 @@ use smithay::{
         shm::{with_buffer_contents, ShmHandler, ShmState},
     },
 };
-use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time::Instant};
+use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time::{Duration, Instant}};
 
 #[cfg(target_os = "android")]
 mod android;
@@ -226,6 +226,11 @@ struct State {
     data_device: DataDeviceState,
     /// wp_viewporter: browsers draw 2x pixels and ask for them to be shown at the logical size.
     _viewporter: ViewporterState,
+    /// wp_presentation: tells clients (KWin, nested) when frames reach the screen and how fast the screen refreshes.
+    _presentation: smithay::wayland::presentation::PresentationState,
+    presentations: Vec<smithay::wayland::presentation::PresentationFeedbackCallback>,
+    refresh: Duration,
+    presented_count: u64,
     display_handle: DisplayHandle,
     /// The one output, and its integer scale: every surface is told it is on it (wl_surface.enter, preferred scale).
     output: Output,
@@ -336,6 +341,10 @@ impl Server {
             shm: ShmState::new::<State>(&dh, vec![]),
             data_device: DataDeviceState::new::<State>(&dh),
             _viewporter: ViewporterState::new::<State>(&dh),
+            _presentation: smithay::wayland::presentation::PresentationState::new::<State>(&dh, libc::CLOCK_MONOTONIC as u32),
+            presentations: Vec::new(),
+            refresh: Duration::from_nanos(16_666_667),
+            presented_count: 0,
             locked: None,
             _constraints: PointerConstraintsState::new::<State>(&dh),
             _relative: RelativePointerManagerState::new::<State>(&dh),
@@ -420,6 +429,17 @@ impl Server {
             metrics::CALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             callback.done(time);
         }
+        if !self.state.presentations.is_empty() {
+            // The frame is on its way to the screen: tell the clients when, and how fast the screen refreshes.
+            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: valid pointer to a timespec.
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+            let time = Duration::new(now.tv_sec as u64, now.tv_nsec as u32);
+            self.state.presented_count += 1;
+            for feedback in self.state.presentations.drain(..) {
+                feedback.presented(&self.state.output, time, smithay::wayland::presentation::Refresh::fixed(self.state.refresh), self.state.presented_count, smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::Vsync);
+            }
+        }
         self.display.flush_clients()?;
         Ok(changed)
     }
@@ -443,6 +463,7 @@ impl Server {
         let mode = Mode { size: (width as i32, height as i32).into(), refresh: refresh_mhz.max(1000) };
         self.state.output.change_current_state(Some(mode), None, None, None);
         self.state.output.set_preferred(mode);
+        self.state.refresh = Duration::from_nanos(1_000_000_000_000 / refresh_mhz.max(1000) as u64);
         let (px, py) = self.state.pointer_pos;
         self.state.pointer_pos = (px.clamp(0.0, lw as f64 - 1.0), py.clamp(0.0, lh as f64 - 1.0));
         for win in &self.state.windows {
@@ -942,6 +963,8 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         metrics::COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let presentation = with_states(surface, |states| std::mem::take(&mut states.cached_state.get::<smithay::wayland::presentation::PresentationFeedbackCachedState>().current().callbacks));
+        self.presentations.extend(presentation);
         let (buffer, callbacks, buffer_scale) = with_states(surface, |states| {
             let mut guard = states.cached_state.get::<SurfaceAttributes>();
             let attributes = guard.current();
@@ -1232,6 +1255,7 @@ delegate_output!(State);
 delegate_seat!(State);
 delegate_data_device!(State);
 delegate_viewporter!(State);
+delegate_presentation!(State);
 delegate_pointer_constraints!(State);
 delegate_relative_pointer!(State);
 
