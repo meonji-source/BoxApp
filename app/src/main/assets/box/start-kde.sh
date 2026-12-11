@@ -179,7 +179,8 @@ full_session() {
     sleep 1; i=$((i + 1))
     if [ $((i % 30)) -eq 0 ]; then
       echo "Full session: running now: $(ps -eo comm 2>/dev/null | grep -E 'plasma|ksm|kwin|kded|kcm|kdeinit|kactivity|Xwayland|polkit|baloo|kglobal|org_kde|xdg-desktop' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
-      echo "Full session: log tail: $(grep -v XSERV /tmp/startplasma.log 2>/dev/null | tail -4 | cut -c1-140 | tr '\n' '|')"
+      echo "Full session: startup log: $(grep -E 'org\.kde\.(startup|plasma\.session)|ksmserver|plasmashell' /tmp/startplasma.log 2>/dev/null | tail -5 | cut -c1-110 | tr '\n' '|')"
+      echo "Full session: D-Bus names: $(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | grep -E 'org\.(kde|freedesktop\.(Notifications|ScreenSaver))' | tr '\n' ' ' | cut -c1-300)"
     fi
     [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s): plasmashell $(pidof plasmashell >/dev/null 2>&1 && echo up || echo missing), kwin_wayland $([ -n "$kw" ] && echo up || echo missing), KWin restarts so far: $restarts"
   done
