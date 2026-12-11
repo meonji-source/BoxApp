@@ -123,8 +123,14 @@ full_session() {
   export WAYLAND_DISPLAY="$HOST"          # the host compositor: KWin runs nested inside it
   [ -n "$XW" ] && export DISPLAY=:0
   dbus-update-activation-environment ${DISPLAY:+DISPLAY} XDG_SESSION_TYPE >/dev/null 2>&1
+  # Diagnostics: why does the session shut itself down? Plasma's startup log rules plus a once-a-second list of its processes.
+  export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true;kde.ksmserver.debug=true;kwin_core.debug=true"
   startplasma-wayland >/tmp/startplasma.log 2>&1 &
   SP=$!
+  ( while kill -0 $SP 2>/dev/null; do
+      echo "== $(date +%T)"; ps -eo pid,ppid,etime,args 2>/dev/null | grep -E "startplasma|plasma_session|ksmserver|kwin_wayland|plasmashell|kded6|Xwayland|kcminit|kdeinit" | grep -v grep
+      sleep 1
+    done; echo "== $(date +%T) startplasma-wayland exited" ) >/tmp/full-ps.log 2>&1 &
   i=0
   while [ $i -lt 120 ]; do
     kill -0 $SP 2>/dev/null || break
