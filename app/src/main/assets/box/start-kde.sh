@@ -109,10 +109,11 @@ start_kwin() {
 # ---- Full session (experimental): `touch ~/.box-full-session`, then start KDE. ----
 # Plasma's own startup (startplasma-wayland) starts KWin, the session manager (ksmserver: Logout, Restart, Shutdown), the splash screen
 # and the other session parts, instead of this script starting KWin and plasmashell by hand. Everything shares one environment, so
-# the settings KWin and the programs need are all set here. If it does not bring up a desktop within 2 minutes, everything it started
-# is stopped and the usual start below is used. Logs: /tmp/startplasma.log (and /tmp/kwin.log).
+# the settings KWin and the programs need are all set here. It can take a few minutes. Only if Plasma's startup ends by itself is the usual start below used. Logs: /tmp/startplasma.log (and /tmp/kwin.log).
 full_session() {
-  rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
+  pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup 2>/dev/null
+  pkill -KILL Xwayland.real Xwayland 2>/dev/null; sleep 1
+  rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock"
   . /etc/box/env.sh 2>/dev/null
   export LD_PRELOAD="$PRE" KWIN_COMPOSE=O2 XDG_SESSION_TYPE=wayland
   if [ -f /opt/mesa/lib/libEGL.so.1 ] && [ -f /opt/turnip/icd.json ] && [ ! -e "$HOME/.box-software" ]; then
@@ -138,11 +139,13 @@ full_session() {
       echo "== $(date +%T)"; ps -eo pid,ppid,etime,args 2>/dev/null | grep -E "startplasma|plasma_session|ksmserver|kwin_wayland|plasmashell|kded6|Xwayland|kcminit|kdeinit" | grep -v grep
       sleep 1
     done; echo "== $(date +%T) startplasma-wayland exited" ) >/tmp/full-ps.log 2>&1 &
+  # No time limit: it can take minutes, and stopping it half-way left the session running behind the usual start (two desktops on
+  # top of each other). Only if startplasma-wayland itself ends does this return failure.
   i=0
-  while [ $i -lt 120 ]; do
-    kill -0 $SP 2>/dev/null || break
+  while kill -0 $SP 2>/dev/null; do
     pidof plasmashell >/dev/null 2>&1 && pidof kwin_wayland >/dev/null 2>&1 && return 0
     sleep 1; i=$((i + 1))
+    [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s)..."
   done
   return 1
 }
