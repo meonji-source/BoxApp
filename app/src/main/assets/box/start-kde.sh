@@ -139,7 +139,17 @@ rm -f "$HOME"/.cache/ksycoca6_* 2>/dev/null
 if [ -f /usr/share/applications/firefox.desktop ] && grep -q "^Exec=/usr/lib/firefox/firefox" /usr/share/applications/firefox.desktop; then
   sed -i 's|^Exec=/usr/lib/firefox/firefox|Exec=/usr/local/bin/firefox|' /usr/share/applications/firefox.desktop
 fi
-kbuildsycoca6 --noincremental >/tmp/sycoca.log 2>&1
+/usr/bin/kbuildsycoca6 --noincremental >/tmp/sycoca.log 2>&1
+# After this build the cache is complete. KDE's own services (kded, the launcher) keep starting kbuildsycoca6 on their own
+# here, and every rewrite empties the application launcher for a moment. Put a stand-in first in PATH that records who asked
+# (/tmp/sycoca-calls.log) and does nothing. To rebuild by hand: BOX_REBUILD=1 kbuildsycoca6 --noincremental
+cat >/usr/local/bin/kbuildsycoca6 <<'WRAP'
+#!/bin/sh
+if [ -n "$BOX_REBUILD" ]; then exec /usr/bin/kbuildsycoca6 "$@"; fi
+echo "$(date +%T) skipped kbuildsycoca6 $* (parent: $(tr '\0' ' ' </proc/$PPID/cmdline 2>/dev/null))" >>/tmp/sycoca-calls.log
+exit 0
+WRAP
+chmod 755 /usr/local/bin/kbuildsycoca6
 foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
 # kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
