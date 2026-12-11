@@ -71,7 +71,8 @@ PRE="$GP${FS:+ $FS}"
 XW=""
 if [ -x /usr/bin/Xwayland ]; then
   XW="--xwayland"
-  rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null
+  pkill -KILL Xwayland.real 2>/dev/null
+  rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null
   mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix 2>/dev/null
 fi
 # KWin starts Xwayland with its own environment, whose LD_LIBRARY_PATH points at Box's Mesa; Xwayland's libGL then fails to
@@ -145,6 +146,8 @@ if [ -e "$HOME/.box-full-session" ] && command -v startplasma-wayland >/dev/null
   tail -30 /tmp/startplasma.log
   kill $SP 2>/dev/null; pkill -TERM plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null; sleep 2
   pkill -KILL plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null
+  pkill -KILL Xwayland.real Xwayland 2>/dev/null   # the display number :0 must be free again for the usual start
+  rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock" 2>/dev/null
   unset LD_PRELOAD KWIN_COMPOSE GALLIUM_DRIVER MESA_EXTENSION_OVERRIDE
   export WAYLAND_DISPLAY="$HOST"
   echo "Continuing with the usual start."
