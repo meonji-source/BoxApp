@@ -83,6 +83,7 @@ export SHELL=/bin/sh
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
 export XDG_SESSION_TYPE=wayland
+[ -x /usr/bin/Xwayland ] && export DISPLAY=:0
 if [ -f /opt/turnip/icd.json ]; then export VK_ICD_FILENAMES=/opt/turnip/icd.json; fi
 if [ -f /opt/mesa/lib/libEGL.so.1 ]; then
   export LD_LIBRARY_PATH=/opt/mesa/lib${'$'}{LD_LIBRARY_PATH:+:${'$'}LD_LIBRARY_PATH}

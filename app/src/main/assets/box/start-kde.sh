@@ -57,6 +57,11 @@ elif [ ! -f "$HOME/.config/kwinrc" ]; then
 fi
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
+# Box's stand-in GPU (libboxgbm) for every program of the session, not only KWin and Firefox: a render node for programs that look
+# for one (Chromium, ...), and frames allocated by Box so they can be shown. Everything started from here inherits it.
+GP=""
+[ -f /nb/libboxgbm.so ] && [ -e /usr/lib/libwayland-client.so.0 ] && [ ! -e "$HOME/.box-no-gpu-apps" ] && GP=/nb/libboxgbm.so
+PRE="$GP${FS:+ $FS}"
 # X11 programs: KWin starts a rootless Xwayland when asked (it takes display :0 here) and Plasma hands DISPLAY to what it starts.
 XW=""
 if [ -x /usr/bin/Xwayland ]; then
@@ -125,7 +130,8 @@ for v in QT_QUICK_BACKEND MESA_EXTENSION_OVERRIDE XDG_SESSION_TYPE MOZ_ENABLE_WA
   eval "[ -n \"\${$v:-}\" ]" && dbus-update-activation-environment "$v" >>/tmp/dbus-env.log 2>&1
 done
 # kded, kioworkers and the other services D-Bus starts need libboxfs too (it slows KDE's service-cache re-checks).
-[ -n "$FS" ] && dbus-update-activation-environment LD_PRELOAD="$FS" >>/tmp/dbus-env.log 2>&1
+[ -n "$PRE" ] && dbus-update-activation-environment LD_PRELOAD="$PRE" >>/tmp/dbus-env.log 2>&1
+dbus-update-activation-environment BOX_GPU_STANDIN="${GP:+1}" MOZ_DRM_DEVICE=/dev/null >>/tmp/dbus-env.log 2>&1
 # KDE's application cache was being rewritten about once a minute (each rewrite re-reads every .desktop file and
 # reloads the menu), which keeps plasmashell busy. Start from a clean, complete cache, make sure the standard
 # application directories exist,.
@@ -172,7 +178,7 @@ while [ $try -le 4 ]; do
     export QT_QUICK_BACKEND=software
     dbus-update-activation-environment QT_QUICK_BACKEND >>/tmp/dbus-env.log 2>&1
   fi
-  LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
+  LD_PRELOAD="$PRE" MOZ_DRM_DEVICE=/dev/null plasmashell >/tmp/plasma.log 2>&1 &
   PL=$!
   t=0
   while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do

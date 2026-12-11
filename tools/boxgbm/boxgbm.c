@@ -234,10 +234,13 @@ static void crashed(int sig, siginfo_t *si, void *uc) {
 /* Qt in the guest is built with assertions on, and one failing inside KWin (Window::transientPlacement) ends the whole
  * desktop. Replacing Qt's assert functions keeps the desktop alive: the condition is logged, and execution goes on. */
 static int asserts_seen;
+static int is_kwin;                                          /* set at load; the rescues in this file are for KWin only, other programs behave as usual */
 void _Z9qt_assertPKcS0_i(const char *assertion, const char *file, int line) {
+    if (!is_kwin) { void (*real)(const char *, const char *, int) = dlsym(RTLD_NEXT, "_Z9qt_assertPKcS0_i"); if (real) real(assertion, file, line); abort(); }
     if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s (%s:%d)\n", assertion, file, line);
 }
 void _Z11qt_assert_xPKcS0_S0_i(const char *where, const char *what, const char *file, int line) {
+    if (!is_kwin) { void (*real)(const char *, const char *, const char *, int) = dlsym(RTLD_NEXT, "_Z11qt_assert_xPKcS0_S0_i"); if (real) real(where, what, file, line); abort(); }
     if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s: %s (%s:%d)\n", where, what, file, line);
 }
 /* musl's assert(): say which condition failed before the process ends, so the log names it. */
@@ -261,7 +264,8 @@ static int in_kwin(void) {                                   /* the memcpy rescu
     b[n] = 0; return strstr(b, "kwin") != NULL;
 }
 __attribute__((constructor)) static void boxgbm_init(void) {
-    if (!in_kwin()) return;
+    is_kwin = in_kwin();
+    if (!is_kwin) return;
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
 }
