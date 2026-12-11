@@ -12,7 +12,10 @@ cat > "$R/tmp/inner.sh" <<'IN'
 export HOME=/root XDG_RUNTIME_DIR=/tmp/rt PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE XDG_SESSION_TYPE=wayland KWIN_COMPOSE=Q QT_QPA_PLATFORM=wayland
 export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true"
-eval "$(dbus-launch --sh-syntax)"
+dbus-uuidgen --ensure 2>/dev/null
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/rt/bus
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
+sleep 1; echo "bus: $(ls /tmp/rt)"
 # as on the device: the early kcminit steps are skipped
 for kp in kcminit_startup kcminit; do mv /usr/bin/$kp /usr/bin/$kp.real 2>/dev/null; printf '#!/bin/sh\nexit 0\n' > /usr/bin/$kp; chmod 755 /usr/bin/$kp; done
 mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix
