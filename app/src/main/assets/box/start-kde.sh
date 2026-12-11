@@ -139,10 +139,13 @@ full_session() {
   export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true;kde.ksmserver.debug=true;kwin_core.debug=true"
   # kcminit (applies the font and style settings first thing) hangs here and plasma_session waits for it forever, so plasmashell
   # never starts. The settings are read by the programs themselves anyway: the early step is skipped.
-  if [ -x /usr/bin/kcminit_startup ] && ! grep -q BOX_SKIP /usr/bin/kcminit_startup 2>/dev/null; then
-    [ -e /usr/bin/kcminit_startup.real ] || mv /usr/bin/kcminit_startup /usr/bin/kcminit_startup.real
-    printf '#!/bin/sh\n# BOX_SKIP\nexit 0\n' > /usr/bin/kcminit_startup; chmod 755 /usr/bin/kcminit_startup
-  fi
+  # ksmserver runs `kcminit` itself as well (06:25:22 in full-ps.log, and plasmashell never followed), so both are skipped.
+  for kp in kcminit_startup kcminit; do
+    if [ -x /usr/bin/$kp ] && ! grep -q BOX_SKIP /usr/bin/$kp 2>/dev/null; then
+      [ -e /usr/bin/$kp.real ] || mv /usr/bin/$kp /usr/bin/$kp.real
+      printf '#!/bin/sh\n# BOX_SKIP\nexit 0\n' > /usr/bin/$kp; chmod 755 /usr/bin/$kp
+    fi
+  done
   pkill -KILL kcminit 2>/dev/null
   startplasma-wayland >/tmp/startplasma.log 2>&1 &
   SP=$!
