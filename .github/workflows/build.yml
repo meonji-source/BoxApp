@@ -234,6 +234,18 @@ jobs:
         with: { name: native-aarch64, path: out/ }
       - run: sh tests/boxld/kwin-test.sh
 
+  # Plasma's own session under boxld: does plasmashell start? (On the device it does not.) Informational.
+  boxld-plasma:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - run: sh tests/boxld/plasma-test.sh
+
   build:
     needs: [native, wayland-test, boxd]
     runs-on: ubuntu-latest

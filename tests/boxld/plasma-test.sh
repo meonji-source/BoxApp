@@ -1,0 +1,41 @@
+#!/bin/sh
+# Plasma's own session (startplasma-wayland) under boxld, nested in a KWin that has no screen (--virtual), the way Box nests it in the
+# Android compositor. Informational: it is how we look for what makes plasma_session wait (on the device plasmashell never starts).
+# Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
+set -u
+docker rm -f pl >/dev/null 2>&1
+docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+R=$(mktemp -d); docker export pl | tar -x -C "$R"
+chmod 755 out/libboxld.so
+mkdir -p "$R/tmp/rt" "$R/root"; chmod 700 "$R/tmp/rt"
+cat > "$R/tmp/inner.sh" <<'IN'
+export HOME=/root XDG_RUNTIME_DIR=/tmp/rt PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE XDG_SESSION_TYPE=wayland KWIN_COMPOSE=Q QT_QPA_PLATFORM=wayland
+export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true"
+eval "$(dbus-launch --sh-syntax)"
+# as on the device: the early kcminit steps are skipped
+for kp in kcminit_startup kcminit; do mv /usr/bin/$kp /usr/bin/$kp.real 2>/dev/null; printf '#!/bin/sh\nexit 0\n' > /usr/bin/$kp; chmod 755 /usr/bin/$kp; done
+mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix
+kwin_wayland --virtual --socket host --no-lockscreen --no-global-shortcuts >/tmp/host-kwin.log 2>&1 &
+i=0; while [ ! -S /tmp/rt/host ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+echo "host compositor socket after ${i}s: $(ls /tmp/rt)"
+export WAYLAND_DISPLAY=host
+kded6 >/tmp/kded6.log 2>&1 &
+sleep 2
+startplasma-wayland >/tmp/startplasma.log 2>&1 &
+SP=$!
+t=0
+while [ $t -lt 150 ]; do
+  kill -0 $SP 2>/dev/null || { echo "startplasma-wayland ended after ${t}s"; break; }
+  if pidof plasmashell >/dev/null 2>&1; then echo "PLASMASHELL UP after ${t}s"; break; fi
+  sleep 5; t=$((t+5))
+  [ $((t % 30)) -eq 0 ] && echo "waiting ${t}s: $(ps -eo comm | grep -E 'plasma|ksm|kwin|kded' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+done
+echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
+echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
+echo "--- D-Bus names"; dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | sort | tr '\n' ' '
+echo; pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kded6 2>/dev/null; true
+IN
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
+  timeout 240 out/libboxld.so /bin/sh /tmp/inner.sh
+echo "exit $?"
