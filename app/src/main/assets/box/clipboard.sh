@@ -1,0 +1,44 @@
+#!/bin/sh
+# Written by Box. Keeps Android's clipboard and the desktop's the same. Started by start-kde.
+# The desktop side is Klipper, KDE's clipboard manager (D-Bus org.kde.klipper); the Android side is WaylandActivity, which
+# exchanges text with this script through two files:  box-clip-out (desktop -> Android)  and  box-clip-in (Android -> desktop).
+D=/tmp/box-wayland
+KL="--session --dest=org.kde.klipper /klipper"
+pidof klipper >/dev/null 2>&1 || { klipper >/tmp/klipper.log 2>&1 & }
+
+get() { dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>/dev/null; }
+
+# Wait for Klipper to answer (it starts after the desktop).
+i=0
+while [ $i -lt 60 ]; do
+  dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents >/dev/null 2>&1 && break
+  i=$((i + 1)); sleep 2
+done
+
+last=$(get)          # what is there at the start is not sent anywhere
+rm -f /tmp/box-clip-poke
+# Klipper announces every change; the periodic check below is the fallback if the announcement does not arrive.
+dbus-monitor --session "type='signal',interface='org.kde.klipper.klipper'" 2>/dev/null | while read -r l; do
+  case "$l" in *clipboardHistoryUpdated*) : > /tmp/box-clip-poke;; esac
+done &
+
+n=0
+while :; do
+  if [ -f "$D/box-clip-in" ]; then
+    in=$(cat "$D/box-clip-in"); rm -f "$D/box-clip-in"
+    if [ -n "$in" ] && [ "$in" != "$last" ]; then
+      last="$in"
+      dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:$in" >/dev/null 2>&1
+    fi
+  fi
+  n=$((n + 1))
+  if [ -f /tmp/box-clip-poke ] || [ $((n % 8)) -eq 0 ]; then
+    rm -f /tmp/box-clip-poke
+    cur=$(get)
+    if [ -n "$cur" ] && [ "$cur" != "$last" ]; then
+      last="$cur"
+      printf '%s' "$cur" > "$D/box-clip-out.tmp" && mv "$D/box-clip-out.tmp" "$D/box-clip-out"
+    fi
+  fi
+  sleep 0.25
+done

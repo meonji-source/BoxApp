@@ -205,6 +205,8 @@ while [ $try -le 4 ]; do
   rm -f "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
   try=$((try + 1))
 done
+# Android's clipboard and KDE's stay the same (see assets/box/clipboard.sh).
+[ -x /usr/local/bin/box-clipboard ] && { /usr/local/bin/box-clipboard >/tmp/clipboard.log 2>&1 & }
 echo "Qt Quick: $QUICK rendering" >>/tmp/kwin-mode
 wait $KWIN
 rc=$?

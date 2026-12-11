@@ -1,12 +1,17 @@
 package dev.box
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -37,8 +42,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         const val SCALE = 1
         /** Box draws RENDER_DIVISOR times fewer pixels each way than the panel has; Android enlarges the picture. */
         const val RENDER_DIVISOR = 2
-        /** Pin the screen while the desktop runs, so Android keeps Alt+Tab, the Meta key and the system gestures out of it. */
-        const val PIN_SCREEN = true
+        /** Screen pinning stopped the window from floating or resizing. Keys are taken by BoxKeyService (an accessibility service) instead. */
+        const val PIN_SCREEN = false
+        /** The window that has the focus, for BoxKeyService. */
+        @Volatile var active: WaylandActivity? = null
         /** Two Back presses this close together leave the desktop; a single Back is passed to it as Escape. */
         private const val DOUBLE_BACK_MS = 700L
         const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
@@ -144,13 +151,13 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) { active = this; hideSystemBars(); androidClipChanged() } else if (active === this) active = null
     }
 
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        if (PIN_SCREEN) runCatching { startLockTask() }   // Android asks once to confirm; leave with Back twice
+        if (PIN_SCREEN) runCatching { startLockTask() } else runCatching { stopLockTask() }   // an older version pinned the screen
     }
 
     // ---- diagnostics: runs /usr/local/bin/box-diag in the guest next to the running desktop (see assets/box/diag.sh) ----
@@ -273,6 +280,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             window.decorView.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             deskRoot.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             followPointerLock()
+            startClipboard()
+            window.decorView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or2, ob ->
+                if (r - l != or2 - ol || b - t != ob - ot) onViewResized(r - l, b - t)
+            }
+            askForKeyService()
             AudioBridge.start(Guest.rootfs(this))
             window.decorView.postDelayed({
                 if (compositor == started && started != 0L)
@@ -319,6 +331,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun followPointerLock() {
         val view = window.decorView
         if (compositor != 0L) checkDisplayRequest()
+        if (compositor != 0L && ++clipTick % 5 == 0) checkClipboardOut()
         if (compositor != 0L && hasWindowFocus()) {
             if (!deskRoot.isFocused) deskRoot.requestFocus()
             if (!deskRoot.hasPointerCapture()) deskRoot.requestPointerCapture()
@@ -379,6 +392,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             }
             // The resolution is what Box draws: a fixed-size surface that Android scales to the panel.
             surfaceHolder?.setFixedSize(w, h)
+            userRes = w to h
             outW = w; outH = h; outHz = hz.toFloat()
             val viewW = window.decorView.width.takeIf { it > 0 } ?: w
             val viewH = window.decorView.height.takeIf { it > 0 } ?: h
@@ -389,6 +403,96 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             publishModes()
             say("Display: ${w}x$h at $hz Hz")
         }
+    }
+
+    // ---- floating window: the desktop follows the size of the window ----
+
+    private var userRes: Pair<Int, Int>? = null   // a resolution chosen with box-display stays, whatever the window size
+
+    private fun onViewResized(vw: Int, vh: Int) {
+        if (compositor == 0L || vw <= 0 || vh <= 0) return
+        val (w, h) = userRes ?: ((vw / RENDER_DIVISOR) to (vh / RENDER_DIVISOR))
+        if (w < 160 || h < 120) return
+        if (w != outW || h != outH) {
+            surfaceHolder?.setFixedSize(w, h)
+            outW = w; outH = h
+            nativeSetOutput(compositor, w, h, outHz)
+            publishModes()
+        }
+        scaleX = (w.toFloat() / SCALE) / vw
+        scaleY = (h.toFloat() / SCALE) / vh
+        note("window ${vw}x$vh -> desktop ${w}x$h")
+    }
+
+    // ---- keys: BoxKeyService (an accessibility service) hands them over before Android's own shortcuts see them ----
+
+    private fun keyServiceOn(): Boolean =
+        (Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "").contains("BoxKeyService")
+
+    private fun askForKeyService() {
+        if (keyServiceOn()) return
+        val prefs = getSharedPreferences("box", MODE_PRIVATE)
+        if (prefs.getBoolean("keys_declined", false)) return
+        runCatching {
+            AlertDialog.Builder(this)
+                .setTitle("Keyboard shortcuts")
+                .setMessage("Android keeps keys like Win and Alt+Tab for itself. Turn on \"Box keyboard\" in Accessibility settings (under installed apps) and they go to the desktop while Box is in front.")
+                .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                .setNegativeButton("Not now", null)
+                .setNeutralButton("Don't ask again") { _, _ -> prefs.edit().putBoolean("keys_declined", true).apply() }
+                .show()
+        }
+    }
+
+    /** A physical key for the desktop. False when Android should keep it (Back, Home, volume, on-screen keyboard keys, ...). */
+    fun forwardKey(e: KeyEvent): Boolean {
+        if (compositor == 0L || e.scanCode == 0 || e.keyCode in SYSTEM_KEYS) return false
+        if (e.keyCode == KeyEvent.KEYCODE_D && e.isCtrlPressed && e.isAltPressed) {
+            if (e.action == KeyEvent.ACTION_UP) setOverlay(!overlayOn)
+            return true
+        }
+        if (e.repeatCount == 0) nativeKey(compositor, e.scanCode, e.action == KeyEvent.ACTION_DOWN)   // clients repeat keys themselves
+        return true
+    }
+
+    // ---- clipboard: the guest tool box-clipboard (assets/box/clipboard.sh) exchanges text with KDE's clipboard (Klipper) through two files ----
+
+    private var clip: ClipboardManager? = null
+    private var lastClip: String? = null
+    private var clipOutStamp = 0L
+    private var clipTick = 0
+
+    private fun startClipboard() {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        clip = cm
+        cm.addPrimaryClipChangedListener { androidClipChanged() }
+    }
+
+    /** Android's clipboard changed (or the window got the focus, which is when Android lets an app read it): pass the text on. */
+    private fun androidClipChanged() {
+        val dir = runtimeDir ?: return
+        if (compositor == 0L) return
+        val text = runCatching { clip?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() }.getOrNull() ?: return
+        if (text.isEmpty() || text == lastClip || text.length > 1_000_000) return
+        lastClip = text
+        Thread {
+            runCatching {
+                val tmp = File(dir, "box-clip-in.tmp"); tmp.writeText(text); tmp.renameTo(File(dir, "box-clip-in"))
+            }
+        }.start()
+    }
+
+    /** The desktop copied something: put it on Android's clipboard. */
+    private fun checkClipboardOut() {
+        val f = File(runtimeDir ?: return, "box-clip-out")
+        if (!f.exists()) return
+        val stamp = f.lastModified()
+        if (stamp == clipOutStamp) return
+        clipOutStamp = stamp
+        val text = runCatching { f.readText() }.getOrNull() ?: return
+        if (text.isEmpty() || text == lastClip) return
+        lastClip = text
+        runCatching { clip?.setPrimaryClip(ClipData.newPlainText("Box", text)) }
     }
 
     private fun capturedEvent(e: MotionEvent): Boolean {
@@ -483,10 +587,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             return true
         }
         // scanCode is the Linux key code for physical keyboards (0 for on-screen keyboards, handled later).
+        // (With BoxKeyService on, physical keys never get here: the service sends them through forwardKey.)
         note("key ${KeyEvent.keyCodeToString(e.keyCode)} scan=${e.scanCode} ${if (e.action == KeyEvent.ACTION_DOWN) "down" else "up"}" +
             if (e.scanCode == 0) " (no scan code: not forwarded)" else if (e.keyCode in SYSTEM_KEYS) " (kept by Android)" else "")
-        if (compositor == 0L || e.scanCode == 0 || e.keyCode in SYSTEM_KEYS) return super.dispatchKeyEvent(e)
-        if (e.repeatCount == 0) nativeKey(compositor, e.scanCode, e.action == KeyEvent.ACTION_DOWN)   // clients repeat keys themselves
+        if (!forwardKey(e)) return super.dispatchKeyEvent(e)
         return true
     }
 
@@ -496,6 +600,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        if (active === this) active = null
         runCatching { stopLockTask() }
         super.onDestroy()
     }
