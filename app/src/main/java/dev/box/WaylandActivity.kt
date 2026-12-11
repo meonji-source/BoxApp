@@ -97,6 +97,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         }
         hideSystemBars()
         val screen = SurfaceView(this).apply { holder.addCallback(this@WaylandActivity) }
+        screenView = screen
         messages = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8)) }
         inputInfo = TextView(this).apply {
             setTextColor(Color.parseColor("#9FE8A8")); textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE
@@ -281,9 +282,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             deskRoot.setOnCapturedPointerListener { _, e -> capturedEvent(e) }
             followPointerLock()
             startClipboard()
-            window.decorView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or2, ob ->
-                if (r - l != or2 - ol || b - t != ob - ot) onViewResized(r - l, b - t)
-            }
+            window.decorView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitToWindow() }
             askForKeyService()
             AudioBridge.start(Guest.rootfs(this))
             window.decorView.postDelayed({
@@ -331,7 +330,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun followPointerLock() {
         val view = window.decorView
         if (compositor != 0L) checkDisplayRequest()
-        if (compositor != 0L && ++clipTick % 5 == 0) checkClipboardOut()
+        if (compositor != 0L && ++clipTick % 5 == 0) { checkClipboardOut(); fitToWindow() }
         if (compositor != 0L && hasWindowFocus()) {
             if (!deskRoot.isFocused) deskRoot.requestFocus()
             if (!deskRoot.hasPointerCapture()) deskRoot.requestPointerCapture()
@@ -408,6 +407,29 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     // ---- floating window: the desktop follows the size of the window ----
 
     private var userRes: Pair<Int, Int>? = null   // a resolution chosen with box-display stays, whatever the window size
+
+    private lateinit var screenView: SurfaceView
+    private var fitW = 0
+    private var fitH = 0
+
+    /**
+     * A floating window can be larger than the display or sit partly off it (freeform places it a little in from the corner): the part
+     * outside is never seen. The desktop is sized to the part that is on the display, and the surface view is shrunk to match.
+     */
+    private fun fitToWindow() {
+        if (compositor == 0L) return
+        val v = window.decorView
+        if (v.width <= 0 || v.height <= 0) return
+        val loc = IntArray(2); v.getLocationOnScreen(loc)
+        val dm = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealMetrics(dm)
+        val vw = minOf(v.width, maxOf(dm.widthPixels - maxOf(loc[0], 0), 160))
+        val vh = minOf(v.height, maxOf(dm.heightPixels - maxOf(loc[1], 0), 120))
+        if (vw == fitW && vh == fitH) return
+        fitW = vw; fitH = vh
+        screenView.layoutParams = FrameLayout.LayoutParams(vw, vh)
+        onViewResized(vw, vh)
+    }
 
     private fun onViewResized(vw: Int, vh: Int) {
         if (compositor == 0L || vw <= 0 || vh <= 0) return
