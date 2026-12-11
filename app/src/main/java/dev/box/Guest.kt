@@ -31,7 +31,7 @@ object Guest {
         fun put(path: String, text: String, overwrite: Boolean = false) {
             val f = File(root, path)
             if (f.exists() && !overwrite) return
-            runCatching { f.parentFile?.mkdirs(); f.writeText(text) }
+            runCatching { f.parentFile?.mkdirs(); f.writeText(text); if (path.startsWith("usr/local/bin/")) f.setExecutable(true, false) }
         }
         // D-Bus, KDE and Firefox identify the machine by this id.
         val id = File(root, "etc/machine-id").takeIf { it.isFile }?.readText()?.trim().orEmpty()
@@ -44,7 +44,18 @@ object Guest {
         put("etc/shells", "/bin/sh\n/bin/ash\n")
         put("etc/box/env.sh", ENV_SH, true)
         runCatching { put("usr/local/bin/start-kde", c.assets.open("box/start-kde.sh").bufferedReader().use { it.readText() }, true) }
+        runCatching { put("usr/local/bin/box-display", c.assets.open("box/display.sh").bufferedReader().use { it.readText() }, true) }
+        // Shows up in the application launcher as "Display (Box)".
+        put("usr/share/applications/box-display.desktop",
+            "[Desktop Entry]\nType=Application\nName=Display (Box)\nComment=Resolution and refresh rate\nExec=/usr/local/bin/box-display\nIcon=preferences-desktop-display\nTerminal=false\nCategories=Settings;\n", true)
         runCatching { put("usr/local/bin/box-diag", c.assets.open("box/diag.sh").bufferedReader().use { it.readText() }, true) }
+        // Firefox gets Box's stand-in GPU device (libboxgbm), which it needs to share frames with the compositor.
+        put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
+            "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/null}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
+        // Sound: ALSA's default device is libboxalsa, which hands raw PCM to a pipe that AudioBridge plays (see AudioBridge.kt).
+        // It keeps its own time: a write only copies into a ring and the position it reports is what has really been delivered.
+        // (ALSA's file plugin with a null slave blocked the program's write behind a lock that Firefox's audio clock needs.)
+        put("etc/asound.conf", "pcm_type.box {\n  lib \"/nb/libboxalsa.so\"\n}\npcm.!default {\n  type box\n  file \"/tmp/box-audio.pcm\"\n}\n", true)
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
         // Firefox starts without asking questions when a default profile already exists.
@@ -54,6 +65,16 @@ object Guest {
         // Firefox may not trust a GPU without a DRM render node; ask for GPU drawing. Written once, so it can be changed.
         if (File(root, "opt/mesa/lib/libEGL.so.1").exists())
             put("root/.mozilla/firefox/box.default/user.js", "user_pref(\"gfx.webrender.all\", true);\n")
+        // Firefox asks the audio device for a 60 ms buffer (its default is 100 ms). Added to an existing user.js too, once, so a
+        // value the user changed later stays; the 30 ms an earlier version added is raised to 60.
+        File(root, "root/.mozilla/firefox/box.default/user.js").takeIf { it.isFile }?.let { f ->
+            runCatching {
+                val text = f.readText()
+                val key = "user_pref(\"media.cubeb_latency_playback_ms\", "
+                if (!text.contains("media.cubeb_latency_playback_ms")) f.appendText((if (text.endsWith("\n")) "" else "\n") + key + "60);\n")
+                else if (text.contains(key + "30);")) f.writeText(text.replace(key + "30);", key + "60);"))
+            }
+        }
     }
 
     /** Variables for graphical programs. Sourced by login shells, and by interactive ones through ENV. */

@@ -43,6 +43,8 @@ jobs:
           PY
       - name: Mouse and keyboard reach a real client
         run: cargo run --manifest-path wayland/Cargo.toml --locked --example input
+      - name: A client can lock the pointer and gets relative motion
+        run: cargo run --manifest-path wayland/Cargo.toml --locked --example lock
       # The app tells users to install these from the same Alpine release.
       - run: |
           docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients xkeyboard-config; command -v weston-simple-shm weston-flower; test -d /usr/share/X11/xkb'
@@ -161,6 +163,40 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache firefox binutils >/dev/null 2>&1; echo "== strings"; strings -n 3 /usr/lib/firefox/glxtest | grep -i "^-[-a-z]\|wayland\|WAYLAND\|\.so\|ERROR\|usage\|drm\|render" | head -60; echo "== run variants"; for a in "-f 1 -w" "-f 1 --wayland" "-f 1 -d"; do echo "-- $a"; MOZ_ENABLE_WAYLAND=1 WAYLAND_DISPLAY=wayland-9 XDG_RUNTIME_DIR=/tmp /usr/lib/firefox/glxtest $a 2>&1 | head -5; done'
+      - name: firefox drm device strings
+        continue-on-error: true
+        run: |
+          docker run --rm arm64v8/alpine:3.22 sh -c 'apk add --no-cache firefox binutils >/dev/null 2>&1; for f in /usr/lib/firefox/libxul.so /usr/lib/firefox/glxtest; do echo "== $f"; strings -n 4 $f | grep -i "MOZ_DRM\|MOZ_DISABLE_DMABUF\|MOZ_ENABLE_DMABUF\|drm-device\|DrmRenderDevice\|drm_render\|renderD\|/dev/dri\|DRM_RENDERDEVICE\|dmabuf\.[a-z-]*" | sort -u | head -40; done'
+      - name: Sound path (libboxalsa into a pipe) under boxld
+        run: |
+          R=$(mktemp -d); docker export "$(docker create arm64v8/alpine:3.22)" | tar -x -C "$R"
+          cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp" "$R/nb"
+          cp out/libboxalsa.so "$R/nb/libboxalsa.so"
+          export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
+          B="$PWD/out/libboxld.so"
+          $B /bin/sh -c 'apk add --no-cache alsa-utils alsa-lib >/dev/null 2>&1; aplay --version | head -1'
+          printf 'pcm_type.box {\n  lib "/nb/libboxalsa.so"\n}\npcm.!default {\n  type box\n  file "/tmp/box-audio.pcm"\n}\n' > "$R/etc/asound.conf"
+          mkfifo "$R/tmp/box-audio.pcm"
+          # the reader stands in for the app's AudioTrack: it takes 4 KB at a time and plays them in real time (48 kHz, 16-bit, stereo)
+          cat > /tmp/reader.py <<'PY'
+          import os, sys, time
+          fd = os.open(sys.argv[1], os.O_RDONLY); out = open(sys.argv[2], "wb"); t0 = time.time()
+          while time.time() - t0 < 12:
+              d = os.read(fd, 4096)
+              if not d: break
+              out.write(d); time.sleep(len(d) / 192000.0)
+          PY
+          python3 /tmp/reader.py "$R/tmp/box-audio.pcm" /tmp/captured.pcm &
+          sleep 1
+          S=$(date +%s.%N)
+          $B /bin/sh -c 'timeout 30 aplay -D default -f S16_LE -r 48000 -c 2 -d 3 /dev/zero >/tmp/aplay.txt 2>&1; echo aplay exit $?; head -5 /tmp/aplay.txt'
+          E=$(date +%s.%N)
+          sleep 1; kill %1 2>/dev/null || true
+          ls -l /tmp/captured.pcm
+          echo "aplay took $(echo "$E - $S" | bc) s for 3 s of audio"
+          test "$(stat -c %s /tmp/captured.pcm)" -ge 500000
+          # played in real time, not at once
+          test "$(echo "$E - $S > 2.5" | bc)" = 1
       - uses: actions/upload-artifact@v4
         with: { name: native-aarch64, path: out/ }
 
@@ -261,7 +297,7 @@ jobs:
         with: { name: boxd-aarch64, path: app/src/main/jniLibs/arm64-v8a }
       - name: Verify helpers are present (fatal)
         run: |
-          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so libgputest_sigdump.so libboxd.so libboxld.so; do
+          for f in libproot.so libbench.so libgputest_vk.so libgputest_gl.so libgputest_sigdump.so libboxd.so libboxld.so libboxalsa.so; do
             test -s app/src/main/jniLibs/arm64-v8a/$f || { echo "::error::$f missing"; exit 1; }
             chmod +x app/src/main/jniLibs/arm64-v8a/$f
           done

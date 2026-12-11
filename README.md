@@ -1,14 +1,14 @@
 <p align="center"><img src="docs/icon.svg" width="120" alt="Box"></p>
 
 # Box
-Self-contained Linux userland for the Xiaomi Pad 8, unrooted and proot-based.
+Self-contained Linux userland for the Xiaomi Pad 8, unrooted. It runs Alpine through `boxld`, Box's own in-process loader (proot is kept as a fallback).
 
 ## Goals
 1. A Linux system inside one Android app, with no root.
 2. GPU acceleration on the Adreno 825: Vulkan through Turnip (KGSL), then OpenGL through Zink, then output on screen.
 3. A systemd-compatible service supervisor (real systemd as PID 1 needs root).
 
-## Current state (2026-12-01)
+## Current state (2026-12-11)
 Checked on the device (kernel 6.6.118, Android 15 base):
 - [x] Alpine 3.22 installs, runs commands and installs packages with `apk`
 - [x] GPU driver add-on installs from a downloaded file
@@ -19,9 +19,20 @@ Checked on the device (kernel 6.6.118, Android 15 base):
 Not done or not tested:
 - [ ] Real workloads and performance (the tests below are small correctness checks)
 - [ ] Desktop OpenGL through Zink (only OpenGL ES has been tested)
-- [ ] Display surface
+- [x] Display surface: Box's own Wayland compositor (Smithay), with KDE Plasma running nested on it (KWin and Plasma drawn by the GPU through Zink and Turnip)
+- [x] `boxld` replaces proot: path translation in the process itself with seccomp, no ptrace tracer, so the Plasma stalls of 2.5 to 3 seconds are gone (`stat` about 10 us, was 156 us)
+- [x] Desktop apps: foot, Konsole, Dolphin and Firefox start; Firefox's GPU probe now reports the Adreno 825 (WebRender and accelerated canvas on)
 - [x] Service supervisor (`boxd`: reads systemd unit files, provides `systemctl` and `journalctl`, runs as an Android foreground service; see boxd/README.md)
 - [ ] Debian trixie and the glibc driver on the device
+- [x] Sound: Box's own ALSA device (`libboxalsa`, `tools/boxalsa`) writes into the app's AudioTrack; Firefox video and audio stay in step
+- [x] Mouse: the app captures the Android mouse, so KWin owns the pointer (no Android cursor, no edge gestures); KWin's own cursor is drawn by Box, by name from the Breeze theme (cursor-shape) or from KWin's picture; pointer lock (games) and relative motion are supported
+- [x] Screen: the refresh rate follows the panel (144 Hz here): Box answers `wp_presentation`, which KWin 6.3+ uses to learn the rate; resolution and refresh rate can be changed while running (Display (Box) in the launcher)
+- [x] KDE apps: System Settings, Dolphin, Konsole, Kate and more are installed with the desktop
+- [ ] Firefox: hardware video decoding (no VA-API) is off, and fullscreen WebGL is slow (about 27 fps) because DMABUF surface export is blocked as a "broken driver", so frames are copied through memory
+- [ ] vel.gg/bsz (Kino der Toten) loads but stays at the intro: the game's own asset gate takes minutes and the pointer lock has not been confirmed to reach the game
+- [ ] KDE's own Display page shows one fixed resolution (a nested KWin has a single mode); choosing one needs the Display (Box) tool or a patched KWin
+- [ ] Touch gestures and the on-screen keyboard
+- [ ] Ending all guest processes when the app exits (proot's `--kill-on-exit` has no equivalent yet)
 
 ## Build and install the app
 Actions -> **build-apk** -> Run workflow -> download artifact `Box.apk` (a plain APK, no unzipping) -> install it.
@@ -106,7 +117,28 @@ Plan:
 The plan allows adapting code from [Local Desktop](https://github.com/localdesktop/localdesktop) (GPL-3.0). None has
 been copied so far. Once any is, anything distributed must be under the GPL.
 
+## boxld, the proot replacement
+`boxld` (`tools/boxroot/boxld.c`) is a static arm64 program that loads each guest program itself and installs a seccomp
+filter. Calls that take a path are trapped with `SECCOMP_RET_TRAP`; a `SIGSYS` handler rewrites the path into the guest
+root (using `openat2` with `RESOLVE_IN_ROOT`) and repeats the call. `execve` runs the next program through `boxld` again.
+It also fakes root (`getuid` and friends return 0, `chown` does nothing). Things it does on purpose:
+- hot calls (`ppoll`, `epoll_pwait`) are not trapped, because that brought the lag back; `rt_sigprocmask` is, so `SIGSYS` is never blocked
+- programs that install their own seccomp filter (Firefox's sandbox) have it accepted and dropped, since it would kill the loader's own calls
+- `/proc/bus/pci/devices` reads as empty: Android denies it, and libpci then exits, which made Firefox block every GPU feature
+- `O_TMPFILE` answers `EOPNOTSUPP`, as under proot
+
+Switch back to proot by creating `files/use-proot` in the app's data folder. Tracing: create `files/box-trace`; the guest then writes `/tmp/boxld-trace.txt`.
+
+## Display, mouse and sound
+- **Display (Box)** (application launcher, or `box-display`): lists resolutions (the panel's size and fractions of it) and the panel's refresh rates, then applies the choice within a second. The app resizes its drawing surface (Android scales it to the panel), asks Android for the display mode, and tells the compositor, which updates the output mode and resizes full-screen windows. The Ctrl+Alt+D key shows or hides the debug overlay (hidden by default, so no Android view covers the desktop).
+- **Frame rate report:** every 5 seconds `/tmp/box-wayland/box-wl.log` gets a `frames:` line (commits, frame callbacks, draws, draw and swap time). It shows which stage limits the frame rate.
+- **Logs:** `/tmp/box-wayland/box-wl.log` (compositor), `/tmp/kwin.log`, `/tmp/plasma.log`.
+- **Cursor shapes:** if KWin asks by name, `cursor shape NAME` lines in the compositor log say whether the theme had it.
+
 ## Known issues
+- **KDE cache:** KSvg keeps its element cache in a file `~/.cache/ksvg-elements`; a directory of that name makes every lookup fail. `start-kde` removes such a directory.
+- **`unzip` install:** `apk add unzip` fails creating `usr/bin/zipinfo` ("Permission denied"); the other packages still install.
+- **Firefox crash can still end the desktop:** KWin can crash copying a client's shared-memory frame (seen with Firefox video). `libboxgbm` skips that one copy instead of dying; it is not confirmed fixed.
 - **Alpine 3.23:** `apk` fails with `Operation not permitted`. Its apk 3 saves files with `O_TMPFILE` + `linkat`, which
   fails under upstream proot 5.4.0 `--link2symlink` (reproduced on a PC). A trial build of Termux's proot compiled
   but could not run programs on the CI runner, so it was reverted.
@@ -118,5 +150,6 @@ been copied so far. Once any is, anything distributed must be under the GPL.
 ## Findings on this device
 - Syscall User Dispatch is unsupported, there is no `/dev/kvm`, and `/dev/kgsl-3d0` opens.
 - System calls without a path run at about native speed under proot.
+- Under `boxld` a `stat` takes about 10 us and a `fork` plus `exec` about 6 ms (100,000 `stat` calls in 1 s).
 - Path calls are much slower (one run, verbose logging on): `stat` 156.5 us vs 5.5 us native,
   `open`+`close` 114 us vs 8.3 us.

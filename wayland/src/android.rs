@@ -75,25 +75,38 @@ enum Input {
     Button(u32, bool),
     Axis(f64, f64),
     Key(u32, bool),
+    Relative(f64, f64),
+    /// New resolution (real pixels) and refresh rate (millihertz).
+    Output(usize, usize, i32),
 }
 
 struct Running {
     stop: Arc<AtomicBool>,
     /// True once the compositor thread is drawing with OpenGL ES (false: the slower CPU fallback).
     gpu: Arc<AtomicBool>,
+    /// True while a client (a game) has locked the pointer: the UI should capture the mouse.
+    locked: Arc<AtomicBool>,
     thread: JoinHandle<()>,
     input: Sender<Input>,
 }
 
-fn apply(server: &mut Server, queue: &Receiver<Input>) {
+/// Applies queued input; returns a new refresh rate (millihertz) if the output changed.
+fn apply(server: &mut Server, queue: &Receiver<Input>) -> Option<i32> {
+    let mut refresh = None;
     while let Ok(event) = queue.try_recv() {
         match event {
             Input::Motion(x, y) => server.pointer_motion(x, y),
             Input::Button(code, pressed) => server.pointer_button(code, pressed),
             Input::Axis(dx, dy) => server.pointer_axis(dx, dy),
             Input::Key(code, pressed) => server.key(code, pressed),
+            Input::Relative(dx, dy) => server.pointer_relative(dx, dy),
+            Input::Output(w, h, mhz) => {
+                server.set_output(w, h, mhz);
+                refresh = Some(mhz);
+            }
         }
     }
+    refresh
 }
 
 /// `width` x `height` are the surface's real pixels; clients see a screen `scale` times smaller and
@@ -104,12 +117,15 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
     crate::set_log(socket.with_file_name("box-wl.log"));
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);
-    // A red ring where the compositor thinks the pointer is: a finger leaves no cursor, and this shows input offsets.
-    server.show_pointer(true);
+    // No marker of our own at the pointer: the desktop (KWin) draws its cursor, and Android's pointer is hidden.
+    // (A red ring used to show where the compositor thought the pointer was, from when a finger left no cursor at all.)
+    server.show_pointer(false);
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     let gpu = Arc::new(AtomicBool::new(false));
     let gpu_flag = gpu.clone();
+    let locked = Arc::new(AtomicBool::new(false));
+    let locked_flag = locked.clone();
     let (input, queue) = channel();
     let thread = std::thread::spawn(move || {
         // OpenGL ES must be set up on the thread that draws with it. If that fails, draw on the CPU at the
@@ -125,7 +141,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
             // SAFETY: valid window; the system scales buffers of this size up to the surface.
             unsafe { ANativeWindow_setBuffersGeometry(window.0, logical_w as i32, logical_h as i32, RGBA_8888) };
         }
-        let frame_time = Duration::from_millis(16);
+        let mut frame_time = Duration::from_millis(16);
         let mut next = Instant::now();
         let mut last_turn = Instant::now();
         let mut reported = Instant::now();
@@ -138,12 +154,16 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
                 crate::log(&format!("loop stalled for {}ms between turns", gap.as_millis()));
             }
             if stats.elapsed().as_secs() >= 5 {
+                crate::log(&crate::metrics::report(stats.elapsed().as_secs_f64()));
                 stats = Instant::now();
                 let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0);
                 let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
                 crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));
             }
-            apply(&mut server, &queue);
+            if let Some(mhz) = apply(&mut server, &queue) {
+                frame_time = Duration::from_micros((1_000_000_000u64 / mhz.max(1000) as u64).max(4000));
+            }
+            locked_flag.store(server.pointer_locked(), Ordering::Relaxed);
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as i32;
             if let Err(e) = server.dispatch(wait.min(8)) {
                 crate::log(&format!("dispatch failed, compositor stops: {e}"));
@@ -167,7 +187,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
             }
         }
     });
-    Ok(Running { stop, gpu, thread, input })
+    Ok(Running { stop, gpu, locked, thread, input })
 }
 
 #[no_mangle]
@@ -224,6 +244,14 @@ fn send(handle: jlong, event: Input) {
     }
 }
 
+/// Change the screen's resolution (real pixels) and refresh rate (Hz) while the desktop runs.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeSetOutput<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, width: jint, height: jint, hz: f32) {
+    if width > 0 && height > 0 {
+        send(handle, Input::Output(width as usize, height as usize, (hz * 1000.0) as i32));
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_box_WaylandActivity_nativeMotion<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, x: f32, y: f32) {
     send(handle, Input::Motion(x as f64, y as f64));
@@ -242,6 +270,22 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeAxis<'local>(_env: JNI
 #[no_mangle]
 pub extern "system" fn Java_dev_box_WaylandActivity_nativeKey<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
     send(handle, Input::Key(code as u32, pressed != 0));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeRelative<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
+    send(handle, Input::Relative(dx as f64, dy as f64));
+}
+
+/// Whether a client has locked the pointer (the UI then captures the mouse and sends relative motion).
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeLocked<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
+    if handle == 0 {
+        return 0;
+    }
+    // SAFETY: as in nativeRenderer.
+    let running = unsafe { &*(handle as *const Running) };
+    running.locked.load(Ordering::Relaxed) as jboolean
 }
 
 /// Whether the compositor is drawing with OpenGL ES (the GPU) rather than the CPU fallback.

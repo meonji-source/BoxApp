@@ -259,7 +259,7 @@ impl Gl {
 
             self.frame += 1;
             for window in scene {
-                if let (Some((ahb, swap, serial)), Some(ext)) = (window.hw, self.hw.as_ref()) {
+                if let (Some((ahb, swap, serial, alpha)), Some(ext)) = (window.hw, self.hw.as_ref()) {
                     let frame = self.frame;
                     let display = self.display;
                     let entry = self.hw_textures.entry(serial).or_insert_with(|| {
@@ -280,11 +280,14 @@ impl Gl {
                     entry.seen = frame;
                     glBindTexture(GL_TEXTURE_2D, entry.id);
                     glUniform1f(self.swap, if swap { 1.0 } else { 0.0 });
-                    glUniform1f(self.opaque, 1.0);
+                    glUniform1f(self.opaque, if alpha { 0.0 } else { 1.0 });
                     let (lw, lh) = (logical.0 as f32, logical.1 as f32);
                     glUniform4f(self.rect, window.x as f32 / lw * 2.0 - 1.0, 1.0 - window.y as f32 / lh * 2.0, (window.x as f32 + window.width as f32) / lw * 2.0 - 1.0, 1.0 - (window.y as f32 + window.height as f32) / lh * 2.0);
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                     continue;
+                }
+                if window.pixels.len() < window.px_width * window.px_height || window.px_width == 0 || window.px_height == 0 {
+                    continue; // nothing to upload; never hand the driver a short buffer
                 }
                 glUniform1f(self.swap, 0.0);
                 glUniform1f(self.opaque, 0.0);
@@ -336,6 +339,14 @@ impl Gl {
             let submitted = started.elapsed();
             eglSwapBuffers(self.display, self.surface);
             let total = started.elapsed();
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let m = &crate::metrics::DRAWS;
+                m.fetch_add(1, Relaxed);
+                crate::metrics::DRAW_US.fetch_add(total.as_micros() as u64, Relaxed);
+                crate::metrics::SWAP_US.fetch_add((total - submitted).as_micros() as u64, Relaxed);
+                crate::metrics::DRAW_MAX_US.fetch_max(total.as_micros() as u64, Relaxed);
+            }
             if total.as_millis() > 25 {
                 crate::log(&format!("slow draw: {}ms to submit, {}ms in eglSwapBuffers, {} windows ({} hardware)", submitted.as_millis(), (total - submitted).as_millis(), scene.len(), scene.iter().filter(|w| w.hw.is_some()).count()));
             }

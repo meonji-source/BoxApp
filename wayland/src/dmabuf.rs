@@ -152,7 +152,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ParamsData> for State {
                 // of ending the client's connection.
                 let buffer = found(state, data, width, height, format).unwrap_or_else(|| {
                     crate::log(&format!("dmabuf: a client sent a buffer that Box did not allocate ({width}x{height}); it will not be shown"));
-                    BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false }
+                    BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false, alpha: false }
                 });
                 init.init(buffer_id, buffer);
             }
@@ -165,5 +165,5 @@ fn found(state: &State, data: &ParamsData, _width: i32, _height: i32, format: u3
     let plane = data.plane.lock().unwrap();
     let ahb = state.dmabufs.find(plane.as_ref()?)?;
     // The buffer is shared memory seen as R,G,B,A; a client drawing "ARGB8888" put B,G,R,A bytes in it.
-    Some(BoxBufferData { ahb, swap: matches!(format, ARGB8888 | XRGB8888) })
+    Some(BoxBufferData { ahb, swap: matches!(format, ARGB8888 | XRGB8888), alpha: matches!(format, ARGB8888 | ABGR8888) })
 }

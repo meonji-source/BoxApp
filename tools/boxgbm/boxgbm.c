@@ -144,23 +144,33 @@ struct fake { drmDevice dev; char *nodes[3]; char path[64]; platform_bus bus; pl
 static struct fake *fakes;
 #define NODE_DEV makedev(226, 128)
 
+static struct fake *new_fake(void) {
+    struct fake *f = calloc(1, sizeof *f);
+    const char *path = getenv("BOX_RENDER_NODE");
+    snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
+    f->nodes[2] = f->path;
+    f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
+    snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
+    f->compat[0] = "box,gpu"; f->info.compatible = f->compat;
+    f->dev.businfo.platform = &f->bus; f->dev.deviceinfo.platform = &f->info;
+    pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
+    return f;
+}
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
-    if (rdev == NODE_DEV && device) {
-        struct fake *f = calloc(1, sizeof *f);
-        const char *path = getenv("BOX_RENDER_NODE");
-        snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
-        f->nodes[2] = f->path;
-        f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
-        snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
-        f->compat[0] = "box,gpu"; f->info.compatible = f->compat;
-        f->dev.businfo.platform = &f->bus; f->dev.deviceinfo.platform = &f->info;
-        pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
-        *device = &f->dev;
-        return 0;
-    }
+    if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
     int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
     return real ? real(rdev, flags, device) : -ENOENT;
 }
+/* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames) gets the same stand-in
+ * when the system has none. */
+int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max) {
+    int (*real)(uint32_t, drmDevicePtr[], int) = dlsym(RTLD_NEXT, "drmGetDevices2");
+    int n = real ? real(flags, devices, max) : 0;
+    if (n > 0) return n;
+    if (devices && max > 0) devices[0] = &new_fake()->dev;
+    return 1;
+}
+int drmGetDevices(drmDevicePtr devices[], int max) { return drmGetDevices2(0, devices, max); }
 void drmFreeDevice(drmDevicePtr *device) {
     if (device && *device) {
         pthread_mutex_lock(&lock);
@@ -245,7 +255,13 @@ void abort(void) {
     raise(SIGABRT);
     for (;;) _exit(134);
 }
+static int in_kwin(void) {                                   /* the memcpy rescue below is for KWin only: elsewhere a crash must stay a crash */
+    char b[256]; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
+    if (n <= 0) return 0;
+    b[n] = 0; return strstr(b, "kwin") != NULL;
+}
 __attribute__((constructor)) static void boxgbm_init(void) {
+    if (!in_kwin()) return;
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
 }
