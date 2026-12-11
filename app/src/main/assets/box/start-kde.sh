@@ -74,6 +74,20 @@ if [ -x /usr/bin/Xwayland ]; then
   rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null
   mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix 2>/dev/null
 fi
+# KWin starts Xwayland with its own environment, whose LD_LIBRARY_PATH points at Box's Mesa; Xwayland's libGL then fails to
+# relocate ("loader_dri3_...: symbol not found") and it dies. The real program is moved aside and a stand-in starts it without those.
+if [ -x /usr/bin/Xwayland ] && ! grep -q BOX_XWL /usr/bin/Xwayland 2>/dev/null; then
+  mv /usr/bin/Xwayland /usr/bin/Xwayland.real
+fi
+if [ -x /usr/bin/Xwayland.real ]; then
+  cat >/usr/bin/Xwayland <<'XWL'
+#!/bin/sh
+# BOX_XWL
+unset LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER VK_ICD_FILENAMES MESA_EXTENSION_OVERRIDE
+exec /usr/bin/Xwayland.real "$@"
+XWL
+  chmod 755 /usr/bin/Xwayland
+fi
 # Xwayland draws with the CPU: its GPU path (glamor) needs a GBM device and crashed it over and over ("crashed 4 times").
 export XWAYLAND_NO_GLAMOR=1
 start_kwin() {

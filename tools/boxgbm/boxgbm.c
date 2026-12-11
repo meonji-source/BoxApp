@@ -260,8 +260,10 @@ void abort(void) {
 }
 static int in_kwin(void) {                                   /* the memcpy rescue below is for KWin only: elsewhere a crash must stay a crash */
     char b[256]; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
-    if (n <= 0) return 0;
-    b[n] = 0; return strstr(b, "kwin") != NULL;
+    if (n > 0) { b[n] = 0; if (strstr(b, "kwin")) return 1; }
+    FILE *f = fopen("/proc/self/comm", "r");                 /* started by kwin_wayland_wrapper (full session), the program name may not show above */
+    if (f) { int k = fgets(b, sizeof b, f) && strstr(b, "kwin"); fclose(f); if (k) return 1; }
+    return 0;
 }
 __attribute__((constructor)) static void boxgbm_init(void) {
     is_kwin = in_kwin();
