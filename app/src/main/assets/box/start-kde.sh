@@ -176,6 +176,13 @@ full_session() {
       echo "Full session: KWin crashed and was restarted $restarts times without Plasma coming up; giving up on it."
       return 1
     fi
+    # plasma_session does not always get to its autostart phases here (the log stops at: Starting "ksmserver"); plasmashell is the one
+    # part that has to be up, so after 45 s it is started directly, like the usual start does. If plasma_session starts one later,
+    # the second copy exits by itself (one per session).
+    if [ -z "$PSH" ] && [ $i -ge 45 ] && ! pidof plasmashell >/dev/null 2>&1 && [ -S "$RT/wayland-1" ]; then
+      PSH=1; echo "Full session: plasma_session did not start plasmashell in 45s; starting it directly."
+      WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" MOZ_DRM_DEVICE=/dev/null plasmashell >/tmp/plasma.log 2>&1 &
+    fi
     # A terminal inside KWin while Plasma is still starting, so there is something to type into (and a way to look around).
     if [ -z "$FOOT" ] && [ -S "$RT/wayland-1" ] && [ $i -ge 5 ]; then
       FOOT=1; WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &
