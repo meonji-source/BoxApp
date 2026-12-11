@@ -1,0 +1,28 @@
+# Scratch: what Alpine's KDE packages actually ship for logout, shutdown, lock and the splash screen.
+name: session-check
+on: { push: { branches: [scratch/session-check] } }
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect the packages
+        run: |
+          docker run --rm arm64v8/alpine:3.22 sh -c '
+            apk add --no-cache plasma-workspace plasma-desktop kwin >/tmp/apk.log 2>&1 || { echo "apk add failed"; tail -5 /tmp/apk.log; }
+            echo "== versions"; apk info -v | grep -E "^(plasma-workspace|plasma-desktop|kwin|kscreenlocker|breeze)-[0-9]"
+            echo "== is kscreenlocker installed, and what pulled it in"; apk info -e kscreenlocker || echo "kscreenlocker: NOT installed"; apk info -r kscreenlocker 2>/dev/null | head -5
+            echo "== D-Bus service files for the Leave buttons, lock and session"; ls /usr/share/dbus-1/services 2>/dev/null | grep -i -E "kde|screensaver|plasma|shutdown|logout|ksmserver" 
+            echo "-- Shutdown.service:"; cat /usr/share/dbus-1/services/org.kde.Shutdown.service 2>&1
+            echo "-- LogoutPrompt.service:"; cat /usr/share/dbus-1/services/org.kde.LogoutPrompt.service 2>&1
+            echo "== binaries (and the package that owns each)"
+            for b in plasma-shutdown ksmserver-logout-greeter ksmserver ksplashqml startplasma-wayland kscreenlocker_greet plasma_session kcminit_startup; do
+              p=$(find /usr -name "$b" -type f 2>/dev/null | head -1)
+              if [ -n "$p" ]; then echo "$b: $p  [$(apk info -W "$p" 2>/dev/null | tail -1 | sed "s/.*is owned by //")]"; else echo "$b: MISSING"; fi
+            done
+            echo "== splash themes"; find /usr/share/plasma/look-and-feel -path "*splash*" -name "Splash.qml" 2>/dev/null | head -4
+            echo "== PAM services for the lock screen"; ls /etc/pam.d 2>&1 | head; apk info -e linux-pam || echo "linux-pam: NOT installed"
+            echo "== what logout/lock D-Bus names exist in the shipped binaries"; for f in /usr/bin/plasma-shutdown /usr/lib/libexec/ksmserver-logout-greeter /usr/libexec/ksmserver-logout-greeter; do [ -f $f ] && { echo "$f:"; strings $f 2>/dev/null | grep -E "org\.(kde|freedesktop)\.(KSMServer|ksmserver|Shutdown|LogoutPrompt|login1|ScreenSaver)|closeSession|logoutAndReboot|logoutAndShutdown" | sort -u | head -12; }; done
+          ' > /tmp/session.txt 2>&1
+          msg=$(sed 's/%/%25/g;s/\r//g' /tmp/session.txt | cut -c1-230 | sed ':a;N;$!ba;s/\n/%0A/g')
+          echo "::notice title=session-check::$msg"
