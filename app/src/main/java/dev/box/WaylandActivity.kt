@@ -423,10 +423,18 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         val loc = IntArray(2); v.getLocationOnScreen(loc)
         val dm = android.util.DisplayMetrics()
         @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealMetrics(dm)
-        val vw = minOf(v.width, maxOf(dm.widthPixels - maxOf(loc[0], 0), 160))
-        val vh = minOf(v.height, maxOf(dm.heightPixels - maxOf(loc[1], 0), 120))
+        // In a freeform window getLocationOnScreen can report 0,0 for a window that sits a little in from the corner, so the window
+        // bounds Android reports for it (display coordinates, Android 11+) are used as well; the larger offset wins.
+        var ox = maxOf(loc[0], 0); var oy = maxOf(loc[1], 0)
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val b = windowManager.currentWindowMetrics.bounds
+            ox = maxOf(ox, b.left); oy = maxOf(oy, b.top)
+        }
+        val vw = minOf(v.width, maxOf(dm.widthPixels - ox, 160))
+        val vh = minOf(v.height, maxOf(dm.heightPixels - oy, 120))
         if (vw == fitW && vh == fitH) return
         fitW = vw; fitH = vh
+        note("window at $ox,$oy size ${v.width}x${v.height} -> desktop view ${vw}x$vh")
         screenView.layoutParams = FrameLayout.LayoutParams(vw, vh)
         onViewResized(vw, vh)
     }
