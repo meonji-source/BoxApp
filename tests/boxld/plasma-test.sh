@@ -95,6 +95,18 @@ fi
 echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|ksplash|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
 echo "--- D-Bus names"; dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | sort | tr '\n' ' '
+echo "--- on-demand D-Bus services: does the bus let the session hand them its environment, and what do they get?"
+dbus-update-activation-environment TESTVAR=1 >/tmp/u.log 2>&1; echo "  dbus-update-activation-environment exit $? : $(head -c 200 /tmp/u.log)"
+dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.StartServiceByName string:org.kde.Shutdown uint32:0 2>&1 | head -2 | sed 's/^/  start org.kde.Shutdown: /'
+sleep 3
+P=$(pgrep -f "plasma-shutdown" | head -1); echo "  plasma-shutdown pid: ${P:-none}"
+[ -n "$P" ] && tr '\0' '\n' < /proc/$P/environ | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|TESTVAR|LD_PRELOAD|QT_QPA_PLATFORM)=" | sed 's/^/    its env: /'
+echo "  (this shell has WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY)"
+echo "--- org.kde.Shutdown.logout (what the Log Out button ends in)"
+dbus-send --session --print-reply --dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout 2>&1 | head -3 | sed 's/^/  /'
+i=0; while [ $i -lt 8 ]; do i=$((i + 1)); sleep 3; pgrep -f startplasma-wayland >/dev/null || break; done
+echo "  after $((i * 3)) s: startplasma-wayland $(pgrep -f startplasma-wayland >/dev/null && echo STILL-RUNNING || echo ended), plasma_session $(pgrep -f plasma_session >/dev/null && echo STILL-RUNNING || echo ended), ksmserver $(pgrep -f ksmserver >/dev/null && echo STILL-RUNNING || echo ended), plasmashell $(pgrep -f plasmashell >/dev/null && echo STILL-RUNNING || echo ended)"
+grep -v kwin_core /tmp/startplasma.log | tail -14 | cut -c1-200 | sed 's/^/    log: /'
 echo; pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 Xwayland dbus-daemon 2>/dev/null; rm -f /tmp/box-bus /tmp/.X11-unix/X* /tmp/.X*-lock /tmp/rt/*; true
 IN
 for MODE in plain pre; do

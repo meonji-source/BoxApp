@@ -187,7 +187,7 @@ step 9 "Translated calls (proot) after the test"
 
 step 10 "Session, logout and clipboard"
 {
-  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+  export XDG_RUNTIME_DIR=/tmp/box-wayland DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/box-bus    # this shell is not part of the session: say where it is
   BUS="dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus"
   echo "-- session programs"; ps -eo pid,args 2>/dev/null | grep -E "ksmserver|plasma_session|plasmashell|kwin_wayland|Xwayland|kded6|box-clipboard|wl-copy|wl-paste|boxlogin1" | grep -v grep | cut -c1-140
   echo "-- ICE sockets (ksmserver's session sockets; none = ksmserver is not serving)"; ls -la /tmp/.ICE-unix 2>&1 | head -6
@@ -197,6 +197,12 @@ step 10 "Session, logout and clipboard"
     x=$(grep '^Exec=' "$f" | head -1 | cut -d= -f2 | cut -d' ' -f1)
     echo "$f: $(grep -E '^(Name|Exec)' "$f" | tr '\n' ' ')  [program: $(ls -l "$x" 2>&1 | cut -c1-60)]"
   done
+  echo "-- can the session hand the bus its environment? (UpdateActivationEnvironment; anonymous login has no uid, which the bus refuses)"
+  dbus-update-activation-environment BOX_DIAG_TEST=1 2>&1 | head -2 | cut -c1-220; echo "   exit code of that call: $?"
+  echo "-- what an on-demand service gets (starts org.kde.Shutdown, which only waits for a request)"
+  $BUS org.freedesktop.DBus.StartServiceByName string:org.kde.Shutdown uint32:0 2>&1 | head -2
+  sleep 2; sp=$(pgrep -f plasma-shutdown | head -1); echo "   plasma-shutdown pid: ${sp:-none}"
+  [ -n "$sp" ] && tr '\0' '\n' < /proc/$sp/environ | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|LD_PRELOAD|QT_QPA_PLATFORM|BOX_DIAG_TEST)=" | sed 's/^/     /'
   echo "-- boxlogin1.log"; tail -5 /tmp/login1.log 2>&1
   echo "-- startplasma.log without the kwin_core lines"; grep -v kwin_core /tmp/startplasma.log 2>/dev/null | tail -30 | cut -c1-200
   echo "-- clipboard bridge log"; tail -15 /tmp/clipboard.log 2>&1 | cut -c1-200
