@@ -263,6 +263,18 @@ jobs:
         with: { name: native-aarch64, path: out/ }
       - run: sh tests/boxld/install-test.sh
 
+  # Chromium under boxld, headless, with different package sets and flags. Informational.
+  boxld-chromium:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - run: sh tests/boxld/chromium-test.sh
+
   build:
     needs: [native, wayland-test, boxd]
     runs-on: ubuntu-latest

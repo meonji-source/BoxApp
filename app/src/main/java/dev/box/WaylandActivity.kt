@@ -152,7 +152,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) { active = this; hideSystemBars(); androidClipChanged() } else if (active === this) active = null
+        clipLog("window focus $hasFocus")
+        if (hasFocus) { active = this; hideSystemBars(); androidClipChanged("focus") } else if (active === this) active = null
     }
 
     override fun onResume() {
@@ -495,16 +496,30 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun startClipboard() {
         val cm = getSystemService(ClipboardManager::class.java) ?: return
         clip = cm
-        cm.addPrimaryClipChangedListener { androidClipChanged() }
+        cm.addPrimaryClipChangedListener { androidClipChanged("android clipboard changed") }
+    }
+
+    /** A line in /tmp/box-wayland/box-clip-android.log (the diagnostics report shows it): what this code did and why. */
+    private fun clipLog(msg: String) {
+        runCatching {
+            val f = File(runtimeDir ?: return, "box-clip-android.log")
+            if (f.length() > 60_000) f.delete()
+            f.appendText(java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()) + " " + msg + "\n")
+        }
     }
 
     /** Android's clipboard changed (or the window got the focus, which is when Android lets an app read it): pass the text on. */
-    private fun androidClipChanged() {
+    private fun androidClipChanged(why: String) {
         val dir = runtimeDir ?: return
-        if (compositor == 0L) return
-        val text = runCatching { clip?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() }.getOrNull() ?: return
-        if (text.isEmpty() || text == lastClip || text.length > 1_000_000) return
+        if (compositor == 0L) { clipLog("$why: no compositor yet"); return }
+        val clipData = runCatching { clip?.primaryClip }.getOrNull()
+        val text = runCatching { clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() }.getOrNull()
+        if (text == null) { clipLog("$why: could not read Android's clipboard (hasFocus=${hasWindowFocus()}, clip ${if (clipData == null) "null" else "with ${clipData.itemCount} items"})"); return }
+        if (text.isEmpty()) { clipLog("$why: clipboard is empty"); return }
+        if (text == lastClip) { clipLog("$why: same text as last time (${text.length} chars), nothing to send"); return }
+        if (text.length > 1_000_000) { clipLog("$why: too long (${text.length} chars)"); return }
         lastClip = text
+        clipLog("$why: sending ${text.length} chars to the desktop")
         Thread {
             runCatching {
                 val tmp = File(dir, "box-clip-in.tmp"); tmp.writeText(text); tmp.renameTo(File(dir, "box-clip-in"))
@@ -522,6 +537,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         val text = runCatching { f.readText() }.getOrNull() ?: return
         if (text.isEmpty() || text == lastClip) return
         lastClip = text
+        clipLog("desktop text (${text.length} chars) put on Android's clipboard")
         runCatching { clip?.setPrimaryClip(ClipData.newPlainText("Box", text)) }
     }
 

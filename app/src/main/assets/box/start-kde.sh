@@ -4,7 +4,30 @@
 # Plasma runs inside KWin. Logs: /tmp/dbus.log /tmp/kwin.log /tmp/sycoca.log /tmp/plasma.log
 RT="${XDG_RUNTIME_DIR:-/tmp}"
 HOST="$WAYLAND_DISPLAY"
+# Starting KDE again inside the same Box leaves the previous session's programs alive. They hold its old D-Bus and Wayland sockets:
+# Klipper kept answering on a dead bus (so the clipboard bridge talked to it and nothing arrived), and a second Plasma stacks up
+# behind the new one. End them, the old bus included, before anything new starts. (pkill -f on the command line: names are cut to
+# 15 letters, so by-name matching missed most of them.)
+for n in startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup \
+         kglobalacceld kactivitymanagerd klipper Xwayland Xwayland.real ksmserver.real foot; do
+  pkill -KILL -f "/usr/bin/$n( |\$)" 2>/dev/null
+done
+pkill -KILL -f "box-dbus.conf" 2>/dev/null
+pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-monitor --session" 2>/dev/null; pkill -KILL wl-copy wl-paste 2>/dev/null
+sleep 1
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
+# Chromium: its own graphics path ends in "GPU process isn't usable" here (SwiftShader asks the Vulkan loader for window-surface
+# extensions it does not get), and its sandbox needs kernel features an app does not have. Flags that were tested to give a rendered
+# page (tests/boxld/chromium-test.sh): ANGLE on Mesa's GLES, X11 backend, no sandbox. They go in Alpine's own config file, which
+# the chromium launcher reads, so plain "chromium" works; done at every start, so a Chromium installed later is covered too.
+if [ -f /etc/chromium/chromium.conf ] && ! grep -q "# box-flags" /etc/chromium/chromium.conf; then
+  printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=gles" # box-flags' >> /etc/chromium/chromium.conf
+fi
+
+# KWin gives its privileged Wayland interfaces (the task manager's window list, the lock screen overlay, key state, fake input) only to
+# programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
+# the taskbar showed no running apps. This turns that check off; the nested KWin only ever talks to this session's own programs.
+export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
 
 # Plasma needs a session bus. The default one never answers under proot (the user ids it checks differ),
 # so this one accepts anonymous logins. It only listens on a socket inside this system.
@@ -31,7 +54,11 @@ printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n'
 # plasma-applications.menu) while plasmashell built it from the right one, and the two replaced each other's cache about twice a second,
 # which is what emptied the application launcher.
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
-dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
+# The same goes for the window that the Log Out / Shut Down / Restart buttons open first (ksmserver-logout-greeter, started by D-Bus
+# on demand): without WAYLAND_DISPLAY it cannot reach KWin (socket wayland-1, see below), has no window to show and the button does
+# nothing. It is a small dialog, so it draws in software: no dependence on the GPU stand-in, which D-Bus cannot pass on either.
+WAYLAND_DISPLAY=wayland-1 QT_QPA_PLATFORM=wayland XDG_SESSION_TYPE=wayland QT_QUICK_BACKEND=software \
+  dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
 sleep 2
 # Plasma's shutdown/logout code talks to logind on the "system" bus. There is none here, so this same bus plays that role
 # and /nb/libboxlogin1.so (tools/boxlogin1) answers as org.freedesktop.login1; power off / reboot end the session.
@@ -57,6 +84,9 @@ fi
 # Plasma's "Shake Cursor" effect enlarges the pointer while it is moved around quickly and shrinks it when it stops. Not wanted here.
 if command -v kwriteconfig6 >/dev/null 2>&1; then
   kwriteconfig6 --file kwinrc --group Plugins --key shakecursorEnabled false
+  # Box runs one session for one account. "Switch User" needs a login manager with seats and several sessions, which is not here, so
+  # its entry is taken out of the menus instead of being a button that does nothing.
+  kwriteconfig6 --file kdeglobals --group "KDE Action Restrictions" --key "action/switch_user" false
 elif [ ! -f "$HOME/.config/kwinrc" ]; then
   mkdir -p "$HOME/.config"; printf '[Plugins]\nshakecursorEnabled=false\n' > "$HOME/.config/kwinrc"
 fi
@@ -116,7 +146,7 @@ killp() {
   sig=$1; shift
   for n in "$@"; do pkill -"$sig" -f "/usr/bin/$n( |\$)" 2>/dev/null; done
 }
-SESSION_PROGS="startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
+SESSION_PROGS="startplasma-wayland plasma_session ksmserver ksmserver.real ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
 full_session() {
   killp KILL $SESSION_PROGS; sleep 1
   rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock"
@@ -139,7 +169,7 @@ full_session() {
   [ -n "$XW" ] && export DISPLAY=:0
   dbus-update-activation-environment ${DISPLAY:+DISPLAY} XDG_SESSION_TYPE >/dev/null 2>&1
   # Diagnostics: why does the session shut itself down? Plasma's startup log rules plus a once-a-second list of its processes.
-  export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true;kde.ksmserver.debug=true;kwin_core.debug=true"
+  export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true;kde.ksmserver.debug=true"
   # kcminit (applies the font and style settings first thing) hangs here and plasma_session waits for it forever, so plasmashell
   # never starts. The settings are read by the programs themselves anyway: the early step is skipped.
   # ksmserver runs `kcminit` itself as well (06:25:22 in full-ps.log, and plasmashell never followed), so both are skipped.
@@ -150,6 +180,22 @@ full_session() {
     fi
   done
   pkill -KILL kcminit 2>/dev/null
+  # ksmserver is an X11 program here (it talks to Xwayland) and Qt opens an OpenGL context as it starts. That goes through Box's Mesa
+  # (LD_LIBRARY_PATH), which has no X11 support: eglInitialize reads the X display as a Wayland one and the program dies with a
+  # segmentation fault before it registers anything, so Logout, Restart and Shutdown had nothing to talk to. ksmserver draws nothing,
+  # so it starts without OpenGL (a stand-in starts the real program, like Xwayland above).
+  if [ -x /usr/bin/ksmserver ] && ! grep -q BOX_KSM /usr/bin/ksmserver 2>/dev/null; then
+    [ -e /usr/bin/ksmserver.real ] || mv /usr/bin/ksmserver /usr/bin/ksmserver.real
+  fi
+  if [ -x /usr/bin/ksmserver.real ]; then
+    cat >/usr/bin/ksmserver <<'KSM'
+#!/bin/sh
+# BOX_KSM
+export QT_XCB_GL_INTEGRATION=none
+exec /usr/bin/ksmserver.real "$@"
+KSM
+    chmod 755 /usr/bin/ksmserver
+  fi
   # plasma_session starts kded6 and waits for it to take its D-Bus name org.kde.kded6; here that never happened (log: Starting "kded6",
   # no "finished"). Started first, like the usual start does, the name is taken and plasma_session goes on.
   LD_PRELOAD="$PRE" kded6 >/tmp/kded6.log 2>&1 &

@@ -39,7 +39,7 @@ private fun apkAdd(pkgs: String) =
 
 private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
 /** KDE Plasma 6. Big (well over a gigabyte), and drawn in software. */
-private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus foot font-dejavu xkeyboard-config coreutils")
+private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus wl-clipboard xclip foot font-dejavu xkeyboard-config coreutils")
 
 /** The everyday KDE programs: System Settings, files, terminal, editor, and so on. One at a time, so a name this Alpine lacks is skipped, not fatal. */
 private const val KDE_APPS = "systemsettings kscreen dolphin konsole kate kdialog kinfocenter plasma-systemmonitor ark gwenview spectacle kcalc xwayland xkbcomp xdpyinfo xeyes"

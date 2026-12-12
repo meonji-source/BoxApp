@@ -4,11 +4,12 @@
 # Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
 set -u
 docker rm -f pl >/dev/null 2>&1
-docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard wayland-utils xclip >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
 R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
 cp out/libboxgbm.so out/libboxfs.so "$R/nb/" 2>/dev/null; ls "$R/nb"
+cp app/src/main/assets/box/clipboard.sh "$R/tmp/clipboard.sh"
 cat > "$R/tmp/inner.sh" <<'IN'
 export HOME=/root XDG_RUNTIME_DIR=/tmp/rt PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE XDG_SESSION_TYPE=wayland KWIN_COMPOSE=Q QT_QPA_PLATFORM=wayland
@@ -41,7 +42,7 @@ i=0; while [ ! -S /tmp/rt/host ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 echo "host compositor socket after ${i}s: $(ls /tmp/rt)"
 export WAYLAND_DISPLAY=host
 # MODE=pre: the stand-in libraries Box preloads into everything in the session (GPU stand-in and the stat cache), as start-kde.sh does
-[ "${MODE:-plain}" = pre ] && { export LD_PRELOAD="/nb/libboxgbm.so /nb/libboxfs.so" MOZ_DRM_DEVICE=/dev/null; echo "preloading: $LD_PRELOAD"; }
+[ "${MODE:-plain}" = pre ] && { export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1; echo "KWIN_WAYLAND_NO_PERMISSION_CHECKS=1"; export LD_PRELOAD="/nb/libboxgbm.so /nb/libboxfs.so" MOZ_DRM_DEVICE=/dev/null; echo "preloading: $LD_PRELOAD"; }
 kded6 >/tmp/kded6.log 2>&1 &
 sleep 2
 startplasma-wayland >/tmp/startplasma.log 2>&1 &
@@ -64,14 +65,58 @@ if pidof plasmashell >/dev/null 2>&1; then
   sleep 1
   echo "get after set: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | od -c | head -3 | tr '\n' ' ')]"
   echo "history item 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
-  echo "wl-paste on KWin's socket: [$(WAYLAND_DISPLAY=wayland-1 timeout 5 wl-paste -n 2>&1 | head -2)]"
-  echo "copy as a client: wl-copy then get"
-  (echo "from the desktop" | WAYLAND_DISPLAY=wayland-1 timeout 5 wl-copy 2>&1 | head -2); sleep 1
-  echo "get after wl-copy: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | head -2 | tr '\n' ' ')]"
+  WS=$(ls /tmp/rt | grep '^wayland-' | grep -v lock | head -1); echo "KWin's own socket: [$WS] (all: $(ls /tmp/rt | tr '\n' ' '))"
+  echo "clipboard globals KWin offers: $(WAYLAND_DISPLAY=$WS wayland-info 2>&1 | grep -iE 'data_control|data_device_manager|primary_selection' | sed 's/.*interface: //' | tr -d "'" | cut -c1-60 | tr '\n' ';')"
+  echo "wl-copy as a client, then Klipper's view:"
+  (echo "from the desktop" | WAYLAND_DISPLAY=$WS wl-copy >/tmp/wlc.log 2>&1 &); sleep 2; cat /tmp/wlc.log
+  echo "  klipper getClipboardContents: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | head -2 | tr '\n' ' ')]"
+  echo "  klipper history 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
+  # An ordinary program (not a data-control one) reads the clipboard through KWin's own selection. X11 programs do that via Xwayland.
+  XA=$(ps -eo args | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2); XD=$(ls /tmp/.X11-unix 2>/dev/null | head -1 | sed 's/^X/:/')
+  echo "ordinary-client check: Xwayland display [$XD] cookie [$XA]"
+  echo "  copied with wl-copy; xclip (an X11 program via Xwayland) reads: [$(DISPLAY=$XD XAUTHORITY=$XA timeout 6 xclip -o -selection clipboard 2>&1 | head -c 60)]"
+  (printf 'set by an X11 program' | DISPLAY=$XD XAUTHORITY=$XA xclip -i -selection clipboard >/dev/null 2>&1 &); sleep 2
+  echo "  copied with xclip; wl-paste reads: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
+  (echo "from the desktop" | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 2
+  echo "klipper set, then wl-paste (what a desktop app would receive):"
+  dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:hello from android"; sleep 2
+  echo "  wl-paste: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
+  pkill wl-copy 2>/dev/null
+  echo "--- box-clipboard (assets/box/clipboard.sh) end to end; Android's side is played by the two files"
+  mkdir -p /tmp/box-wayland; rm -f /tmp/box-wayland/box-clip-*
+  BOX_KWIN_SOCK=$WS sh /tmp/clipboard.sh >/tmp/clip.log 2>&1 &
+  sleep 5
+  printf 'hello from android' > /tmp/box-wayland/box-clip-in; sleep 3
+  echo "  android -> desktop: wl-paste gives [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
+  echo "  android -> desktop, read by an ORDINARY client (xclip on Xwayland): [$(DISPLAY=$XD XAUTHORITY=$XA timeout 6 xclip -o -selection clipboard 2>&1 | head -c 60)]"
+  printf 'h\303\251llo \342\234\223' > /tmp/box-wayland/box-clip-in; sleep 3
+  echo "  with non-ASCII text: ordinary client reads [$(DISPLAY=$XD XAUTHORITY=$XA timeout 6 xclip -o -selection clipboard 2>&1 | head -c 60)], wl-paste reads [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
+  (printf 'typed on the desktop' | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 3
+  echo "  desktop -> android: box-clip-out holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)]"
+  (printf '\211PNG\r\n\032\n\000\000\000\rIHDR' | WAYLAND_DISPLAY=$WS wl-copy -t image/png >/dev/null 2>&1 &); sleep 3
+  echo "  after copying a picture, box-clip-out still holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)] (must not be picture bytes)"
+  echo "  offered types: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -l 2>&1 | tr '\n' ' ')]"
+  echo "  wl-paste -n: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
+  echo "  wl-paste -n -t text/plain: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n -t text/plain 2>&1 | head -c 60)] exit $?"
+  echo "  wl-paste -n -t text: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n -t text 2>&1 | head -c 60)]"
+  echo "  bridge log:"; sed 's/^/    /' /tmp/clip.log | head -8
+  pkill -f clipboard.sh 2>/dev/null; pkill wl-copy 2>/dev/null
 fi
 echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|ksplash|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
 echo "--- D-Bus names"; dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | sort | tr '\n' ' '
+echo "--- on-demand D-Bus services: does the bus let the session hand them its environment, and what do they get?"
+dbus-update-activation-environment TESTVAR=1 >/tmp/u.log 2>&1; echo "  dbus-update-activation-environment exit $? : $(head -c 200 /tmp/u.log)"
+dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.StartServiceByName string:org.kde.Shutdown uint32:0 2>&1 | head -2 | sed 's/^/  start org.kde.Shutdown: /'
+sleep 3
+P=$(pgrep -f "plasma-shutdown" | head -1); echo "  plasma-shutdown pid: ${P:-none}"
+[ -n "$P" ] && tr '\0' '\n' < /proc/$P/environ | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|TESTVAR|LD_PRELOAD|QT_QPA_PLATFORM)=" | sed 's/^/    its env: /'
+echo "  (this shell has WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY)"
+echo "--- org.kde.Shutdown.logout (what the Log Out button ends in)"
+dbus-send --session --print-reply --dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout 2>&1 | head -3 | sed 's/^/  /'
+i=0; while [ $i -lt 8 ]; do i=$((i + 1)); sleep 3; pgrep -f startplasma-wayland >/dev/null || break; done
+echo "  after $((i * 3)) s: startplasma-wayland $(pgrep -f startplasma-wayland >/dev/null && echo STILL-RUNNING || echo ended), plasma_session $(pgrep -f plasma_session >/dev/null && echo STILL-RUNNING || echo ended), ksmserver $(pgrep -f ksmserver >/dev/null && echo STILL-RUNNING || echo ended), plasmashell $(pgrep -f plasmashell >/dev/null && echo STILL-RUNNING || echo ended)"
+grep -v kwin_core /tmp/startplasma.log | tail -14 | cut -c1-200 | sed 's/^/    log: /'
 echo; pkill -KILL startplasma-wayland plasma_session ksmserver plasmashell kwin_wayland kwin_wayland_wrapper kded6 Xwayland dbus-daemon 2>/dev/null; rm -f /tmp/box-bus /tmp/.X11-unix/X* /tmp/.X*-lock /tmp/rt/*; true
 IN
 for MODE in plain pre; do

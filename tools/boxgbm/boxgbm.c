@@ -183,6 +183,7 @@ void drmFreeDevice(drmDevicePtr *device) {
 }
 
 /* ---- a note on where a crash happened (musl has no backtrace()) ---- */
+static int is_kwin;                                          /* set at load; the rescues in this file are for KWin only, other programs behave as usual */
 struct bt { int n; };
 static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *c, void *arg) {
     struct bt *b = arg; uintptr_t ip = _Unwind_GetIP(c);
@@ -212,7 +213,7 @@ static void crashed(int sig, siginfo_t *si, void *uc) {
      * copy (a Firefox video frame after a resize), memcpy reads past the mapping and the whole desktop dies. memcpy on aarch64
      * keeps its return address in x30, so skipping the rest of that one copy costs a glitched frame instead of the session. */
     static int skipped;
-    if (sig == SIGSEGV) {
+    if (sig == SIGSEGV && is_kwin) {
         Dl_info di;
         if (dladdr((void *)pc, &di) && di.dli_sname && (!strcmp(di.dli_sname, "memcpy") || !strcmp(di.dli_sname, "memmove")) && skipped < 100000) {
             if (skipped++ < 5) fprintf(stderr, "boxgbm: skipped a copy that ran past its buffer (address %p, length %llx, caller %p)\n", si->si_addr, (unsigned long long)m[3], (void *)lr);
@@ -234,7 +235,6 @@ static void crashed(int sig, siginfo_t *si, void *uc) {
 /* Qt in the guest is built with assertions on, and one failing inside KWin (Window::transientPlacement) ends the whole
  * desktop. Replacing Qt's assert functions keeps the desktop alive: the condition is logged, and execution goes on. */
 static int asserts_seen;
-static int is_kwin;                                          /* set at load; the rescues in this file are for KWin only, other programs behave as usual */
 void _Z9qt_assertPKcS0_i(const char *assertion, const char *file, int line) {
     if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s (%s:%d)\n", assertion, file, line);
 }
@@ -256,16 +256,25 @@ void abort(void) {
     raise(SIGABRT);
     for (;;) _exit(134);
 }
-static int in_kwin(void) {                                   /* the memcpy rescue below is for KWin only: elsewhere a crash must stay a crash */
+static int exe_has(const char *what) {                        /* the program's name, from its executable or (when started through a wrapper) its comm */
     char b[256]; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
-    if (n > 0) { b[n] = 0; if (strstr(b, "kwin")) return 1; }
-    FILE *f = fopen("/proc/self/comm", "r");                 /* started by kwin_wayland_wrapper (full session), the program name may not show above */
-    if (f) { int k = fgets(b, sizeof b, f) && strstr(b, "kwin"); fclose(f); if (k) return 1; }
+    if (n > 0) { b[n] = 0; if (strstr(b, what)) return 1; }
+    FILE *f = fopen("/proc/self/comm", "r");
+    if (f) { int k = fgets(b, sizeof b, f) && strstr(b, what); fclose(f); if (k) return 1; }
     return 0;
 }
+static int in_kwin(void) { return exe_has("kwin"); }         /* the memcpy rescue is for KWin only: elsewhere a crash must stay a crash */
 __attribute__((constructor)) static void boxgbm_init(void) {
     is_kwin = in_kwin();
-    if (!is_kwin) return;
+    if (!is_kwin) {
+        /* Other programs: only say where a crash happened, for the ones being looked at (ksmserver segfaults at start) or when asked
+         * for (BOX_CRASH_TRACE=1). Nothing is rescued, and the signal then ends the program as before. */
+        if (getenv("BOX_CRASH_TRACE") || exe_has("ksmserver")) {
+            struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+            sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
+        }
+        return;
+    }
     /* Say whether the assertion replacements above come first in the symbol lookup. If they do not, a failed Qt assertion in KWin
      * still ends the desktop (this is what the log of a crash loop would show). */
     void *qa = dlsym(RTLD_DEFAULT, "_Z9qt_assertPKcS0_i"), *qx = dlsym(RTLD_DEFAULT, "_Z11qt_assert_xPKcS0_S0_i");
