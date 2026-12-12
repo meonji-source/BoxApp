@@ -234,6 +234,7 @@ static void crashed(int sig, siginfo_t *si, void *uc) {
 /* Qt in the guest is built with assertions on, and one failing inside KWin (Window::transientPlacement) ends the whole
  * desktop. Replacing Qt's assert functions keeps the desktop alive: the condition is logged, and execution goes on. */
 static int asserts_seen;
+static int is_kwin;                                          /* set at load; the rescues in this file are for KWin only, other programs behave as usual */
 void _Z9qt_assertPKcS0_i(const char *assertion, const char *file, int line) {
     if (asserts_seen++ < 50) fprintf(stderr, "boxgbm: ignored failed assertion %s (%s:%d)\n", assertion, file, line);
 }
@@ -257,11 +258,20 @@ void abort(void) {
 }
 static int in_kwin(void) {                                   /* the memcpy rescue below is for KWin only: elsewhere a crash must stay a crash */
     char b[256]; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
-    if (n <= 0) return 0;
-    b[n] = 0; return strstr(b, "kwin") != NULL;
+    if (n > 0) { b[n] = 0; if (strstr(b, "kwin")) return 1; }
+    FILE *f = fopen("/proc/self/comm", "r");                 /* started by kwin_wayland_wrapper (full session), the program name may not show above */
+    if (f) { int k = fgets(b, sizeof b, f) && strstr(b, "kwin"); fclose(f); if (k) return 1; }
+    return 0;
 }
 __attribute__((constructor)) static void boxgbm_init(void) {
-    if (!in_kwin()) return;
+    is_kwin = in_kwin();
+    if (!is_kwin) return;
+    /* Say whether the assertion replacements above come first in the symbol lookup. If they do not, a failed Qt assertion in KWin
+     * still ends the desktop (this is what the log of a crash loop would show). */
+    void *qa = dlsym(RTLD_DEFAULT, "_Z9qt_assertPKcS0_i"), *qx = dlsym(RTLD_DEFAULT, "_Z11qt_assert_xPKcS0_S0_i");
+    fprintf(stderr, "boxgbm: assertion replacements %s (qt_assert %p, qt_assert_x %p)\n",
+            qa == (void *)_Z9qt_assertPKcS0_i && qx == (void *)_Z11qt_assert_xPKcS0_S0_i ? "first in lookup order" : "NOT first in lookup order",
+            qa, qx);
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = crashed; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
 }

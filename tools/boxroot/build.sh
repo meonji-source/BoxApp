@@ -4,5 +4,5 @@
 set -eu
 REPO=$1; OUT=$2
 ${CC:-gcc} -O2 -static -nostdlib -ffreestanding -fno-builtin -fno-stack-protector ${LOOPFLAG--fno-tree-loop-distribute-patterns} \
-  -fno-asynchronous-unwind-tables -fno-pie -no-pie -Wall -Wno-unused-function \
+  -fno-asynchronous-unwind-tables -mno-outline-atomics -fno-pie -no-pie -Wall -Wno-unused-function \
   ${BASEFLAG--Wl,-Ttext-segment=0x6000000000} -Wl,-z,norelro -Wl,--build-id=none -o "$OUT" "$REPO/tools/boxroot/boxld.c"

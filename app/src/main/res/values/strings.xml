@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="key_service_label">Box keyboard</string>
+    <string name="key_service_desc">Sends keys such as Win and Alt+Tab to the Box desktop instead of Android while Box is in front. Box does not read what you type for any other purpose.</string>
+</resources>

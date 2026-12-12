@@ -45,6 +45,7 @@ object Guest {
         put("etc/box/env.sh", ENV_SH, true)
         runCatching { put("usr/local/bin/start-kde", c.assets.open("box/start-kde.sh").bufferedReader().use { it.readText() }, true) }
         runCatching { put("usr/local/bin/box-display", c.assets.open("box/display.sh").bufferedReader().use { it.readText() }, true) }
+        runCatching { put("usr/local/bin/box-clipboard", c.assets.open("box/clipboard.sh").bufferedReader().use { it.readText() }, true) }
         // Shows up in the application launcher as "Display (Box)".
         put("usr/share/applications/box-display.desktop",
             "[Desktop Entry]\nType=Application\nName=Display (Box)\nComment=Resolution and refresh rate\nExec=/usr/local/bin/box-display\nIcon=preferences-desktop-display\nTerminal=false\nCategories=Settings;\n", true)
@@ -83,6 +84,7 @@ export SHELL=/bin/sh
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
 export XDG_SESSION_TYPE=wayland
+[ -x /usr/bin/Xwayland ] && export DISPLAY=:0
 if [ -f /opt/turnip/icd.json ]; then export VK_ICD_FILENAMES=/opt/turnip/icd.json; fi
 if [ -f /opt/mesa/lib/libEGL.so.1 ]; then
   export LD_LIBRARY_PATH=/opt/mesa/lib${'$'}{LD_LIBRARY_PATH:+:${'$'}LD_LIBRARY_PATH}

@@ -26,6 +26,11 @@ CONF
 # The portal service cannot authenticate under proot ("Error sending credentials") and only delays startup.
 mkdir -p /usr/local/share/dbus-1/services
 printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' > /usr/local/share/dbus-1/services/org.freedesktop.portal.Desktop.service
+# What D-Bus starts (kded6, the activity manager, ...) gets the bus's own environment, and the bus here refuses to pass one on
+# afterwards ("unknown uid"). kded6 without these built the application cache from the wrong menu (applications.menu instead of
+# plasma-applications.menu) while plasmashell built it from the right one, and the two replaced each other's cache about twice a second,
+# which is what emptied the application launcher.
+export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
 sleep 2
 # Plasma's shutdown/logout code talks to logind on the "system" bus. There is none here, so this same bus plays that role
@@ -57,21 +62,158 @@ elif [ ! -f "$HOME/.config/kwinrc" ]; then
 fi
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
+# Box's stand-in GPU (libboxgbm) for every program of the session, not only KWin and Firefox: a render node for programs that look
+# for one (Chromium, ...), and frames allocated by Box so they can be shown. Everything started from here inherits it.
+GP=""
+[ -f /nb/libboxgbm.so ] && [ -e /usr/lib/libwayland-client.so.0 ] && [ ! -e "$HOME/.box-no-gpu-apps" ] && GP=/nb/libboxgbm.so
+PRE="$GP${FS:+ $FS}"
+# X11 programs: KWin starts a rootless Xwayland when asked (it takes display :0 here) and Plasma hands DISPLAY to what it starts.
+XW=""
+if [ -x /usr/bin/Xwayland ]; then
+  XW="--xwayland"
+  pkill -KILL Xwayland.real 2>/dev/null
+  rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null
+  mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix 2>/dev/null
+fi
+# KWin starts Xwayland with its own environment, whose LD_LIBRARY_PATH points at Box's Mesa; Xwayland's libGL then fails to
+# relocate ("loader_dri3_...: symbol not found") and it dies. The real program is moved aside and a stand-in starts it without those.
+if [ -x /usr/bin/Xwayland ] && ! grep -q BOX_XWL /usr/bin/Xwayland 2>/dev/null; then
+  mv /usr/bin/Xwayland /usr/bin/Xwayland.real
+fi
+if [ -x /usr/bin/Xwayland.real ]; then
+  cat >/usr/bin/Xwayland <<'XWL'
+#!/bin/sh
+# BOX_XWL
+unset LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER VK_ICD_FILENAMES MESA_EXTENSION_OVERRIDE
+exec /usr/bin/Xwayland.real "$@"
+XWL
+  chmod 755 /usr/bin/Xwayland
+fi
+# Xwayland draws with the CPU: its GPU path (glamor) needs a GBM device and crashed it over and over ("crashed 4 times").
+export XWAYLAND_NO_GLAMOR=1
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then
     LD_PRELOAD="/nb/libboxgbm.so $FS" LD_LIBRARY_PATH=/opt/mesa/lib VK_ICD_FILENAMES=/opt/turnip/icd.json \
     MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink KWIN_COMPOSE=O2 \
     MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query" \
-      kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+      kwin_wayland $XW --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   else
-    LD_PRELOAD="/nb/libboxgbm.so $FS" KWIN_COMPOSE=Q kwin_wayland --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
+    LD_PRELOAD="/nb/libboxgbm.so $FS" KWIN_COMPOSE=Q kwin_wayland $XW --wayland-display "$HOST" --socket wayland-1 >/tmp/kwin.log 2>&1 &
   fi
   KWIN=$!
   i=0
   while [ ! -S "$RT/wayland-1" ] && [ $i -lt 60 ] && kill -0 $KWIN 2>/dev/null; do sleep 1; i=$((i + 1)); done
   [ -S "$RT/wayland-1" ] && kill -0 $KWIN 2>/dev/null
 }
+# ---- Full session (experimental): `touch ~/.box-full-session`, then start KDE. ----
+# Plasma's own startup (startplasma-wayland) starts KWin, the session manager (ksmserver: Logout, Restart, Shutdown), the splash screen
+# and the other session parts, instead of this script starting KWin and plasmashell by hand. Everything shares one environment, so
+# the settings KWin and the programs need are all set here. It can take a few minutes. Only if Plasma's startup ends by itself is the usual start below used. Logs: /tmp/startplasma.log (and /tmp/kwin.log).
+# Ends the session's programs by their command line. (pkill takes ONE pattern, and process names are cut to 15 letters, so
+# `pkill startplasma-wayland ...` matched nothing and earlier attempts stayed alive behind the new one.)
+killp() {
+  sig=$1; shift
+  for n in "$@"; do pkill -"$sig" -f "/usr/bin/$n( |\$)" 2>/dev/null; done
+}
+SESSION_PROGS="startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
+full_session() {
+  killp KILL $SESSION_PROGS; sleep 1
+  rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock"
+  . /etc/box/env.sh 2>/dev/null
+  export LD_PRELOAD="$PRE" KWIN_COMPOSE=O2 XDG_SESSION_TYPE=wayland
+  if [ -f /opt/mesa/lib/libEGL.so.1 ] && [ -f /opt/turnip/icd.json ] && [ ! -e "$HOME/.box-software" ]; then
+    export GALLIUM_DRIVER=zink MESA_EXTENSION_OVERRIDE="-GL_ARB_timer_query -GL_EXT_timer_query -GL_EXT_disjoint_timer_query"
+  else
+    export KWIN_COMPOSE=Q
+  fi
+  # Plasma's own session locks the screen after a few minutes idle; on a tablet that only gets in the way (Android has its own lock).
+  if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kscreenlockerrc --group Daemon --key Autolock false
+    kwriteconfig6 --file kscreenlockerrc --group Daemon --key LockOnResume false
+    # (An earlier build turned the splash screen off; those two settings are removed again so the default splash comes back.)
+    kwriteconfig6 --file ksplashrc --group KSplash --key Engine --delete
+    kwriteconfig6 --file ksplashrc --group KSplash --key Theme --delete
+  fi
+  export WAYLAND_DISPLAY="$HOST"          # the host compositor: KWin runs nested inside it
+  [ -n "$XW" ] && export DISPLAY=:0
+  dbus-update-activation-environment ${DISPLAY:+DISPLAY} XDG_SESSION_TYPE >/dev/null 2>&1
+  # Diagnostics: why does the session shut itself down? Plasma's startup log rules plus a once-a-second list of its processes.
+  export QT_LOGGING_RULES="org.kde.startup.debug=true;org.kde.plasma.session.debug=true;kde.ksmserver.debug=true;kwin_core.debug=true"
+  # kcminit (applies the font and style settings first thing) hangs here and plasma_session waits for it forever, so plasmashell
+  # never starts. The settings are read by the programs themselves anyway: the early step is skipped.
+  # ksmserver runs `kcminit` itself as well (06:25:22 in full-ps.log, and plasmashell never followed), so both are skipped.
+  for kp in kcminit_startup kcminit; do
+    if [ -x /usr/bin/$kp ] && ! grep -q BOX_SKIP /usr/bin/$kp 2>/dev/null; then
+      [ -e /usr/bin/$kp.real ] || mv /usr/bin/$kp /usr/bin/$kp.real
+      printf '#!/bin/sh\n# BOX_SKIP\nexit 0\n' > /usr/bin/$kp; chmod 755 /usr/bin/$kp
+    fi
+  done
+  pkill -KILL kcminit 2>/dev/null
+  # plasma_session starts kded6 and waits for it to take its D-Bus name org.kde.kded6; here that never happened (log: Starting "kded6",
+  # no "finished"). Started first, like the usual start does, the name is taken and plasma_session goes on.
+  LD_PRELOAD="$PRE" kded6 >/tmp/kded6.log 2>&1 &
+  j=0
+  while [ $j -lt 30 ] && ! dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus / org.freedesktop.DBus.GetNameOwner string:org.kde.kded6 >/dev/null 2>&1; do sleep 1; j=$((j + 1)); done
+  echo "Full session: kded6 owns its D-Bus name after ${j}s ($([ $j -lt 30 ] && echo yes || echo NO))"
+  startplasma-wayland >/tmp/startplasma.log 2>&1 &
+  SP=$!
+  ( while kill -0 $SP 2>/dev/null; do
+      echo "== $(date +%T)"; ps -eo pid,ppid,etime,args 2>/dev/null | grep -E "startplasma|plasma_session|ksmserver|ksplash|kwin_wayland|plasmashell|kded6|Xwayland|kcminit|kdeinit" | grep -v grep
+      sleep 1
+    done; echo "== $(date +%T) startplasma-wayland exited" ) >/tmp/full-ps.log 2>&1 &
+  # No time limit: it can take minutes, and stopping it half-way left the session running behind the usual start (two desktops on
+  # top of each other). Only if startplasma-wayland itself ends does this return failure.
+  # KWin that dies is started again by its wrapper about once a second, so "kwin_wayland is running" proves nothing. A changing
+  # process id is a restart; after 5 of them before Plasma is up, the full session is given up and the usual start takes over.
+  i=0; seen=""; restarts=0
+  while kill -0 $SP 2>/dev/null; do
+    kw=$(pidof kwin_wayland 2>/dev/null)
+    if [ -n "$kw" ] && [ "$kw" != "$seen" ]; then [ -n "$seen" ] && restarts=$((restarts + 1)); seen=$kw; fi
+    pidof plasmashell >/dev/null 2>&1 && [ -n "$kw" ] && return 0
+    if [ $restarts -ge 5 ]; then
+      echo "Full session: KWin crashed and was restarted $restarts times without Plasma coming up; giving up on it."
+      return 1
+    fi
+    # plasma_session does not always get to its autostart phases here (the log stops at: Starting "ksmserver"); plasmashell is the one
+    # part that has to be up, so after 45 s it is started directly, like the usual start does. If plasma_session starts one later,
+    # the second copy exits by itself (one per session).
+    if [ -z "$PSH" ] && [ $i -ge 45 ] && ! pidof plasmashell >/dev/null 2>&1 && [ -S "$RT/wayland-1" ]; then
+      PSH=1; echo "Full session: plasma_session did not start plasmashell in 45s; starting it directly."
+      WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" MOZ_DRM_DEVICE=/dev/null plasmashell >/tmp/plasma.log 2>&1 &
+    fi
+    # A terminal inside KWin while Plasma is still starting, so there is something to type into (and a way to look around).
+    if [ -z "$FOOT" ] && [ -S "$RT/wayland-1" ] && [ $i -ge 5 ]; then
+      FOOT=1; WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &
+    fi
+    sleep 1; i=$((i + 1))
+    if [ $((i % 30)) -eq 0 ]; then
+      echo "Full session: running now: $(ps -eo comm 2>/dev/null | grep -E 'plasma|ksm|ksplash|kwin|kded|kcm|kdeinit|kactivity|Xwayland|polkit|baloo|kglobal|org_kde|xdg-desktop' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+      echo "Full session: startup log: $(grep -E 'org\.kde\.(startup|plasma\.session)|ksmserver|plasmashell' /tmp/startplasma.log 2>/dev/null | tail -5 | cut -c1-110 | tr '\n' '|')"
+      echo "Full session: D-Bus names: $(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | grep -E 'org\.(kde|freedesktop\.(Notifications|ScreenSaver))' | tr '\n' ' ' | cut -c1-300)"
+    fi
+    [ $((i % 20)) -eq 0 ] && echo "Full session: still starting (${i}s): plasmashell $(pidof plasmashell >/dev/null 2>&1 && echo up || echo missing), kwin_wayland $([ -n "$kw" ] && echo up || echo missing), KWin restarts so far: $restarts"
+  done
+  return 1
+}
+if [ -e "$HOME/.box-full-session" ] && command -v startplasma-wayland >/dev/null 2>&1; then
+  if full_session; then
+    echo "Full session: running" | tee /tmp/kwin-mode
+    [ -z "$FOOT" ] && { WAYLAND_DISPLAY=wayland-1 LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 & }
+    [ -x /usr/local/bin/box-clipboard ] && { /usr/local/bin/box-clipboard >/tmp/clipboard.log 2>&1 & }
+    wait $SP
+    echo "Full session ended with status $?" | tee /tmp/kwin-exit
+    exit 0
+  fi
+  echo "Full session did not come up; /tmp/startplasma.log says:"
+  tail -30 /tmp/startplasma.log
+  kill $SP 2>/dev/null; killp TERM $SESSION_PROGS; sleep 2
+  killp KILL $SESSION_PROGS   # includes Xwayland: the display number :0 must be free again for the usual start
+  rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock" 2>/dev/null
+  unset LD_PRELOAD KWIN_COMPOSE GALLIUM_DRIVER MESA_EXTENSION_OVERRIDE
+  export WAYLAND_DISPLAY="$HOST"
+  echo "Continuing with the usual start."
+fi
 MODE=software
 # Compare modes: `touch ~/.box-software` before starting KDE to skip the GPU attempt, remove the file to allow it again.
 if [ ! -e "$HOME/.box-software" ] && [ -f /nb/libboxgbm.so ] && [ -f /opt/mesa/lib/libgbm.so.1 ] && [ -e /dev/shm/box-render-node ] && start_kwin gpu; then
@@ -105,19 +247,21 @@ if [ ! -e "$HOME/.box-no-gpu-apps" ] && [ -f /etc/box/env.sh ]; then
     [ ! -e "$HOME/.box-qt-software" ] && QUICK=gpu
   fi
 fi
+[ -n "$XW" ] && export DISPLAY=:0
 export WAYLAND_DISPLAY=wayland-1 XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
 export QT_QPA_PLATFORM=wayland
 if [ $QUICK = software ]; then export QT_QUICK_BACKEND=software; else unset QT_QUICK_BACKEND; fi
 # Services D-Bus starts on demand (kactivitymanagerd, kded, kioworker) inherit the environment of dbus-daemon,
 # which was started before these were set; hand them over explicitly.
-dbus-update-activation-environment WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+dbus-update-activation-environment ${DISPLAY:+DISPLAY} WAYLAND_DISPLAY XDG_MENU_PREFIX XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
   QT_QPA_PLATFORM XDG_RUNTIME_DIR HOME PATH LD_LIBRARY_PATH DBUS_SYSTEM_BUS_ADDRESS >/tmp/dbus-env.log 2>&1
 # The GPU settings, for apps D-Bus starts. Only the ones that are set.
 for v in QT_QUICK_BACKEND MESA_EXTENSION_OVERRIDE XDG_SESSION_TYPE MOZ_ENABLE_WAYLAND VK_ICD_FILENAMES LIBGL_DRIVERS_PATH LIBGL_KOPPER_DRI2 MESA_LOADER_DRIVER_OVERRIDE MESA_VK_WSI_DEBUG; do
   eval "[ -n \"\${$v:-}\" ]" && dbus-update-activation-environment "$v" >>/tmp/dbus-env.log 2>&1
 done
 # kded, kioworkers and the other services D-Bus starts need libboxfs too (it slows KDE's service-cache re-checks).
-[ -n "$FS" ] && dbus-update-activation-environment LD_PRELOAD="$FS" >>/tmp/dbus-env.log 2>&1
+[ -n "$PRE" ] && dbus-update-activation-environment LD_PRELOAD="$PRE" >>/tmp/dbus-env.log 2>&1
+dbus-update-activation-environment BOX_GPU_STANDIN="${GP:+1}" MOZ_DRM_DEVICE=/dev/null >>/tmp/dbus-env.log 2>&1
 # KDE's application cache was being rewritten about once a minute (each rewrite re-reads every .desktop file and
 # reloads the menu), which keeps plasmashell busy. Start from a clean, complete cache, make sure the standard
 # application directories exist,.
@@ -131,11 +275,30 @@ rm -f "$HOME"/.cache/ksycoca6_* 2>/dev/null
 if [ -f /usr/share/applications/firefox.desktop ] && grep -q "^Exec=/usr/lib/firefox/firefox" /usr/share/applications/firefox.desktop; then
   sed -i 's|^Exec=/usr/lib/firefox/firefox|Exec=/usr/local/bin/firefox|' /usr/share/applications/firefox.desktop
 fi
-kbuildsycoca6 --noincremental >/tmp/sycoca.log 2>&1
-foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
+# KDE starts /usr/bin/kbuildsycoca6 by its full path, so the real program is moved aside (.real) and a stand-in takes its place.
+if [ -x /usr/bin/kbuildsycoca6 ] && ! grep -q BOX_REBUILD /usr/bin/kbuildsycoca6 2>/dev/null; then
+  mv /usr/bin/kbuildsycoca6 /usr/bin/kbuildsycoca6.real
+fi
+rm -f /usr/local/bin/kbuildsycoca6
+/usr/bin/kbuildsycoca6.real --noincremental >/tmp/sycoca.log 2>&1
+# After this build the cache is complete. Something keeps rewriting it (the whole file, several times a minute), which empties
+# the application launcher for a moment each time. The stand-in records who asked (/tmp/sycoca-calls.log) and does nothing.
+# To rebuild by hand: BOX_REBUILD=1 kbuildsycoca6 --noincremental
+rm -f /tmp/sycoca-calls.log
+cat >/usr/bin/kbuildsycoca6 <<'WRAP'
+#!/bin/sh
+if [ -n "$BOX_REBUILD" ]; then exec /usr/bin/kbuildsycoca6.real "$@"; fi
+echo "$(date +%T) skipped kbuildsycoca6 $* (parent $PPID: $(tr '\0' ' ' </proc/$PPID/cmdline 2>/dev/null))" >>/tmp/sycoca-calls.log
+exit 0
+WRAP
+chmod 755 /usr/bin/kbuildsycoca6
+LD_PRELOAD="$PRE" foot >/tmp/foot.log 2>&1 &   # first, so there is a terminal even while Plasma is still starting
 # Under memory pressure, Qt sometimes fails to map a plugin ("failed to map to memory") while plasmashell,
 # kactivitymanagerd and kded all start at once, and then Plasma comes up without its panel. Start the
 # helpers one at a time first, and if plasmashell still logs the error, start it again.
+# kded6 is started here, with the full environment (and libboxfs), instead of by D-Bus.
+LD_PRELOAD="$PRE" kded6 >/tmp/kded6.log 2>&1 &
+sleep 1
 for svc in org.kde.ActivityManager org.kde.kded6; do
   dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
     org.freedesktop.DBus.StartServiceByName string:$svc uint32:0 >>/tmp/dbus-env.log 2>&1
@@ -148,7 +311,7 @@ while [ $try -le 4 ]; do
     export QT_QUICK_BACKEND=software
     dbus-update-activation-environment QT_QUICK_BACKEND >>/tmp/dbus-env.log 2>&1
   fi
-  LD_PRELOAD="$FS" plasmashell >/tmp/plasma.log 2>&1 &
+  LD_PRELOAD="$PRE" MOZ_DRM_DEVICE=/dev/null plasmashell >/tmp/plasma.log 2>&1 &
   PL=$!
   t=0
   while [ $t -lt 90 ] && kill -0 $PL 2>/dev/null; do
@@ -167,6 +330,8 @@ while [ $try -le 4 ]; do
   rm -f "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
   try=$((try + 1))
 done
+# Android's clipboard and KDE's stay the same (see assets/box/clipboard.sh).
+[ -x /usr/local/bin/box-clipboard ] && { /usr/local/bin/box-clipboard >/tmp/clipboard.log 2>&1 & }
 echo "Qt Quick: $QUICK rendering" >>/tmp/kwin-mode
 wait $KWIN
 rc=$?

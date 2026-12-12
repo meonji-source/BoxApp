@@ -51,10 +51,10 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 enum {
     N_getcwd = 17, N_epoll_pwait = 22, N_pselect6 = 72, N_ppoll = 73, N_sigsuspend = 133, N_epoll_pwait2 = 441, N_bind = 200, N_connect = 203, N_fcntl = 25, N_inotify_add_watch = 27, N_mknodat = 33, N_mkdirat = 34, N_unlinkat = 35, N_symlinkat = 36,
     N_linkat = 37, N_renameat = 38, N_statfs = 43, N_truncate = 45, N_faccessat = 48, N_chdir = 49, N_fchdir = 50,
-    N_fchmodat = 53, N_fchownat = 54, N_fchown = 55, N_openat = 56, N_close = 57, N_pread64 = 67, N_readlinkat = 78,
+    N_fchmodat = 53, N_fchownat = 54, N_fchown = 55, N_openat = 56, N_close = 57, N_read = 63, N_pread64 = 67, N_readlinkat = 78,
     N_newfstatat = 79, N_fstat = 80, N_utimensat = 88, N_exit = 93, N_exit_group = 94, N_sigaction = 134, N_sigprocmask = 135,
     N_setregid = 143, N_setgid = 144, N_setreuid = 145, N_setuid = 146, N_setresuid = 147, N_getresuid = 148,
-    N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_geteuid = 175, N_getgid = 176, N_getegid = 177,
+    N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
     N_setxattr = 5, N_lsetxattr = 6, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
@@ -141,11 +141,79 @@ static long open_in_root(const char *rel, u64 flags, u64 mode) {
     return r;
 }
 
-/* What a guest path means to the kernel. kind 0: use (dfd,path) as given (host path or relative); kind 1: inside the root. */
-struct tp { int kind; int dfd; const char *path; char buf[512]; };
+static char *procpath(char *buf, long fd);
+static int is_self_exe(const char *p);
+
+/* Map a host path (length hl) to its guest spelling. Returns 1 on success, -ENAMETOOLONG if it does not fit, 0 if the
+ * path is not in the guest namespace (outside the root and the binds). Longer prefixes win, so a bind inside the root
+ * keeps its guest name. */
+static int host_to_guest(char *out, unsigned long cap, const char *h, unsigned long hl) {
+    const char *gp = 0; unsigned long bl = 0;
+    if (ROOTLEN > 1 && hl >= ROOTLEN && sncmp(h, ROOT, ROOTLEN) == 0 && (hl == ROOTLEN || h[ROOTLEN] == '/')) {
+        gp = ""; bl = ROOTLEN;
+    } else if (ROOTCANLEN > 1 && hl >= ROOTCANLEN && sncmp(h, ROOTCAN, ROOTCANLEN) == 0 && (hl == ROOTCANLEN || h[ROOTCANLEN] == '/')) {
+        gp = ""; bl = ROOTCANLEN;
+    }
+    for (int i = 0; i < nbinds; i++) {
+        unsigned long H = binds[i].hl;
+        if (H < bl || hl < H || sncmp(h, binds[i].h, H) != 0 || (hl != H && h[H] != '/')) continue;
+        gp = binds[i].g; bl = H;
+    }
+    if (!gp) return 0;
+    unsigned long gl = slen(gp), rest = hl - bl;
+    if (gl + rest + 1 > cap) return -ENAMETOOLONG;
+    memcpy(out, gp, gl); memcpy(out + gl, h + bl, rest); out[gl + rest] = 0;
+    if (!out[0]) { if (cap < 2) return -ENAMETOOLONG; out[0] = '/'; out[1] = 0; }
+    return 1;
+}
+
+/* The absolute guest path of (dfd, relative p). Returns 1 and writes it, 0 when the process is not looking at the guest
+ * (a host cwd, or a descriptor outside the root), or -ENAMETOOLONG. A relative ".." is then clamped by the kernel in
+ * openat2(RESOLVE_IN_ROOT) exactly as a chroot would, instead of walking into the host above the root. */
+static int guest_abs(char *out, unsigned long cap, int dfd, const char *p) {
+    char hb[512]; static const char del[] = " (deleted)";
+    long n;
+    if (dfd == AT_FDCWD) {
+        n = s2(N_getcwd, (long)hb, (long)sizeof hb - 1);
+        if (n <= 0) return 0;
+        n--;                                                            /* getcwd counts the terminating NUL, readlink does not */
+        hb[n] = 0;
+    } else {
+        char pb[40];
+        n = s4(N_readlinkat, AT_FDCWD, (long)procpath(pb, dfd), (long)hb, sizeof hb - 1);
+        if (n <= 0 || n == (long)sizeof hb - 1) return 0;
+        hb[n] = 0;
+        if (n > (long)sizeof del - 1 && sncmp(hb + n - (sizeof del - 1), del, sizeof del - 1) == 0) {
+            n -= sizeof del - 1; hb[n] = 0;                                 /* an unlinked target is still the same directory */
+        }
+    }
+    int r = host_to_guest(out, cap, hb, (unsigned long)n);
+    if (r <= 0) return r;
+    unsigned long bl = slen(out), pl = slen(p);
+    if (bl == 1) {                                                   /* at the guest root: "/" + p, not "//" + p */
+        if (pl + 2 > cap) return -ENAMETOOLONG;
+        memcpy(out + 1, p, pl + 1);
+        return 1;
+    }
+    if (bl + 1 + pl + 1 > cap) return -ENAMETOOLONG;
+    out[bl] = '/'; memcpy(out + bl + 1, p, pl + 1);
+    return 1;
+}
+
+/* What a guest path means to the kernel. kind 0: use (dfd,path) as given (host path or relative); kind 1: inside the root.
+ * Relative paths are first made absolute in the guest namespace (see guest_abs), so ".." cannot leave the root no matter
+ * which descriptor or cwd it is evaluated against. */
+struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; };
 static void classify(struct tp *t, int dfd, const char *p) {
     t->kind = 0; t->dfd = dfd; t->path = p;
-    if (!p || p[0] != '/') return;
+    if (!p || !p[0]) return;
+    if (EXE[0] && is_self_exe(p)) p = EXE;                           /* /proc/self/exe names the guest program, not this loader */
+    if (p[0] != '/') {
+        int r = guest_abs(t->gbuf, sizeof t->gbuf, dfd, p);
+        if (r < 0) { t->kind = r; return; }
+        if (!r) return;
+        p = t->gbuf;
+    }
     int best = -1; unsigned bl = 0;
     for (int i = 0; i < nbinds; i++) {
         unsigned gl = binds[i].gl;
@@ -177,7 +245,7 @@ static char *procpath(char *buf, long fd) { char *p = buf; memcpy(p, "/proc/self
 
 /* Parent directory (an O_PATH fd, or AT_FDCWD for host paths) and last component of a path, for calls that do not follow
  * the last component (unlink, mkdir, rename, symlink, mknod). *own says whether *pfd must be closed. */
-struct pp { int fd; int own; const char *name; char buf[4096]; };
+struct pp { int fd; int own; const char *name; char buf[512]; };
 static long parent_of(struct pp *o, int dfd, const char *p) {
     struct tp t; classify(&t, dfd, p);
     if (t.kind < 0) return t.kind;
@@ -228,10 +296,161 @@ static int is_self_exe(const char *p) {                              /* /proc/se
 }
 
 /* ---- the handler ---- */
-static long do_exec(int dfd, const char *path, char **argv, char **envp);
+/* A seccomp trap is delivered with the signal frame on the calling thread's stack. musl's posix_spawn runs its child on a
+ * 5 KB stack, of which the kernel's 4.8 KB frame leaves almost nothing, so the C handler below must not run there: a tiny
+ * stub hands it a per-thread stack first. Slots are claimed with a compare-and-swap on the tid, so two threads never share
+ * one. If all slots are busy the stub first frees slots left behind by exec'd vfork children, then waits for one rather
+ * than falling back to the guest stack: a thread that traps on a 5 KB stack has no room for the handler, and handlers never
+ * wait for each other, so waiting cannot deadlock. Only a table that stays stuck (no /proc to tell stale slots apart) ends
+ * up on the guest stack. */
+#define HSTK_N 64
+#define HSTK_SZ 16384
+#define ARENA_SZ 16384
+#define HSTK_GUARD 16384                                          /* PROT_NONE below each stack (a multiple of any page size up to 16 KB) */
+#define HSTK_STRIDE (HSTK_GUARD + HSTK_SZ + ARENA_SZ)            /* per slot: guard | stack | arena (the asm below hard-codes 49152 and 32768) */
+char hstk_mem[HSTK_N][HSTK_STRIDE] __attribute__((aligned(16384), used));
+u64 hstk_owner[HSTK_N];
+char sweep_stk[8192] __attribute__((aligned(16), used));
+u32 sweep_lock;
+unsigned long g_startstack;
+void on_sigsys_impl(int sig, void *info, void *ctx, long slot);
+static long do_exec(int dfd, const char *path, char **argv, char **envp, long slot);
 static void tlog(long nr, long r, const char *p);
+static const char *path_arg(long nr, long *a);
+static long h_syscall(long nr, long *a, void *ctx, long slot);
+static int stat_startstack(u64 tid, unsigned long *out);
+static int cas64(u64 *p, u64 o, u64 n);
+long hstk_reclaim(void);
+/* Every successful exec of this loader (a vfork/posix_spawn child) leaves its slot set in the parent's shared copy of
+ * hstk_owner, because the child's new image replaces the memory before it can clear it. Slots from tasks that have since
+ * exec'd or died are freed here: a task that still shares this address space has our mm->start_stack, while an exec'd
+ * child has a stack of its own. Runs on sweep_stk, one sweeper at a time, only when every slot is busy. */
+__attribute__((noinline, used)) long hstk_reclaim(void) {
+    u64 tid = (u64)s0(N_gettid);
+    long freed = 0;
+    for (int i = 0; i < HSTK_N; i++) {
+        u64 o = __atomic_load_n(&hstk_owner[i], __ATOMIC_ACQUIRE);
+        if (!o || o == tid) continue;
+        unsigned long ss;
+        int st = stat_startstack(o, &ss);
+        if (st) { if (!g_startstack || ss == g_startstack) continue; }   /* a live thread in this address space */
+        else if (s2(130 /* tkill */, (long)o, 0) != -3 /* ESRCH */) continue;   /* cannot tell: do not steal a live slot */
+        if (cas64(&hstk_owner[i], o, 0)) freed++;
+    }
+    return freed;
+}
+/* File-scope assembly, not a "naked" function: GCC 14 on arm64 ignores the attribute and would wrap this in a prologue. */
+void on_sigsys_entry(void);
+__asm__(
+        ".text\n.balign 4\n.global on_sigsys_entry\n.type on_sigsys_entry, %function\non_sigsys_entry:\n"
+        "mov x19, x30\n"                                         /* the kernel's sigreturn trampoline */
+        "mov x20, sp\n"                                          /* the signal frame's sp: rt_sigreturn reads the frame there */
+        "mov x9, x0\nmov x10, x1\nmov x11, x2\n"
+        "mov x22, #0\n"                                          /* whether this trap has swept the table already */
+        "mov x23, #1\nlsl x23, x23, #18\n"                       /* how long to wait for a slot before the last resort */
+        "0:\n"                                                   /* (re)scan, also after another thread freed a slot */
+        "mov x8, #178\nsvc #0\n"                                 /* gettid (allowed from any ip: it is not trapped) */
+        "and x13, x0, #63\nmov x14, #64\n"
+        "adrp x15, hstk_owner\nadd x15, x15, :lo12:hstk_owner\n"
+        "1:\n"
+        "add x16, x15, x13, lsl #3\n"
+        "ldaxr x17, [x16]\n"
+        "cbnz x17, 2f\n"
+        "stxr w18, x0, [x16]\n"
+        "cbz w18, 3f\n"
+        "b 1b\n"
+        "2:\n"
+        "add x13, x13, #1\nand x13, x13, #63\nsubs x14, x14, #1\nb.ne 1b\n"
+        /* every slot is busy: once, free the slots left behind by exec'd vfork children, then rescan */
+        "cbnz x22, 8f\n"
+        "mov x22, #1\n"
+        "adrp x15, sweep_lock\nadd x15, x15, :lo12:sweep_lock\n"
+        "mov x16, #1\nldaxr w17, [x15]\ncbnz w17, 5f\nstxr w17, w16, [x15]\ncbnz w17, 5f\n"
+        "adrp x15, sweep_stk\nadd x15, x15, :lo12:sweep_stk\nmov x16, #8192\nadd x15, x15, x16\nmov sp, x15\n"
+        "sub sp, sp, #32\nstp x9, x10, [sp]\nstr x11, [sp, #16]\n"
+        "bl hstk_reclaim\n"
+        "ldr x11, [sp, #16]\nldp x9, x10, [sp]\nadd sp, sp, #32\n"
+        "adrp x15, sweep_lock\nadd x15, x15, :lo12:sweep_lock\nstlr wzr, [x15]\n"
+        "b 0b\n"
+        "5:\n"                                                   /* someone else is sweeping: wait for it, then rescan */
+        "adrp x15, sweep_lock\nadd x15, x15, :lo12:sweep_lock\n"
+        "6:\nldr w17, [x15]\ncbz w17, 0b\n"                         /* a sweeper that was killed holding the lock must not hang every thread: */
+        "subs x23, x23, #1\nb.eq 9f\n"                           /* bounded wait, then the last resort below */
+        "yield\nb 6b\n"
+        "8:\n"                                                   /* all slots genuinely busy: wait for one to be released */
+        "yield\n"
+        "subs x23, x23, #1\n"
+        "b.eq 9f\n"
+        "b 0b\n"
+        "9:\n"                                                   /* last resort (a stuck table, e.g. no /proc): the guest stack */
+        "mov x3, #-1\nmov sp, x20\nb 4f\n"
+        "3:\n"
+        "adrp x15, hstk_mem\nadd x15, x15, :lo12:hstk_mem\n"
+        "mov x16, #49152\nmadd x15, x13, x16, x15\n"             /* slot base = hstk_mem + slot * HSTK_STRIDE */
+        "mov x16, #32768\nadd x15, x15, x16\nsub x15, x15, #64\n"   /* top of the stack: past the guard and the stack itself */
+        "mov x3, x13\nmov sp, x15\n"
+        "4:\n"
+        "mov x0, x9\nmov x1, x10\nmov x2, x11\n"
+        "bl on_sigsys_impl\n"
+        "mov sp, x20\nmov x30, x19\nret\n"
+        ".size on_sigsys_entry, .-on_sigsys_entry\n");
+void on_sigsys_impl(int sig, void *info, void *ctx, long slot) {
+    u64 *regs = (u64 *)((char *)ctx + 184);                          /* arm64 ucontext: uc_mcontext.regs */
+    long a[6]; for (int i = 0; i < 6; i++) a[i] = (long)regs[i];
+    long nr = (long)regs[8];
+    if (trace_all && trace >= 0) { const char *tp = path_arg(nr, a); tlog(nr, 0, tp ? tp : "-"); }   /* BOX_TRACE_ALL: every call, before it runs */
+    long r = h_syscall(nr, a, ctx, slot);
+    regs[0] = (u64)r;
+    if (trace >= 0 && traced < (64UL << 20)) {                        /* debugging aid: failed path calls and every open/exec, to BOX_TRACE */
+        const char *p = path_arg(nr, a);
+        if (p && r != -14 && ((r < 0 && !(r == -ENOENT && nr != N_openat && nr != N_execve)) || nr == N_execve))
+            tlog(nr, r, p);
+    }
+    if (slot >= 0 && slot < HSTK_N) __atomic_store_n(&hstk_owner[slot], 0, __ATOMIC_RELEASE);
+}
 
-static long h_syscall(long nr, long *a, void *ctx) {
+static int cas64(u64 *p, u64 o, u64 n) {
+    u64 expect = o;
+    return __atomic_compare_exchange_n(p, &expect, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+/* mm->start_stack from /proc/<tid>/stat (field 28). Tasks sharing this address space report the same value; an exec
+ * replaces the mm and gives a new one, which is how a slot left behind by a vfork child is recognised. */
+static int stat_startstack(u64 tid, unsigned long *out) {
+    char path[48], buf[1024], d[24];
+    int n = 0; const char *pre = "/proc/";
+    while (*pre) path[n++] = *pre++;
+    if (!tid) { const char *q = "self"; while (*q) path[n++] = *q++; }
+    else { int dn = 0; do { d[dn++] = (char)('0' + tid % 10); tid /= 10; } while (tid); while (dn) path[n++] = d[--dn]; }
+    const char *suf = "/stat";
+    while (*suf) path[n++] = *suf++;
+    path[n] = 0;
+    long fd = s4(N_openat, AT_FDCWD, (long)path, O_RDONLY, 0);
+    if (fd < 0) return 0;
+    long r = s3(N_read, fd, (long)buf, sizeof buf - 1);
+    s1(N_close, fd);
+    if (r <= 0) return 0;
+    buf[r] = 0;
+    char *e = buf + r;
+    while (e > buf && e[-1] != ')') e--;                              /* the comm may contain spaces and ')' */
+    if (e == buf) return 0;
+    char *p = e;
+    while (*p == ' ') p++;
+    if (!*p) return 0;
+    p++;                                                              /* field 3 is the state letter, not a number */
+    unsigned long v = 0;
+    for (int field = 4; field <= 28; field++) {
+        while (*p == ' ') p++;
+        if (*p == '-') p++;
+        if (*p < '0' || *p > '9') return 0;
+        v = 0;
+        while (*p >= '0' && *p <= '9') v = v * 10 + (unsigned long)(*p++ - '0');
+    }
+    *out = v; return 1;
+}
+
+/* ---- the syscall switcher ---- */
+static long h_syscall(long nr, long *a, void *ctx, long slot) {
     struct tp t; char pb[64];
     switch (nr) {
     case N_openat: {
@@ -246,6 +465,27 @@ static long h_syscall(long nr, long *a, void *ctx) {
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
         return open_in_root(t.path, (u64)a[2], (u64)a[3]);
+    }
+    case N_openat2: {
+        /* openat2 from the guest: the same translation as openat, but preserving the caller's resolve flags. */
+        struct open_how h;
+        if (!a[1] || a[2] == 0 || (u64)a[3] < sizeof h) return -EINVAL;
+        memcpy(&h, (void *)a[2], sizeof h);
+        if ((h.flags & O_TMPFILE_) == O_TMPFILE_) return -95;           /* as openat: Android's EACCES is fatal to Qt/KDE */
+        classify(&t, (int)a[0], (const char *)a[1]);
+        if (t.kind < 0) return t.kind;
+        if (t.kind == 0) {
+            h.resolve &= ~(u64)RESOLVE_IN_ROOT;                          /* a host path is already its own root */
+            return s4(nr, t.dfd, (long)t.path, (long)&h, sizeof h);
+        }
+        /* The translated path is resolved from the guest root, so ".." and absolute symlinks stay inside it. RESOLVE_BENEATH
+         * is relative to the caller's dirfd and cannot be combined with IN_ROOT, so a caller that asks for it gets ENOSYS below. */
+        if (h.resolve & 0x08 /* RESOLVE_BENEATH */) return -ENOSYS;       /* it confines to the caller's dirfd; IN_ROOT would silently widen that, so callers use their own fallback */
+        h.resolve |= RESOLVE_IN_ROOT;
+        const char *rel = t.path[0] ? t.path : ".";
+        long r = s4(N_openat2, rootfd, (long)rel, (long)&h, sizeof h);
+        if (r == -EBADF) { open_root(); r = s4(N_openat2, rootfd, (long)rel, (long)&h, sizeof h); }
+        return r;
     }
     case N_newfstatat: case N_statx: {
         const char *p = (const char *)a[1];
@@ -341,9 +581,16 @@ static long h_syscall(long nr, long *a, void *ctx) {
         pp_done(&o); pp_done(&n); return r;
     }
     case N_fchmodat: case N_fchmodat2: {
-        long fd = path_fd((int)a[0], (const char *)a[1], 1, 0); if (fd < 0) return fd;
-        long r = s4(N_fchmodat, AT_FDCWD, (long)procpath(pb, fd), a[2], 0);
-        s1(N_close, fd); return r;
+        long flags = nr == N_fchmodat2 ? a[3] : 0;
+        if (!(flags & AT_SYMLINK_NOFOLLOW)) {
+            long fd = path_fd((int)a[0], (const char *)a[1], 1, 0); if (fd < 0) return fd;
+            long r = s4(N_fchmodat, AT_FDCWD, (long)procpath(pb, fd), a[2], 0);
+            s1(N_close, fd); return r;
+        }
+        /* fchmodat2(AT_SYMLINK_NOFOLLOW): operate on the last component without following it. */
+        struct pp o; long r = parent_of(&o, (int)a[0], (const char *)a[1]); if (r < 0) return r;
+        r = s4(N_fchmodat2, o.fd, (long)o.name, a[2], flags);
+        pp_done(&o); return r;
     }
     case N_bind: case N_connect: {                                   /* AF_UNIX path sockets: the path is inside the address */
         const char *ad = (const char *)a[1];
@@ -422,8 +669,24 @@ static long h_syscall(long nr, long *a, void *ctx) {
         long r = s3(nr, a[0], (long)procpath(pb, fd), a[2]);
         s1(N_close, fd); return r;
     }
-    case N_execve: return do_exec(AT_FDCWD, (const char *)a[0], (char **)a[1], (char **)a[2]);
-    case N_execveat: return do_exec((int)a[0], (const char *)a[1], (char **)a[2], (char **)a[3]);
+    case N_execve: return do_exec(AT_FDCWD, (const char *)a[0], (char **)a[1], (char **)a[2], slot);
+    case N_execveat: {
+        const char *p = (const char *)a[1];
+        if ((a[4] & AT_EMPTY_PATH) && p && !p[0] && (int)a[0] >= 0) {
+            /* fexecve: the program is the descriptor. Turn it back into a guest path, so the re-exec below can open it. */
+            char hb[512], gb[512];
+            long n = s4(N_readlinkat, AT_FDCWD, (long)procpath(pb, (int)a[0]), (long)hb, sizeof hb - 1);
+            if (n > 0) {
+                static const char del[] = " (deleted)";
+                if (n > (long)sizeof del - 1 && sncmp(hb + n - (sizeof del - 1), del, sizeof del - 1) == 0) return -ENOENT;
+                hb[n] = 0;
+                int r = host_to_guest(gb, sizeof gb, hb, (unsigned long)n);
+                if (r < 0) return r;
+                return do_exec(AT_FDCWD, r > 0 ? gb : hb, (char **)a[2], (char **)a[3], slot);
+            }
+        }
+        return do_exec((int)a[0], p, (char **)a[2], (char **)a[3], slot);
+    }
     case N_getuid: case N_geteuid: case N_getgid: case N_getegid: return 0;
     case N_getresuid: case N_getresgid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = 0; return 0;
     case N_setuid: case N_setgid: case N_setreuid: case N_setregid: case N_setresuid: case N_setresgid: case N_setgroups: return 0;
@@ -433,7 +696,7 @@ static long h_syscall(long nr, long *a, void *ctx) {
 
 static const char *path_arg(long nr, long *a) {
     switch (nr) {
-    case N_openat: case N_newfstatat: case N_statx: case N_faccessat: case N_faccessat2: case N_readlinkat: case N_mkdirat:
+    case N_openat: case N_openat2: case N_newfstatat: case N_statx: case N_faccessat: case N_faccessat2: case N_readlinkat: case N_mkdirat:
     case N_mknodat: case N_unlinkat: case N_renameat: case N_renameat2: case N_linkat: case N_fchmodat: case N_fchmodat2:
     case N_utimensat: case N_execveat: return (const char *)a[1];
     case N_symlinkat: return (const char *)a[2];
@@ -453,39 +716,62 @@ static void tlog(long nr, long r, const char *p) {
     s3(64, trace, (long)b, w - b);
     traced += w - b;
 }
-static void on_sigsys(int sig, void *info, void *ctx) {
-    u64 *regs = (u64 *)((char *)ctx + 184);                          /* arm64 ucontext: uc_mcontext.regs */
-    long a[6]; for (int i = 0; i < 6; i++) a[i] = (long)regs[i];
-    long nr = (long)regs[8];
-    if (trace_all && trace >= 0) { const char *tp = path_arg(nr, a); tlog(nr, 0, tp ? tp : "-"); }   /* BOX_TRACE_ALL: every call, before it runs */
-    long r = h_syscall(nr, a, ctx);
-    regs[0] = (u64)r;
-    if (trace >= 0 && traced < (64UL << 20)) {                        /* debugging aid: failed path calls and every open/exec, to BOX_TRACE */
-        const char *p = path_arg(nr, a);
-        if (p && r != -14 && ((r < 0 && !(r == -ENOENT && nr != N_openat && nr != N_execve)) || nr == N_execve))
-            tlog(nr, r, p);
-    }
-}
-
 /* ---- execve: run this program again on the target ---- */
-static long do_exec(int dfd, const char *path, char **argv, char **envp) {
+static long do_exec(int dfd, const char *path, char **argv, char **envp, long slot) {
     if (!path) return -EINVAL;
+    if (EXE[0] && is_self_exe(path)) path = EXE;                     /* Chromium starts its helper processes (network service, GPU) as /proc/self/exe */
+    char pb[64];
     long fd = path_fd(dfd, path, 1, 0);                              /* ENOENT/ENOTDIR here, as the caller expects (shells search PATH) */
     if (fd < 0) return fd;
     long ok = s4(N_faccessat2, fd, (long)"", 1 /* X_OK */, AT_EMPTY_PATH);
-    s1(N_close, fd);
-    if (ok == -EACCES) return ok;
+    if (ok == -EACCES) { s1(N_close, fd); return ok; }
+    {   /* A file that is neither ELF nor #! must fail with ENOEXEC in the caller: shells then run it as a script. The
+         * re-exec below cannot report that (the calling image is already gone), so check the magic here. Only regular files
+         * can be executed (a directory, fifo or device gives EACCES), and only they can be opened without blocking. */
+        char st[128], m[2];
+        long sr = s4(N_newfstatat, fd, (long)"", (long)st, AT_EMPTY_PATH);
+        if (sr == 0 && (*(u32 *)(st + 16) & 0170000) != 0100000) { s1(N_close, fd); return -EACCES; }
+        long rf = s4(N_openat, AT_FDCWD, (long)procpath(pb, fd), O_RDONLY | O_CLOEXEC, 0);
+        if (rf < 0) { s1(N_close, fd); return rf; }
+        long n = s4(N_pread64, rf, (long)m, 2, 0);
+        s1(N_close, rf); s1(N_close, fd);
+        if (n < 0) return n;
+        if (n < 2 || !((m[0] == 0x7f && m[1] == 'E') || (m[0] == '#' && m[1] == '!'))) return -ENOEXEC;
+    }
     long argc = 0, envc = 0; while (argv && argv[argc]) argc++; while (envp && envp[envc]) envc++;
     int have = 0;
     for (long i = 0; i < envc; i++) if (sncmp(envp[i], "BOX_ROOT=", 9) == 0) have = 1;
-    char *mem = (char *)s6(N_mmap, 0, (argc + envc + 16) * 8 + 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if ((u64)mem > (u64)-4096) return -12;
+    long strneed = 0;
+    if (!have) {
+        strneed = 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
+        if (TRACE[0]) strneed += 10 + slen(TRACE) + 1;
+        for (int i = 0; i < nbinds; i++) {
+            strneed += (i ? 1 : 0) + slen(binds[i].g);
+            if (!seq(binds[i].g, binds[i].h)) strneed += 1 + slen(binds[i].h);
+        }
+    }
+    long need = (argc + envc + 16) * 8 + strneed + 64;
+    /* Build the new argv/env in the arena beside this thread's handler stack, not in a fresh mapping: a vfork/posix_spawn
+     * child shares its parent's address space until exec, so an mmap here would stay mapped in the parent after every
+     * spawn. Only an unusually large environment falls back to mmap (and costs one mapping). */
+    char *mem; int heap = 0;
+    if (slot >= 0 && slot < HSTK_N && need <= ARENA_SZ) mem = hstk_mem[slot] + HSTK_GUARD + HSTK_SZ;
+    else {
+        mem = (char *)s6(N_mmap, 0, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if ((u64)mem > (u64)-4096) return -12;
+        heap = 1;
+    }
     char **nargv = (char **)mem, **nenv = nargv + argc + 6;
     char *strs = (char *)(nenv + envc + 8);
     nargv[0] = LD; nargv[1] = (char *)"--exec"; nargv[2] = (char *)path;
     for (long i = 0; i < argc; i++) nargv[3 + i] = argv[i];
     nargv[3 + argc] = 0;
-    long k = 0; for (long i = 0; i < envc; i++) nenv[k++] = envp[i];
+    /* BOX_CWD is for the first start only. On a re-exec the cwd is a real host directory inside the root and is inherited;
+     * passing BOX_CWD again would reset it to the original directory after every exec (cd /tmp; ./prog would break). */
+    long k = 0; for (long i = 0; i < envc; i++) {
+        if (sncmp(envp[i], "BOX_CWD=", 8) == 0) continue;
+        nenv[k++] = envp[i];
+    }
     if (!have) {
         char *p = strs;
         nenv[k++] = p; memcpy(p, "BOX_ROOT=", 9); scpy(p + 9, ROOT, 400); p += 9 + slen(ROOT) + 1;
@@ -502,7 +788,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp) {
     u64 unblock = 1UL << 30;                                         /* SIGSYS: the handler runs with it blocked, and a blocked seccomp signal kills */
     s4(N_sigprocmask, 1 /* SIG_UNBLOCK */, (long)&unblock, 0, 8);
     long r = s3(N_execve, (long)LD, (long)nargv, (long)nenv);
-    s2(N_munmap, (long)mem, (argc + envc + 16) * 8 + 16384);
+    if (heap) s2(N_munmap, (long)mem, need);
     return r;
 }
 
@@ -510,12 +796,15 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp) {
 struct sf { u16 code; u8 jt, jf; u32 k; };
 struct sfp { u16 len; struct sf *filter; };
 static void install(void) {
-    struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys, 4 /* SA_SIGINFO */, 0, 0 };
+    unsigned long ss;
+    if (stat_startstack(0, &ss)) g_startstack = ss;                  /* identifies stale slots left by exec'd vfork children */
+    for (int i = 0; i < HSTK_N; i++) s3(N_mprotect, (long)hstk_mem[i], HSTK_GUARD, 0 /* PROT_NONE */);   /* a guest signal handler that runs deep on a slot stack faults instead of corrupting its neighbour */
+    struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys_entry, 4 /* SA_SIGINFO */, 0, 0 };
     if (s4(N_sigaction, 31, (long)&sa, 0, 8)) die("boxld: sigaction failed", 125);
     s5(N_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
     static const u32 nrs[] = {
         N_getcwd, N_bind, N_connect, N_sigaction, N_sigprocmask, N_sigsuspend, N_prctl, N_seccomp, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
-        N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
+        N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_openat2, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
         N_setxattr, N_lsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
@@ -653,6 +942,10 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
         break;
     }
     scpy(EXE, path, sizeof EXE);
+    if (EXE[0] != '/') {                                             /* /proc/self/exe must be absolute, even when the program was started by a relative path */
+        char gb[600]; int r = guest_abs(gb, sizeof gb, AT_FDCWD, EXE);
+        if (r > 0) scpy(EXE, gb, sizeof EXE);
+    }
     struct img prog, interp;
     long r = map_elf((int)fd, &prog);
     s1(N_close, fd);
@@ -723,7 +1016,7 @@ void boxld_main(u64 *sp) {
         if (tf >= 0) { long hi = s3(N_fcntl, tf, 1030, 901); if (hi >= 0) { s1(N_close, tf); tf = hi; } trace = (int)tf; }
     }
     install();
-    if (cwd) { long a0[6] = { (long)cwd }; h_syscall(N_chdir, a0, 0); }
+    if (cwd) { long a0[6] = { (long)cwd }; h_syscall(N_chdir, a0, 0, -1); }
     if (seq(argv[1], "--exec")) { if (argc < 4) die("boxld: bad --exec", 2); run(argv[2], argv + 3, envp, auxv); }
     run(argv[1], argv + 1, envp, auxv);
 }
