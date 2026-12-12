@@ -14,8 +14,15 @@ i=0
 while [ ! -S "$RT/$SOCK" ] && [ $i -lt 120 ]; do i=$((i + 1)); sleep 1; done
 echo "KWin socket: $([ -S "$RT/$SOCK" ] && echo up || echo MISSING) ($SOCK); wl-paste: $(command -v wl-paste || echo missing)"
 
-# The current text on the desktop; empty when there is none ("Nothing is copied") or it is not text.
-get() { wl-paste -n -t text/plain 2>/dev/null; }
+# The current text on the desktop; empty when there is none ("Nothing is copied") or it is not text. "wl-paste -t text/plain" cannot be
+# used: tested, it answers "not available as requested type" for text that a plain "wl-paste" returns. So the plain call is used, and
+# anything with control bytes in it (a copied picture: PNG and JPEG data have them in the first bytes) is dropped, not sent as text.
+get() {
+  v=$(timeout 3 wl-paste -n 2>/dev/null | head -c 200000)
+  w=$(printf '%s' "$v" | tr -d '\n\t\r')
+  case "$w" in *[[:cntrl:]]*) return;; esac
+  printf '%s' "$v"
+}
 
 last=$(get)          # what is there at the start is not sent anywhere
 while :; do

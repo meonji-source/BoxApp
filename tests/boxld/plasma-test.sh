@@ -83,6 +83,8 @@ if pidof plasmashell >/dev/null 2>&1; then
   echo "  android -> desktop: wl-paste gives [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
   (printf 'typed on the desktop' | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 3
   echo "  desktop -> android: box-clip-out holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)]"
+  (printf '\211PNG\r\n\032\n\000\000\000\rIHDR' | WAYLAND_DISPLAY=$WS wl-copy -t image/png >/dev/null 2>&1 &); sleep 3
+  echo "  after copying a picture, box-clip-out still holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)] (must not be picture bytes)"
   echo "  offered types: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -l 2>&1 | tr '\n' ' ')]"
   echo "  wl-paste -n: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
   echo "  wl-paste -n -t text/plain: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n -t text/plain 2>&1 | head -c 60)] exit $?"
