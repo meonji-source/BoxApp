@@ -83,6 +83,10 @@ if pidof plasmashell >/dev/null 2>&1; then
   echo "  android -> desktop: wl-paste gives [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
   (printf 'typed on the desktop' | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 3
   echo "  desktop -> android: box-clip-out holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)]"
+  echo "  offered types: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -l 2>&1 | tr '\n' ' ')]"
+  echo "  wl-paste -n: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
+  echo "  wl-paste -n -t text/plain: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n -t text/plain 2>&1 | head -c 60)] exit $?"
+  echo "  wl-paste -n -t text: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n -t text 2>&1 | head -c 60)]"
   echo "  bridge log:"; sed 's/^/    /' /tmp/clip.log | head -8
   pkill -f clipboard.sh 2>/dev/null; pkill wl-copy 2>/dev/null
 fi
