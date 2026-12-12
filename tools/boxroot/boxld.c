@@ -58,7 +58,7 @@ enum {
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
     N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
-    N_removexattr = 14, N_lremovexattr = 15
+    N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242
 };
 
 /* ---- raw system calls. Every call goes through box_tramp so it is allowed whatever the filter says. ---- */
@@ -693,6 +693,10 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         }
         return do_exec((int)a[0], p, (char **)a[2], (char **)a[3], slot);
     }
+    /* Android's own seccomp filter (installed in every app) has no entry for the plain accept: Android's libc implements accept() with accept4,
+     * so the plain call never occurs there. musl calls it directly, so every server in the guest (Xwayland: "SocketUNIXAccept: accept() failed",
+     * X11 clients then hung forever, ksmserver among them) got SIGSYS and, from here, ENOSYS. accept4 with no flags is the same call. */
+    case N_accept: return s4(N_accept4, a[0], a[1], a[2], 0);
     case N_getuid: case N_geteuid: case N_getgid: case N_getegid: return 0;
     case N_getresuid: case N_getresgid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = 0; return 0;
     case N_setuid: case N_setgid: case N_setreuid: case N_setregid: case N_setresuid: case N_setresgid: case N_setgroups: return 0;
