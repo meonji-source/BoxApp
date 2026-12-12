@@ -4,7 +4,22 @@
 # Plasma runs inside KWin. Logs: /tmp/dbus.log /tmp/kwin.log /tmp/sycoca.log /tmp/plasma.log
 RT="${XDG_RUNTIME_DIR:-/tmp}"
 HOST="$WAYLAND_DISPLAY"
+# Starting KDE again inside the same Box leaves the previous session's programs alive. They hold its old D-Bus and Wayland sockets:
+# Klipper kept answering on a dead bus (so the clipboard bridge talked to it and nothing arrived), and a second Plasma stacks up
+# behind the new one. End them, the old bus included, before anything new starts. (pkill -f on the command line: names are cut to
+# 15 letters, so by-name matching missed most of them.)
+for n in startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup \
+         kglobalacceld kactivitymanagerd klipper Xwayland Xwayland.real foot; do
+  pkill -KILL -f "/usr/bin/$n( |\$)" 2>/dev/null
+done
+pkill -KILL -f "box-dbus.conf" 2>/dev/null
+pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-monitor --session" 2>/dev/null
+sleep 1
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
+# KWin gives its privileged Wayland interfaces (the task manager's window list, the lock screen overlay, key state, fake input) only to
+# programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
+# the taskbar showed no running apps. This turns that check off; the nested KWin only ever talks to this session's own programs.
+export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
 
 # Plasma needs a session bus. The default one never answers under proot (the user ids it checks differ),
 # so this one accepts anonymous logins. It only listens on a socket inside this system.
