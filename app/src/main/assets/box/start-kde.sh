@@ -28,6 +28,7 @@ fi
 # programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
 # the taskbar showed no running apps. This turns that check off; the nested KWin only ever talks to this session's own programs.
 export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+mkdir -p /tmp/box-wayland; export XAUTHORITY=/tmp/box-wayland/Xauthority     # the Xwayland stand-in below keeps this pointing at the current cookie
 
 # Plasma needs a session bus. The default one never answers under proot (the user ids it checks differ),
 # so this one accepts anonymous logins. It only listens on a socket inside this system.
@@ -115,6 +116,9 @@ if [ -x /usr/bin/Xwayland.real ]; then
 #!/bin/sh
 # BOX_XWL
 unset LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER VK_ICD_FILENAMES MESA_EXTENSION_OVERRIDE
+# KWin gives Xwayland a cookie file with a new random name each session (-auth <file>); X programs need it ("Authorization required").
+# A fixed name points at the current one, and XAUTHORITY is set to that name for the whole session (start-kde).
+p=; for a in "$@"; do [ "$p" = -auth ] && ln -sf "$a" /tmp/box-wayland/Xauthority; p=$a; done
 exec /usr/bin/Xwayland.real "$@"
 XWL
   chmod 755 /usr/bin/Xwayland
