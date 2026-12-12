@@ -13,7 +13,7 @@ for n in startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwi
   pkill -KILL -f "/usr/bin/$n( |\$)" 2>/dev/null
 done
 pkill -KILL -f "box-dbus.conf" 2>/dev/null
-pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-monitor --session" 2>/dev/null
+pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-monitor --session" 2>/dev/null; pkill -KILL wl-copy wl-paste 2>/dev/null
 sleep 1
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
 # Chromium: its own graphics path ends in "GPU process isn't usable" here (SwiftShader asks the Vulkan loader for window-surface
