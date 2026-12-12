@@ -6,7 +6,14 @@ D=/tmp/box-wayland
 KL="--session --dest=org.kde.klipper /klipper"
 pidof klipper >/dev/null 2>&1 || { klipper >/tmp/klipper.log 2>&1 & }
 
-get() { dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>/dev/null; }
+# dbus-send prints a string as three spaces followed by the value: take those off, or an empty clipboard looks like "   ".
+get() {
+  v=$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>/dev/null)
+  v=${v#   }
+  # Not blank: Klipper's current item, or if it reports none, its newest history entry.
+  case "$v" in *[![:space:]]*) ;; *) v=$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>/dev/null); v=${v#   };; esac
+  case "$v" in *[![:space:]]*) printf '%s' "$v";; esac
+}
 
 # Wait for Klipper to answer (it starts after the desktop).
 i=0
@@ -36,6 +43,7 @@ while :; do
   if [ -f /tmp/box-clip-poke ] || [ $((n % 8)) -eq 0 ]; then
     rm -f /tmp/box-clip-poke
     cur=$(get)
+    [ -z "$cur" ] && [ $((n % 40)) -eq 0 ] && echo "klipper reports an empty clipboard (history: $(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryMenu 2>&1 | cut -c1-80 | tr '\n' ' '))"
     if [ -n "$cur" ] && [ "$cur" != "$last" ]; then
       last="$cur"; echo "desktop -> android: ${#cur} chars"
       printf '%s' "$cur" > "$D/box-clip-out.tmp" && mv "$D/box-clip-out.tmp" "$D/box-clip-out"

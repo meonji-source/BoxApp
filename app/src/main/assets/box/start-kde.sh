@@ -131,10 +131,9 @@ full_session() {
   if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file kscreenlockerrc --group Daemon --key Autolock false
     kwriteconfig6 --file kscreenlockerrc --group Daemon --key LockOnResume false
-    # The splash screen (ksplashqml) is a Qt window that has to draw before Plasma's startup goes on; its eglSwapBuffers fails here
-    # (the last line in startplasma.log) and the session waits behind it. No splash: Plasma starts without waiting for it.
-    kwriteconfig6 --file ksplashrc --group KSplash --key Engine none
-    kwriteconfig6 --file ksplashrc --group KSplash --key Theme None
+    # (An earlier build turned the splash screen off; those two settings are removed again so the default splash comes back.)
+    kwriteconfig6 --file ksplashrc --group KSplash --key Engine --delete
+    kwriteconfig6 --file ksplashrc --group KSplash --key Theme --delete
   fi
   export WAYLAND_DISPLAY="$HOST"          # the host compositor: KWin runs nested inside it
   [ -n "$XW" ] && export DISPLAY=:0
