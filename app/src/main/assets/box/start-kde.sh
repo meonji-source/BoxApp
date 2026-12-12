@@ -54,7 +54,11 @@ printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n'
 # plasma-applications.menu) while plasmashell built it from the right one, and the two replaced each other's cache about twice a second,
 # which is what emptied the application launcher.
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
-dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
+# The same goes for the window that the Log Out / Shut Down / Restart buttons open first (ksmserver-logout-greeter, started by D-Bus
+# on demand): without WAYLAND_DISPLAY it cannot reach KWin (socket wayland-1, see below), has no window to show and the button does
+# nothing. It is a small dialog, so it draws in software: no dependence on the GPU stand-in, which D-Bus cannot pass on either.
+WAYLAND_DISPLAY=wayland-1 QT_QPA_PLATFORM=wayland XDG_SESSION_TYPE=wayland QT_QUICK_BACKEND=software \
+  dbus-daemon --config-file=/tmp/box-dbus.conf --nofork --nopidfile >/tmp/dbus.log 2>&1 &
 sleep 2
 # Plasma's shutdown/logout code talks to logind on the "system" bus. There is none here, so this same bus plays that role
 # and /nb/libboxlogin1.so (tools/boxlogin1) answers as org.freedesktop.login1; power off / reboot end the session.

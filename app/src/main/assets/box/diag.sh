@@ -203,6 +203,11 @@ step 10 "Session, logout and clipboard"
   $BUS org.freedesktop.DBus.StartServiceByName string:org.kde.Shutdown uint32:0 2>&1 | head -2
   sleep 2; sp=$(pgrep -f plasma-shutdown | head -1); echo "   plasma-shutdown pid: ${sp:-none}"
   [ -n "$sp" ] && tr '\0' '\n' < /proc/$sp/environ | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR|LD_PRELOAD|QT_QPA_PLATFORM|BOX_DIAG_TEST)=" | sed 's/^/     /'
+  echo "-- the window the Log Out button opens first (starts org.kde.LogoutPrompt; it only waits for a request)"
+  $BUS org.freedesktop.DBus.StartServiceByName string:org.kde.LogoutPrompt uint32:0 2>&1 | head -2
+  sleep 3; gp=$(pgrep -f ksmserver-logout-greeter | head -1); echo "   greeter pid: ${gp:-none (it exited; the bus log below says why)}"
+  [ -n "$gp" ] && tr '\0' '\n' < /proc/$gp/environ | grep -E "^(WAYLAND_DISPLAY|QT_QPA_PLATFORM|QT_QUICK_BACKEND|XDG_RUNTIME_DIR|LD_PRELOAD)=" | sed 's/^/     /'
+  echo "-- bus log (what on-demand programs print goes here)"; tail -12 /tmp/dbus.log 2>&1 | cut -c1-200
   echo "-- boxlogin1.log"; tail -5 /tmp/login1.log 2>&1
   echo "-- startplasma.log without the kwin_core lines"; grep -v kwin_core /tmp/startplasma.log 2>/dev/null | tail -30 | cut -c1-200
   echo "-- clipboard bridge log"; tail -15 /tmp/clipboard.log 2>&1 | cut -c1-200
