@@ -129,6 +129,8 @@ jobs:
           # posix_spawn runs its child on a tiny VLA inside the caller's stack; this is the path that used to crash.
           cp tests/boxld/spawn.c "$R/tmp/spawn.c"
           $B /bin/sh -c 'apk add --no-cache gcc musl-dev >/dev/null 2>&1; gcc -static -O2 /tmp/spawn.c -o /spawn; /spawn 8192 8 100'
+          # apk sets file capabilities (security.capability) on some files (gstreamer's gst-ptp-helper); that must not fail, or every later apk run ends with "1 error"
+          out=$($B /bin/sh -c 'apk add --no-cache libcap-utils >/dev/null 2>&1; touch /tmp/c; setcap cap_net_bind_service+ep /tmp/c 2>&1; echo "setcap exit $?"' 2>&1); echo "$out"; case "$out" in *"setcap exit 0"*) ;; *) echo "::error::setting a file capability failed under boxld"; exit 1;; esac
           $B /bin/sh -c 'apk add --no-cache file 2>&1 | tail -2; file /bin/busybox'
           # foot died with SIGSYS (exit 159) under boxld: it blocks signals in its threads. Without a display it must fail normally (exit 1), never with 159.
           $B /bin/sh -c 'apk add --no-cache foot 2>&1 | tail -1; foot --version; mkdir -p /tmp/rt; chmod 700 /tmp/rt; XDG_RUNTIME_DIR=/tmp/rt foot -s; echo "foot exit $?"'
@@ -248,6 +250,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: native-aarch64, path: out/ }
       - run: sh tests/boxld/plasma-test.sh
+
+  # Box's own package install (KDE and the extra apps) under boxld: what fails, which errors apk prints. Informational.
+  boxld-install:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - run: sh tests/boxld/install-test.sh
 
   build:
     needs: [native, wayland-test, boxd]

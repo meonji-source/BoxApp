@@ -57,7 +57,7 @@ enum {
     N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
-    N_setxattr = 5, N_lsetxattr = 6, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
+    N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
     N_removexattr = 14, N_lremovexattr = 15
 };
 
@@ -658,8 +658,14 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         long r = s4(nr, AT_FDCWD, (long)procpath(pb, fd), a[2], a[3] & ~AT_SYMLINK_NOFOLLOW);
         s1(N_close, fd); return r;
     }
+    case N_fsetxattr:                                                /* apk sets a file's capabilities on the descriptor it just wrote */
+        if (sncmp((const char *)a[1], "security.", 9) == 0) return 0;
+        return s5(nr, a[0], a[1], a[2], a[3], a[4]);
     case N_truncate: case N_statfs: case N_setxattr: case N_lsetxattr: case N_getxattr: case N_lgetxattr:
     case N_listxattr: case N_llistxattr: case N_removexattr: case N_lremovexattr: {
+        /* security.* attributes (file capabilities, SELinux labels) cannot be set without privilege; accepting them silently
+         * keeps packages like gstreamer (gst-ptp-helper has a capability) from ending apk's run with "1 error". */
+        if ((nr == N_setxattr || nr == N_lsetxattr) && sncmp((const char *)a[1], "security.", 9) == 0) return 0;
         long fd = path_fd(AT_FDCWD, (const char *)a[0], 1, 0); if (fd < 0) return fd;
         long r = s5(nr, (long)procpath(pb, fd), a[1], a[2], a[3], a[4]);
         s1(N_close, fd); return r;
@@ -807,7 +813,7 @@ static void install(void) {
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_openat2, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
-        N_setxattr, N_lsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
+        N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
     enum { NN = sizeof nrs / sizeof nrs[0] };
     static const struct { u32 nr, arg; } cond[] = { { 0x7fff, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
     enum { NC = sizeof cond / sizeof cond[0] };

@@ -45,7 +45,7 @@ private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-worksp
 private const val KDE_APPS = "systemsettings kscreen dolphin konsole kate kdialog kinfocenter plasma-systemmonitor ark gwenview spectacle kcalc xwayland xkbcomp xdpyinfo xeyes"
 private val KDE_APPS_CMD =
     "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
-    "apk update >/dev/null 2>&1; for p in $KDE_APPS; do apk info -e \$p >/dev/null 2>&1 || apk add \$p >/dev/null 2>&1 || echo \"skipped \$p\"; done; true"
+    "apk update >/dev/null 2>&1; for p in $KDE_APPS; do apk info -e \$p >/dev/null 2>&1 || apk add \$p >/dev/null 2>&1 || apk info -e \$p >/dev/null 2>&1 || echo \"skipped \$p\"; done; true"
 
 /** The screens live in Bios.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
