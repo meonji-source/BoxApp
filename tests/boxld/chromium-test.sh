@@ -3,7 +3,7 @@
 # "GPU process isn't usable"). Informational. Every combination is run once and prints whether the screenshot exists.
 set -u
 docker rm -f chr >/dev/null 2>&1
-docker run --name chr arm64v8/alpine:3.22 sh -c 'apk add --no-cache chromium mesa-vulkan-swrast mesa-dri-gallium mesa-gbm vulkan-loader font-dejavu >/dev/null 2>&1; apk info -e chromium mesa-vulkan-swrast mesa-dri-gallium; chromium --version; ls /usr/share/vulkan/icd.d/ 2>&1; ls /etc/chromium 2>&1'
+docker run --name chr arm64v8/alpine:3.22 sh -c 'apk add --no-cache chromium mesa-vulkan-swrast mesa-dri-gallium mesa-gbm vulkan-loader vulkan-tools font-dejavu xvfb xwd imagemagick >/dev/null 2>&1; apk info -e chromium mesa-vulkan-swrast mesa-dri-gallium; chromium --version; ls /usr/share/vulkan/icd.d/ 2>&1; ls /etc/chromium 2>&1; ls /usr/lib/chromium | grep -iE "vk|vulkan|swift|angle|egl|gles"; cat /etc/chromium/chromium.conf 2>&1 | head -20'
 R=$(mktemp -d); docker export chr | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp" "$R/root"; chmod 1777 "$R/tmp"
@@ -17,15 +17,30 @@ run() { # name, env..., -- flags
   echo "exit $?  screenshot: $([ -s /tmp/s.png ] && echo YES || echo no)"
   grep -aiE "GPU process|gpu_|Vulkan|ANGLE|swiftshader|Extension not supported|FATAL|isn't usable|drm" /tmp/c.log | sort | uniq -c | sort -rn | head -6 | cut -c1-200
 }
-run default                      -- 
-run disable-gpu                  -- --disable-gpu
-run angle-swiftshader            -- --use-gl=angle --use-angle=swiftshader
-run angle-vulkan-lvp  VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan
-run disable-gpu-lvp   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json -- --disable-gpu
-run swgl-in-process   -- --disable-gpu --disable-gpu-compositing --disable-software-rasterizer
-run in-process-gpu    -- --in-process-gpu --disable-gpu
-run mesa-gl-egl       LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=egl --ignore-gpu-blocklist
-run gl-disabled       -- --disable-gpu --use-gl=disabled
+# diagnostics: what does the Vulkan loader see?
+echo "=== vulkaninfo (lvp)"; VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json vulkaninfo --summary 2>&1 | head -25 | cut -c1-160
+echo "=== vulkaninfo extensions (lvp)"; VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json vulkaninfo 2>&1 | grep -E "VK_KHR_(xcb|xlib|wayland)?_?surface" | head -5
+# a real display: Xvfb + x11 ozone (what the device has), screenshot of the root window
+Xvfb :99 -screen 0 800x600x24 >/tmp/xvfb.log 2>&1 &
+sleep 2; export DISPLAY=:99
+xrun() { # name, env..., -- flags
+  name=$1; shift; envs=""; while [ "$1" != "--" ]; do envs="$envs $1"; shift; done; shift
+  echo "=== X11 $name  [$envs] flags: $*"
+  rm -f /tmp/x.png
+  env $envs chromium --no-sandbox --ozone-platform=x11 --user-data-dir=/tmp/ud-$name --window-size=700,500 --window-position=0,0 "$@" 'data:text/html,<body style="background:red"><h1>BOXTEST</h1>' >/tmp/c.log 2>&1 &
+  CP=$!; sleep 14
+  xwd -root -silent 2>/dev/null | convert xwd:- -format "%[fx:mean.r] %[fx:mean.g]" info: 2>/dev/null | sed 's/^/mean r,g of root (red page => r high g low): /'
+  echo "chromium alive: $(kill -0 $CP 2>/dev/null && echo yes || echo NO)"
+  pkill -f ud-$name; sleep 1
+  grep -aiE "GPU process|Vulkan|ANGLE|Extension not supported|FATAL|isn't usable|drm|EGL" /tmp/c.log | sort | uniq -c | sort -rn | head -5 | cut -c1-200
+}
+xrun default                 -- 
+xrun disable-gpu             -- --disable-gpu
+xrun swiftshader             -- --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
+xrun lvp-vulkan  VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
+xrun gl-egl-mesa LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=angle --use-angle=gl-egl
+xrun gl-angle-gles LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=angle --use-angle=gles
+xrun disable-gpu-comp        -- --disable-gpu-compositing --disable-gpu-rasterization
 IN
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
   timeout 1100 out/libboxld.so /bin/sh /tmp/c.sh
