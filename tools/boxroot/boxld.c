@@ -306,8 +306,9 @@ static int is_self_exe(const char *p) {                              /* /proc/se
 #define HSTK_N 64
 #define HSTK_SZ 16384
 #define ARENA_SZ 16384
-#define HSTK_STRIDE (HSTK_SZ + ARENA_SZ)
-char hstk_mem[HSTK_N][HSTK_STRIDE] __attribute__((aligned(16), used));
+#define HSTK_GUARD 16384                                          /* PROT_NONE below each stack (a multiple of any page size up to 16 KB) */
+#define HSTK_STRIDE (HSTK_GUARD + HSTK_SZ + ARENA_SZ)            /* per slot: guard | stack | arena (the asm below hard-codes 49152 and 32768) */
+char hstk_mem[HSTK_N][HSTK_STRIDE] __attribute__((aligned(16384), used));
 u64 hstk_owner[HSTK_N];
 char sweep_stk[8192] __attribute__((aligned(16), used));
 u32 sweep_lock;
@@ -371,7 +372,9 @@ __attribute__((naked)) static void on_sigsys_entry(void) {
         "b 0b\n"
         "5:\n"                                                   /* someone else is sweeping: wait for it, then rescan */
         "adrp x15, sweep_lock\nadd x15, x15, :lo12:sweep_lock\n"
-        "6:\nldr w17, [x15]\ncbnz w17, 6b\nyield\nb 0b\n"
+        "6:\nldr w17, [x15]\ncbz w17, 0b\n"                         /* a sweeper that was killed holding the lock must not hang every thread: */
+        "subs x23, x23, #1\nb.eq 9f\n"                           /* bounded wait, then the last resort below */
+        "yield\nb 6b\n"
         "8:\n"                                                   /* all slots genuinely busy: wait for one to be released */
         "yield\n"
         "subs x23, x23, #1\n"
@@ -381,7 +384,8 @@ __attribute__((naked)) static void on_sigsys_entry(void) {
         "mov x3, #-1\nmov sp, x20\nb 4f\n"
         "3:\n"
         "adrp x15, hstk_mem\nadd x15, x15, :lo12:hstk_mem\n"
-        "add x15, x15, x13, lsl #15\nmov x16, #16384\nadd x15, x15, x16\nsub x15, x15, #64\n"
+        "mov x16, #49152\nmadd x15, x13, x16, x15\n"             /* slot base = hstk_mem + slot * HSTK_STRIDE */
+        "mov x16, #32768\nadd x15, x15, x16\nsub x15, x15, #64\n"   /* top of the stack: past the guard and the stack itself */
         "mov x3, x13\nmov sp, x15\n"
         "4:\n"
         "mov x0, x9\nmov x1, x10\nmov x2, x11\n"
@@ -473,8 +477,9 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             return s4(nr, t.dfd, (long)t.path, (long)&h, sizeof h);
         }
         /* The translated path is resolved from the guest root, so ".." and absolute symlinks stay inside it. RESOLVE_BENEATH
-         * is relative to the caller's dirfd and cannot be combined with IN_ROOT; drop it (the root is the stronger bound). */
-        h.resolve = (h.resolve & ~(u64)0x08) | RESOLVE_IN_ROOT;
+         * is relative to the caller's dirfd and cannot be combined with IN_ROOT, so a caller that asks for it gets ENOSYS below. */
+        if (h.resolve & 0x08 /* RESOLVE_BENEATH */) return -ENOSYS;       /* it confines to the caller's dirfd; IN_ROOT would silently widen that, so callers use their own fallback */
+        h.resolve |= RESOLVE_IN_ROOT;
         const char *rel = t.path[0] ? t.path : ".";
         long r = s4(N_openat2, rootfd, (long)rel, (long)&h, sizeof h);
         if (r == -EBADF) { open_root(); r = s4(N_openat2, rootfd, (long)rel, (long)&h, sizeof h); }
@@ -748,7 +753,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
      * child shares its parent's address space until exec, so an mmap here would stay mapped in the parent after every
      * spawn. Only an unusually large environment falls back to mmap (and costs one mapping). */
     char *mem; int heap = 0;
-    if (slot >= 0 && slot < HSTK_N && need <= ARENA_SZ) mem = hstk_mem[slot] + HSTK_SZ;
+    if (slot >= 0 && slot < HSTK_N && need <= ARENA_SZ) mem = hstk_mem[slot] + HSTK_GUARD + HSTK_SZ;
     else {
         mem = (char *)s6(N_mmap, 0, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if ((u64)mem > (u64)-4096) return -12;
@@ -791,6 +796,7 @@ struct sfp { u16 len; struct sf *filter; };
 static void install(void) {
     unsigned long ss;
     if (stat_startstack(0, &ss)) g_startstack = ss;                  /* identifies stale slots left by exec'd vfork children */
+    for (int i = 0; i < HSTK_N; i++) s3(N_mprotect, (long)hstk_mem[i], HSTK_GUARD, 0 /* PROT_NONE */);   /* a guest signal handler that runs deep on a slot stack faults instead of corrupting its neighbour */
     struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys_entry, 4 /* SA_SIGINFO */, 0, 0 };
     if (s4(N_sigaction, 31, (long)&sa, 0, 8)) die("boxld: sigaction failed", 125);
     s5(N_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0);
