@@ -9,7 +9,7 @@ HOST="$WAYLAND_DISPLAY"
 # behind the new one. End them, the old bus included, before anything new starts. (pkill -f on the command line: names are cut to
 # 15 letters, so by-name matching missed most of them.)
 for n in startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup \
-         kglobalacceld kactivitymanagerd klipper Xwayland Xwayland.real foot; do
+         kglobalacceld kactivitymanagerd klipper Xwayland Xwayland.real ksmserver.real foot; do
   pkill -KILL -f "/usr/bin/$n( |\$)" 2>/dev/null
 done
 pkill -KILL -f "box-dbus.conf" 2>/dev/null
@@ -139,7 +139,7 @@ killp() {
   sig=$1; shift
   for n in "$@"; do pkill -"$sig" -f "/usr/bin/$n( |\$)" 2>/dev/null; done
 }
-SESSION_PROGS="startplasma-wayland plasma_session ksmserver ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
+SESSION_PROGS="startplasma-wayland plasma_session ksmserver ksmserver.real ksplashqml plasmashell kwin_wayland kwin_wayland_wrapper kded6 kcminit kcminit_startup Xwayland Xwayland.real"
 full_session() {
   killp KILL $SESSION_PROGS; sleep 1
   rm -f /tmp/.X*-lock /tmp/.X11-unix/X* "$RT/wayland-1" "$RT/wayland-1.lock"
@@ -173,6 +173,22 @@ full_session() {
     fi
   done
   pkill -KILL kcminit 2>/dev/null
+  # ksmserver is an X11 program here (it talks to Xwayland) and Qt opens an OpenGL context as it starts. That goes through Box's Mesa
+  # (LD_LIBRARY_PATH), which has no X11 support: eglInitialize reads the X display as a Wayland one and the program dies with a
+  # segmentation fault before it registers anything, so Logout, Restart and Shutdown had nothing to talk to. ksmserver draws nothing,
+  # so it starts without OpenGL (a stand-in starts the real program, like Xwayland above).
+  if [ -x /usr/bin/ksmserver ] && ! grep -q BOX_KSM /usr/bin/ksmserver 2>/dev/null; then
+    [ -e /usr/bin/ksmserver.real ] || mv /usr/bin/ksmserver /usr/bin/ksmserver.real
+  fi
+  if [ -x /usr/bin/ksmserver.real ]; then
+    cat >/usr/bin/ksmserver <<'KSM'
+#!/bin/sh
+# BOX_KSM
+export QT_XCB_GL_INTEGRATION=none
+exec /usr/bin/ksmserver.real "$@"
+KSM
+    chmod 755 /usr/bin/ksmserver
+  fi
   # plasma_session starts kded6 and waits for it to take its D-Bus name org.kde.kded6; here that never happened (log: Starting "kded6",
   # no "finished"). Started first, like the usual start does, the name is taken and plasma_session goes on.
   LD_PRELOAD="$PRE" kded6 >/tmp/kded6.log 2>&1 &
