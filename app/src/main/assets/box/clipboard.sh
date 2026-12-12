@@ -6,12 +6,13 @@
 #   box-clip-out (desktop -> Android)   box-clip-in (Android -> desktop)
 D=/tmp/box-wayland
 RT="${XDG_RUNTIME_DIR:-/tmp}"
-export XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-1
+SOCK="${BOX_KWIN_SOCK:-wayland-1}"
+export XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY="$SOCK"
 command -v wl-paste >/dev/null 2>&1 || apk add --no-cache wl-clipboard >/dev/null 2>&1
 
 i=0
-while [ ! -S "$RT/wayland-1" ] && [ $i -lt 120 ]; do i=$((i + 1)); sleep 1; done
-echo "KWin socket: $([ -S "$RT/wayland-1" ] && echo up || echo MISSING); wl-paste: $(command -v wl-paste || echo missing)"
+while [ ! -S "$RT/$SOCK" ] && [ $i -lt 120 ]; do i=$((i + 1)); sleep 1; done
+echo "KWin socket: $([ -S "$RT/$SOCK" ] && echo up || echo MISSING) ($SOCK); wl-paste: $(command -v wl-paste || echo missing)"
 
 # The current text on the desktop; empty when there is none ("Nothing is copied") or it is not text.
 get() { wl-paste -n -t text/plain 2>/dev/null; }

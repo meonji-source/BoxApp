@@ -9,6 +9,7 @@ R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
 cp out/libboxgbm.so out/libboxfs.so "$R/nb/" 2>/dev/null; ls "$R/nb"
+cp app/src/main/assets/box/clipboard.sh "$R/tmp/clipboard.sh"
 cat > "$R/tmp/inner.sh" <<'IN'
 export HOME=/root XDG_RUNTIME_DIR=/tmp/rt PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_MENU_PREFIX=plasma- XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE XDG_SESSION_TYPE=wayland KWIN_COMPOSE=Q QT_QPA_PLATFORM=wayland
@@ -74,6 +75,16 @@ if pidof plasmashell >/dev/null 2>&1; then
   dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:hello from android"; sleep 2
   echo "  wl-paste: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
   pkill wl-copy 2>/dev/null
+  echo "--- box-clipboard (assets/box/clipboard.sh) end to end; Android's side is played by the two files"
+  mkdir -p /tmp/box-wayland; rm -f /tmp/box-wayland/box-clip-*
+  BOX_KWIN_SOCK=$WS sh /tmp/clipboard.sh >/tmp/clip.log 2>&1 &
+  sleep 5
+  printf 'hello from android' > /tmp/box-wayland/box-clip-in; sleep 3
+  echo "  android -> desktop: wl-paste gives [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
+  (printf 'typed on the desktop' | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 3
+  echo "  desktop -> android: box-clip-out holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)]"
+  echo "  bridge log:"; sed 's/^/    /' /tmp/clip.log | head -8
+  pkill -f clipboard.sh 2>/dev/null; pkill wl-copy 2>/dev/null
 fi
 echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|ksplash|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
