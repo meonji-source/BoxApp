@@ -29,18 +29,18 @@ xrun() { # name, env..., -- flags
   rm -f /tmp/x.png
   env $envs chromium --no-sandbox --ozone-platform=x11 --user-data-dir=/tmp/ud-$name --window-size=700,500 --window-position=0,0 "$@" 'data:text/html,<body style="background:red"><h1>BOXTEST</h1>' >/tmp/c.log 2>&1 &
   CP=$!; sleep 14
-  xwd -root -silent 2>/dev/null | convert xwd:- -format "%[fx:mean.r] %[fx:mean.g]" info: 2>/dev/null | sed 's/^/mean r,g of root (red page => r high g low): /'
+  echo "red page fraction of the screen: $(xwd -root -silent 2>/dev/null | convert xwd:- -fuzz 20% -fill white -opaque red -fill black +opaque white -negate -format '%[fx:mean]' info: 2>/dev/null)"
   echo "chromium alive: $(kill -0 $CP 2>/dev/null && echo yes || echo NO)"
   pkill -f ud-$name; sleep 1
   grep -aiE "GPU process|Vulkan|ANGLE|Extension not supported|FATAL|isn't usable|drm|EGL" /tmp/c.log | sort | uniq -c | sort -rn | head -5 | cut -c1-200
 }
 xrun default                 -- 
-xrun disable-gpu             -- --disable-gpu
-xrun swiftshader             -- --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
-xrun lvp-vulkan  VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
-xrun gl-egl-mesa LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=angle --use-angle=gl-egl
-xrun gl-angle-gles LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=angle --use-angle=gles
-xrun disable-gpu-comp        -- --disable-gpu-compositing --disable-gpu-rasterization
+xrun gl-egl                  -- --use-gl=angle --use-angle=gl-egl
+xrun gl-egl-ignore-list      -- --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist
+xrun gles                    -- --use-gl=angle --use-angle=gles
+xrun vulkan-nosurface        -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
+xrun vulkan-nosurface-lvp VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
+xrun gles-env  LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=angle --use-angle=gles
 IN
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
   timeout 1100 out/libboxld.so /bin/sh /tmp/c.sh
