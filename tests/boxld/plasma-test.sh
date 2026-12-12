@@ -88,6 +88,9 @@ if pidof plasmashell >/dev/null 2>&1; then
   sleep 5
   printf 'hello from android' > /tmp/box-wayland/box-clip-in; sleep 3
   echo "  android -> desktop: wl-paste gives [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
+  echo "  android -> desktop, read by an ORDINARY client (xclip on Xwayland): [$(DISPLAY=$XD XAUTHORITY=$XA timeout 6 xclip -o -selection clipboard 2>&1 | head -c 60)]"
+  printf 'h\303\251llo \342\234\223' > /tmp/box-wayland/box-clip-in; sleep 3
+  echo "  with non-ASCII text: ordinary client reads [$(DISPLAY=$XD XAUTHORITY=$XA timeout 6 xclip -o -selection clipboard 2>&1 | head -c 60)], wl-paste reads [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
   (printf 'typed on the desktop' | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 3
   echo "  desktop -> android: box-clip-out holds [$(cat /tmp/box-wayland/box-clip-out 2>&1 | head -c 80)]"
   (printf '\211PNG\r\n\032\n\000\000\000\rIHDR' | WAYLAND_DISPLAY=$WS wl-copy -t image/png >/dev/null 2>&1 &); sleep 3

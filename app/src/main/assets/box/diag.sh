@@ -212,6 +212,7 @@ step 10 "Session, logout and clipboard"
   echo "-- startplasma.log without the kwin_core lines"; grep -v kwin_core /tmp/startplasma.log 2>/dev/null | tail -30 | cut -c1-200
   echo "-- clipboard bridge log"; tail -15 /tmp/clipboard.log 2>&1 | cut -c1-200
   echo "-- wl-copy.log (what wl-copy said the last time Android's text was handed to the desktop)"; head -c 300 /tmp/wl-copy.log 2>&1
+  echo "-- Android side of the clipboard bridge (box-clip-android.log: what the app did, and why)"; tail -25 /tmp/box-wayland/box-clip-android.log 2>&1 | cut -c1-200
   echo "-- clipboard tools: $(command -v wl-paste wl-copy | tr '\n' ' ') package: $(apk info -e wl-clipboard 2>&1)"
   export WAYLAND_DISPLAY=wayland-1
   prev=$(timeout 5 wl-paste -n 2>/dev/null)
