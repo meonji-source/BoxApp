@@ -4,7 +4,7 @@
 # Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
 set -u
 docker rm -f pl >/dev/null 2>&1
-docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard wayland-utils >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
 R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
@@ -41,7 +41,7 @@ i=0; while [ ! -S /tmp/rt/host ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 echo "host compositor socket after ${i}s: $(ls /tmp/rt)"
 export WAYLAND_DISPLAY=host
 # MODE=pre: the stand-in libraries Box preloads into everything in the session (GPU stand-in and the stat cache), as start-kde.sh does
-[ "${MODE:-plain}" = pre ] && { export LD_PRELOAD="/nb/libboxgbm.so /nb/libboxfs.so" MOZ_DRM_DEVICE=/dev/null; echo "preloading: $LD_PRELOAD"; }
+[ "${MODE:-plain}" = pre ] && { export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1; echo "KWIN_WAYLAND_NO_PERMISSION_CHECKS=1"; export LD_PRELOAD="/nb/libboxgbm.so /nb/libboxfs.so" MOZ_DRM_DEVICE=/dev/null; echo "preloading: $LD_PRELOAD"; }
 kded6 >/tmp/kded6.log 2>&1 &
 sleep 2
 startplasma-wayland >/tmp/startplasma.log 2>&1 &
@@ -64,10 +64,15 @@ if pidof plasmashell >/dev/null 2>&1; then
   sleep 1
   echo "get after set: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | od -c | head -3 | tr '\n' ' ')]"
   echo "history item 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
-  echo "wl-paste on KWin's socket: [$(WAYLAND_DISPLAY=wayland-1 timeout 5 wl-paste -n 2>&1 | head -2)]"
-  echo "copy as a client: wl-copy then get"
-  (echo "from the desktop" | WAYLAND_DISPLAY=wayland-1 timeout 5 wl-copy 2>&1 | head -2); sleep 1
-  echo "get after wl-copy: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | head -2 | tr '\n' ' ')]"
+  WS=$(ls /tmp/rt | grep '^wayland-' | grep -v lock | head -1); echo "KWin's own socket: [$WS] (all: $(ls /tmp/rt | tr '\n' ' '))"
+  echo "clipboard globals KWin offers: $(WAYLAND_DISPLAY=$WS wayland-info 2>&1 | grep -iE 'data_control|data_device_manager|primary_selection' | sed 's/.*interface: //' | tr -d "'" | cut -c1-60 | tr '\n' ';')"
+  echo "wl-copy as a client, then Klipper's view:"
+  (echo "from the desktop" | WAYLAND_DISPLAY=$WS timeout 5 wl-copy 2>&1 | head -2); sleep 2
+  echo "  klipper getClipboardContents: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | head -2 | tr '\n' ' ')]"
+  echo "  klipper history 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
+  echo "klipper set, then wl-paste (what a desktop app would receive):"
+  dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:hello from android"; sleep 2
+  echo "  wl-paste: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
 fi
 echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|ksplash|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
