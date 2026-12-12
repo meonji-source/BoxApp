@@ -4,7 +4,7 @@
 # Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
 set -u
 docker rm -f pl >/dev/null 2>&1
-docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard wayland-utils >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard wayland-utils xclip >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
 R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
@@ -71,6 +71,13 @@ if pidof plasmashell >/dev/null 2>&1; then
   (echo "from the desktop" | WAYLAND_DISPLAY=$WS wl-copy >/tmp/wlc.log 2>&1 &); sleep 2; cat /tmp/wlc.log
   echo "  klipper getClipboardContents: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | head -2 | tr '\n' ' ')]"
   echo "  klipper history 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
+  # An ordinary program (not a data-control one) reads the clipboard through KWin's own selection. X11 programs do that via Xwayland.
+  XA=$(ps -eo args | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2); XD=$(ls /tmp/.X11-unix 2>/dev/null | head -1 | sed 's/^X/:/')
+  echo "ordinary-client check: Xwayland display [$XD] cookie [$XA]"
+  echo "  copied with wl-copy; xclip (an X11 program via Xwayland) reads: [$(DISPLAY=$XD XAUTHORITY=$XA timeout 6 xclip -o -selection clipboard 2>&1 | head -c 60)]"
+  (printf 'set by an X11 program' | DISPLAY=$XD XAUTHORITY=$XA xclip -i -selection clipboard >/dev/null 2>&1 &); sleep 2
+  echo "  copied with xclip; wl-paste reads: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -c 60)]"
+  (echo "from the desktop" | WAYLAND_DISPLAY=$WS wl-copy >/dev/null 2>&1 &); sleep 2
   echo "klipper set, then wl-paste (what a desktop app would receive):"
   dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:hello from android"; sleep 2
   echo "  wl-paste: [$(WAYLAND_DISPLAY=$WS timeout 5 wl-paste -n 2>&1 | head -2)]"
