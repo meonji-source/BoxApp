@@ -62,7 +62,19 @@ mod ffi {
         pub fn dma_buf(&self) -> Option<OwnedFd> {
             None
         }
+        pub fn probe_layout(&self) -> Result<(), String> {
+            Err("not running on Android: there are no hardware buffers to verify".into())
+        }
     }
+}
+
+/// Largest buffer (width x height in pixels) Box will allocate for a client. Android allocated up to 8192x8192
+/// (256 MiB) on the Xiaomi Pad 8, but a client asking for that is a runaway, not a window, and the tablet has
+/// little free memory. Override with BOX_MAX_BUFFER_PIXELS.
+pub const DEFAULT_MAX_PIXELS: u64 = 8192 * 8192;
+pub fn max_pixels() -> u64 {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| std::env::var("BOX_MAX_BUFFER_PIXELS").ok().and_then(|v| v.parse().ok()).filter(|&n| n > 0).unwrap_or(DEFAULT_MAX_PIXELS))
 }
 
 impl Drop for Ahb {
@@ -111,7 +123,13 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                 let made = Ahb::alloc(width.max(0) as usize, height.max(0) as usize).and_then(|a| a.dma_buf().map(|fd: OwnedFd| (a, fd)));
                 match made {
                     Some((ahb, fd)) => {
-                        let (stride, size) = ((ahb.stride_px * 4) as i32, (ahb.stride_px * 4 * ahb.height) as i32);
+                        let sizes = i32::try_from(ahb.stride_px * 4).ok().zip(ahb.stride_px.checked_mul(4).and_then(|b| b.checked_mul(ahb.height)).and_then(|n| i32::try_from(n).ok()));
+                        let Some((stride, size)) = sizes else {
+                            crate::log(&format!("hardware buffer {width}x{height}: size does not fit the protocol"));
+                            let _ = init.init(id, BoxBufferData { ahb: Arc::new(Ahb { ptr: std::ptr::null_mut(), width: 0, height: 0, stride_px: 0, serial: 0 }), swap: false, alpha: false });
+                            resource.post_error(0u32, "buffer too large".to_string());
+                            return;
+                        };
                         // wl_shm Argb8888 = 0, Xrgb8888 = 1: bytes B,G,R,A. Anything else is taken as R,G,B,A.
                         let swap = matches!(format, 0 | 1);
                         let ahb = Arc::new(ahb);

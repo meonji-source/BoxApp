@@ -44,6 +44,7 @@ use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time
 #[cfg(target_os = "android")]
 mod android;
 mod gl;
+mod caps;
 mod dmabuf;
 mod hw;
 mod xcursor;
@@ -449,6 +450,15 @@ impl Server {
     /// Offers clients buffers allocated by the compositor (box_buffers_v1). Only call when a GPU renderer draws the
     /// scene: those buffers are sampled by the GPU and cannot be drawn by the CPU renderer.
     pub fn enable_hw_buffers(&mut self) {
+        let caps = caps::get();
+        for line in &caps.report {
+            log(line);
+        }
+        // Unverified buffers would be drawn with the wrong layout: with none verified, clients keep using shared memory.
+        if caps.formats.is_empty() {
+            log("hardware buffers: not offered (no format passed verification); clients use shared memory");
+            return;
+        }
         hw::create_global(&self.display.handle());
         dmabuf::create_global(&self.display.handle());
     }
