@@ -4,7 +4,7 @@
 # Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
 set -u
 docker rm -f pl >/dev/null 2>&1
-docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
 R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
@@ -53,6 +53,22 @@ while [ $t -lt 150 ]; do
   sleep 5; t=$((t+5))
   [ $((t % 30)) -eq 0 ] && echo "waiting ${t}s: $(ps -eo comm | grep -E 'plasma|ksm|kwin|kded' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
 done
+if pidof plasmashell >/dev/null 2>&1; then
+  sleep 15
+  echo "--- ICE dir (ksmserver's session sockets)"; ls -la /tmp/.ICE-unix 2>&1 | head -5
+  echo "--- clipboard round trip through Klipper (what box-clipboard does)"
+  KL="--session --dest=org.kde.klipper /klipper"
+  dbus-send --print-reply=literal $KL org.freedesktop.DBus.Introspectable.Introspect 2>&1 | grep -o 'method name="[A-Za-z]*"' | tr '\n' ' '; echo
+  echo "klipper answers before: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | od -c | head -2 | tr '\n' ' ')]"
+  dbus-send $KL org.kde.klipper.klipper.setClipboardContents "string:hello from android"; echo "set: exit $?"
+  sleep 1
+  echo "get after set: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | od -c | head -3 | tr '\n' ' ')]"
+  echo "history item 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
+  echo "wl-paste on KWin's socket: [$(WAYLAND_DISPLAY=wayland-1 timeout 5 wl-paste -n 2>&1 | head -2)]"
+  echo "copy as a client: wl-copy then get"
+  (echo "from the desktop" | WAYLAND_DISPLAY=wayland-1 timeout 5 wl-copy 2>&1 | head -2); sleep 1
+  echo "get after wl-copy: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | head -2 | tr '\n' ' ')]"
+fi
 echo "--- processes"; ps -eo pid,ppid,etime,args | grep -E "plasma|ksmserver|ksplash|kwin|kded|kcminit|Xwayland" | grep -v grep | cut -c1-150
 echo "--- startup log"; grep -v XSERV /tmp/startplasma.log | grep -E "org\.kde|ksmserver|plasmashell|rror|arning" | head -40
 echo "--- D-Bus names"; dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | tr ' ' '\n' | grep -v '^:' | sort | tr '\n' ' '
