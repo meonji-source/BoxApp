@@ -32,6 +32,10 @@ while :; do
       last="$in"; echo "android -> desktop: ${#in} chars"
       # wl-copy stays running to serve the text to whoever pastes, so it goes to the background with its output out of the way.
       printf '%s' "$in" | wl-copy >/tmp/wl-copy.log 2>&1 &
+      # Wait until the desktop really offers the text. Without this the next poll can still read the OLD text, call it a new copy on the
+      # desktop and send it back, which put the previous text over what had just been copied on Android.
+      n=0; while [ $n -lt 10 ] && [ "$(get)" != "$in" ]; do n=$((n + 1)); sleep 0.2; done
+      [ $n -ge 10 ] && echo "android -> desktop: the desktop did not offer the text after 2 s (wl-copy said: $(head -c 200 /tmp/wl-copy.log))"
     fi
   fi
   cur=$(get)

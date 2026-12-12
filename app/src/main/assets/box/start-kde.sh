@@ -84,6 +84,9 @@ fi
 # Plasma's "Shake Cursor" effect enlarges the pointer while it is moved around quickly and shrinks it when it stops. Not wanted here.
 if command -v kwriteconfig6 >/dev/null 2>&1; then
   kwriteconfig6 --file kwinrc --group Plugins --key shakecursorEnabled false
+  # Box runs one session for one account. "Switch User" needs a login manager with seats and several sessions, which is not here, so
+  # its entry is taken out of the menus instead of being a button that does nothing.
+  kwriteconfig6 --file kdeglobals --group "KDE Action Restrictions" --key "action/switch_user" false
 elif [ ! -f "$HOME/.config/kwinrc" ]; then
   mkdir -p "$HOME/.config"; printf '[Plugins]\nshakecursorEnabled=false\n' > "$HOME/.config/kwinrc"
 fi
