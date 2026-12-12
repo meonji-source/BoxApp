@@ -249,6 +249,18 @@ jobs:
         with: { name: native-aarch64, path: out/ }
       - run: sh tests/boxld/plasma-test.sh
 
+  # Box's own package install (KDE and the extra apps) under boxld: what fails, which errors apk prints. Informational.
+  boxld-install:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - run: sh tests/boxld/install-test.sh
+
   build:
     needs: [native, wayland-test, boxd]
     runs-on: ubuntu-latest
