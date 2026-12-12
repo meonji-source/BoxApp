@@ -320,12 +320,12 @@ static const char *path_arg(long nr, long *a);
 static long h_syscall(long nr, long *a, void *ctx, long slot);
 static int stat_startstack(u64 tid, unsigned long *out);
 static int cas64(u64 *p, u64 o, u64 n);
-static long hstk_reclaim(void);
+long hstk_reclaim(void);
 /* Every successful exec of this loader (a vfork/posix_spawn child) leaves its slot set in the parent's shared copy of
  * hstk_owner, because the child's new image replaces the memory before it can clear it. Slots from tasks that have since
  * exec'd or died are freed here: a task that still shares this address space has our mm->start_stack, while an exec'd
  * child has a stack of its own. Runs on sweep_stk, one sweeper at a time, only when every slot is busy. */
-__attribute__((noinline, used)) static long hstk_reclaim(void) {
+__attribute__((noinline, used)) long hstk_reclaim(void) {
     u64 tid = (u64)s0(N_gettid);
     long freed = 0;
     for (int i = 0; i < HSTK_N; i++) {
@@ -339,8 +339,10 @@ __attribute__((noinline, used)) static long hstk_reclaim(void) {
     }
     return freed;
 }
-__attribute__((naked)) static void on_sigsys_entry(void) {
-    __asm__ volatile(
+/* File-scope assembly, not a "naked" function: GCC 14 on arm64 ignores the attribute and would wrap this in a prologue. */
+void on_sigsys_entry(void);
+__asm__(
+        ".text\n.balign 4\n.global on_sigsys_entry\n.type on_sigsys_entry, %function\non_sigsys_entry:\n"
         "mov x19, x30\n"                                         /* the kernel's sigreturn trampoline */
         "mov x20, sp\n"                                          /* the signal frame's sp: rt_sigreturn reads the frame there */
         "mov x9, x0\nmov x10, x1\nmov x11, x2\n"
@@ -390,8 +392,8 @@ __attribute__((naked)) static void on_sigsys_entry(void) {
         "4:\n"
         "mov x0, x9\nmov x1, x10\nmov x2, x11\n"
         "bl on_sigsys_impl\n"
-        "mov sp, x20\nmov x30, x19\nret\n");
-}
+        "mov sp, x20\nmov x30, x19\nret\n"
+        ".size on_sigsys_entry, .-on_sigsys_entry\n");
 void on_sigsys_impl(int sig, void *info, void *ctx, long slot) {
     u64 *regs = (u64 *)((char *)ctx + 184);                          /* arm64 ucontext: uc_mcontext.regs */
     long a[6]; for (int i = 0; i < 6; i++) a[i] = (long)regs[i];
