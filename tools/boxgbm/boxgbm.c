@@ -20,7 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
-#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -158,30 +157,9 @@ static struct fake *new_fake(void) {
     return f;
 }
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
-    /* The compositor reports the number of the node it opened: 226:128 from Box, and for a program behind KWin the number of the
-     * stand-in's own path (/dev/null, 1:3), which is what KWin saw when it stat()ed it. Both are the stand-in. */
-    if ((rdev == NODE_DEV || rdev == makedev(1, 3)) && device) { *device = &new_fake()->dev; return 0; }
+    if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
     int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
-    int r = real ? real(rdev, flags, device) : -ENOENT;
-    if (r != 0 && getenv("BOX_CRASH_TRACE")) fprintf(stderr, "boxgbm: drmGetDeviceFromDevId(%u:%u) failed (%d)\n", major(rdev), minor(rdev), r);
-    return r;
-}
-/* Chromium's GPU process opens the render node and asks libdrm for the driver's version; /dev/null cannot answer that ioctl.
- * For the stand-in node the answer is made up: the Adreno's kernel driver is called "msm". */
-typedef struct _drmVersion { int version_major, version_minor, version_patchlevel; int name_len; char *name; int date_len; char *date; int desc_len; char *desc; } drmVersion, *drmVersionPtr;
-drmVersionPtr drmGetVersion(int fd) {
-    struct stat st;
-    if (fd >= 0 && fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev == makedev(1, 3)) {
-        drmVersionPtr v = calloc(1, sizeof *v);
-        if (!v) return NULL;
-        v->version_major = 1; v->version_minor = 0;
-        v->name = strdup("msm"); v->name_len = 3;
-        v->date = strdup("20240101"); v->date_len = 8;
-        v->desc = strdup("Box stand-in GPU"); v->desc_len = 16;
-        return v;   /* drmFreeVersion() of the real libdrm frees these with free() */
-    }
-    drmVersionPtr (*real)(int) = dlsym(RTLD_NEXT, "drmGetVersion");
-    return real ? real(fd) : NULL;
+    return real ? real(rdev, flags, device) : -ENOENT;
 }
 /* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames) gets the same stand-in
  * when the system has none. */
