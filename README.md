@@ -28,6 +28,8 @@ Not done or not tested:
 - [x] Mouse: the app captures the Android mouse, so KWin owns the pointer (no Android cursor, no edge gestures); KWin's own cursor is drawn by Box, by name from the Breeze theme (cursor-shape) or from KWin's picture; pointer lock (games) and relative motion are supported
 - [x] Screen: the refresh rate follows the panel (144 Hz here): Box answers `wp_presentation`, which KWin 6.3+ uses to learn the rate; resolution and refresh rate can be changed while running (Display (Box) in the launcher)
 - [x] KDE apps: System Settings, Dolphin, Konsole, Kate and more are installed with the desktop
+- [x] Log Out, Restart and Shutdown end the session (the logout screen and Plasma's own shutdown service run; Box answers `org.freedesktop.login1` for power off and reboot). Switch User is hidden: Box has one seat and no login manager
+- [x] Clipboard: text is shared both ways between Android and the desktop, live (Android to desktop through `xclip` on Xwayland, desktop to Android through `wl-paste`); pictures are not copied
 - [ ] Firefox: hardware video decoding (no VA-API) is off, and widget frames used to be copied through wl_shm (fullscreen WebGL about 27 fps) because GfxInfo blocklists DMABUF surface export on every Mesa driver as a "broken driver"; the launcher now spoofs the GL version to one without the word "Mesa" (`MOZ_GFX_SPOOF_GL_VERSION`), so the blocklist misses and frames are exported as dma-bufs
 - [ ] vel.gg/bsz (Kino der Toten) loads but stays at the intro: the game's own asset gate takes minutes and the pointer lock has not been confirmed to reach the game
 - [ ] KDE's own Display page shows one fixed resolution (a nested KWin has a single mode); choosing one needs the Display (Box) tool or a patched KWin
