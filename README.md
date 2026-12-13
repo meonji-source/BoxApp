@@ -32,6 +32,7 @@ Not done or not tested:
 - [ ] vel.gg/bsz (Kino der Toten) loads but stays at the intro: the game's own asset gate takes minutes and the pointer lock has not been confirmed to reach the game
 - [ ] KDE's own Display page shows one fixed resolution (a nested KWin has a single mode); choosing one needs the Display (Box) tool or a patched KWin
 - [x] Touch: fingers and the pen tip are real touch points (`wl_touch`): taps, swipe-scrolling and pinch-to-zoom work in apps. Dragging a window by its title bar worked after a session restart but not always before one; this needs more testing
+- [x] Games in a browser: Chromium (installed with `apk add chromium`) works as is. For mouse look and pointer lock use the menu entry "Chromium (Game mode)": it runs Chromium straight on Box, without the desktop in between (the nested KWin never locks Box's pointer for a game). It has its own profile
 - [ ] On-screen keyboard
 - [ ] Ending all guest processes when the app exits (proot's `--kill-on-exit` has no equivalent yet)
 

@@ -32,6 +32,20 @@ cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
 [ -f /etc/chromium/chromium.conf ] || exit 0
 sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
 printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+# Game mode: the same Chromium started straight on Box's own Wayland socket, with no KWin in between. A game's mouse lock (looking around)
+# only works that way: KWin never locks Box's pointer for it. It has its own profile (a second Chromium on the usual profile would just
+# open a tab in the running one) and no GPU stand-in preloaded (Chromium would try to open its /dev/null node and crash).
+mkdir -p /usr/share/applications
+cat > /usr/share/applications/box-chromium-game.desktop <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=Chromium (Game mode)
+Comment=Chromium straight on Box, without the desktop in between: mouse look and pointer lock work in games
+Exec=env LD_PRELOAD=/nb/libboxfs.so WAYLAND_DISPLAY=/tmp/box-wayland/wayland-0 chromium --user-data-dir=/root/.config/chromium-game --no-first-run %U
+Icon=chromium
+Terminal=false
+Categories=Network;WebBrowser;Game;
+DESK
 exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
