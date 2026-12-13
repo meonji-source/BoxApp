@@ -6,7 +6,7 @@ use smithay::{
     delegate_compositor, delegate_presentation, delegate_data_device, delegate_output, delegate_cursor_shape, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     backend::input::{Axis, ButtonState, KeyState, TouchSlot},
     input::{
-        keyboard::{FilterResult, Keycode, XkbConfig},
+        keyboard::{FilterResult, Keycode, Keysym, XkbConfig},
         pointer::{CursorIcon, AxisFrame, ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, PointerHandle, RelativeMotionEvent},
         touch::{DownEvent as TouchDownEvent, MotionEvent as TouchMotionEvent, TouchHandle, UpEvent as TouchUpEvent},
         Seat, SeatHandler, SeatState,
@@ -724,8 +724,26 @@ impl Server {
         let Some(keyboard) = self.state.seat.get_keyboard() else { return };
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let time = self.time();
+        // Alt+F4 closes a window that runs straight on Box (a game in Chromium's game mode), where no desktop is around to do it: the
+        // desktop's own window is the first one, and its keys always go to it unchanged (KDE has its own Alt+F4).
+        let focus = keyboard.current_focus();
+        let close_target = focus.filter(|f| self.state.windows.iter().position(|w| w.toplevel.wl_surface() == f).is_some_and(|i| i != 0));
+        let mut close = false;
         // xkb key codes are evdev codes + 8.
-        keyboard.input::<(), _>(&mut self.state, Keycode::new(code + 8), state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+        keyboard.input::<(), _>(&mut self.state, Keycode::new(code + 8), state, SERIAL_COUNTER.next_serial(), time, |_, mods, handle| {
+            if pressed && close_target.is_some() && mods.alt && handle.modified_sym() == Keysym::F4 {
+                close = true;
+                FilterResult::Intercept(())
+            } else {
+                FilterResult::Forward
+            }
+        });
+        if close {
+            if let Some(win) = close_target.and_then(|f| self.state.windows.iter().find(|w| w.toplevel.wl_surface() == &f)) {
+                win.toplevel.send_close();
+                log("Alt+F4: asked the focused window to close");
+            }
+        }
     }
 
     /// Screen rectangle (x, y, width, height) of the topmost window, for tests.
