@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -132,6 +133,8 @@ void gbm_bo_destroy(struct gbm_bo *bo) {
 }
 
 /* ---- libdrm: a device to find ---- */
+static const char *node_path(void);
+static int node_fd(int fd);
 typedef struct { char fullname[512]; } platform_bus;
 typedef struct { char **compatible; } platform_dev;
 typedef struct _drmDevice {
@@ -144,10 +147,9 @@ struct fake { drmDevice dev; char *nodes[3]; char path[64]; platform_bus bus; pl
 static struct fake *fakes;
 #define NODE_DEV makedev(226, 128)
 
-static struct fake *new_fake(void) {
+static struct fake *new_fake_path(const char *path) {
     struct fake *f = calloc(1, sizeof *f);
-    const char *path = getenv("BOX_RENDER_NODE");
-    snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
+    snprintf(f->path, sizeof f->path, "%s", path);
     f->nodes[2] = f->path;
     f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
     snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
@@ -156,14 +158,35 @@ static struct fake *new_fake(void) {
     pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
     return f;
 }
+static struct fake *new_fake(void) { return new_fake_path(node_path()); }
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
     int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
     return real ? real(rdev, flags, device) : -ENOENT;
 }
-/* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames) gets the same stand-in
- * when the system has none. */
+/* Zink asks which device an fd belongs to, then reads that node's device number and picks the Vulkan GPU with the same
+ * number. The node here is /dev/null (1:3), no GPU; pointing at a node of our own, with no device number, makes Zink take
+ * the one GPU there is. Only the number matters, so "stat" on that path answers as a plain file. */
+#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"
+int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
+    if (device && node_fd(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
+    return real ? real(fd, flags, device) : -ENODEV;
+}
+int stat(const char *path, struct stat *st) {
+    if (path && st && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    static int (*real)(const char *, struct stat *);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
+    return real ? real(path, st) : -1;
+}
+/* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames; Chromium, when told to
+ * use its GBM path) gets the same stand-in: on Android the real nodes belong to the system's driver, which a guest cannot
+ * render with. Without BOX_RENDER_NODE the previous answer is kept. */
 int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max) {
+    if (getenv("BOX_RENDER_NODE")) {
+        if (devices && max > 0) devices[0] = &new_fake()->dev;
+        return 1;
+    }
     int (*real)(uint32_t, drmDevicePtr[], int) = dlsym(RTLD_NEXT, "drmGetDevices2");
     int n = real ? real(flags, devices, max) : 0;
     if (n > 0) return n;
@@ -180,6 +203,68 @@ void drmFreeDevice(drmDevicePtr *device) {
     }
     void (*real)(drmDevicePtr *) = dlsym(RTLD_NEXT, "drmFreeDevice");
     if (real) real(device);
+}
+
+/* ---- DRM ioctls on the stand-in render node ---- */
+/* libdrm/have a program identify a GPU by opening its render node and asking it who it is (DRM_IOCTL_VERSION, before
+ * Mesa GBM will accept the descriptor). The node here is a real character device (/dev/null) so the open succeeds, but
+ * the kernel answers the ioctls for /dev/null with an error, which made Chromium decide there is no GPU at all. Answering
+ * those questions for the node's descriptor is enough for Mesa, and then everything real is Mesa's own work. */
+#include <stdarg.h>
+#include <sys/ioctl.h>
+
+#define DRM_IOCTL_VERSION_ 0xc0406400u                 /* _IOWR('d', 0x00, struct drm_version) */
+#define DRM_IOCTL_GET_CAP_ 0xc010640cu                 /* _IOWR('d', 0x0c, struct drm_get_cap) */
+
+struct drm_version_s {
+    int32_t major, minor, patch;
+    uint64_t name_len; char *name;
+    uint64_t date_len; char *date;
+    uint64_t desc_len; char *desc;
+};
+struct drm_get_cap_s { uint64_t capability, value; };
+
+static const char *node_path(void) {
+    const char *p = getenv("BOX_RENDER_NODE");
+    return p && *p ? p : "/dev/null";
+}
+static int node_fd(int fd) {
+    char link[32], path[512];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    return !strcmp(path, node_path());
+}
+/* kernel-style: set the length, and copy at most as much as the caller's buffer had room for */
+static void drm_str(uint64_t *len, char **p, const char *s) {
+    size_t l = strlen(s);
+    if (*p && *len) memcpy(*p, s, *len < l ? (size_t)*len : l);
+    *len = l;
+}
+static int (*real_ioctl)(int, int, ...);
+int ioctl(int fd, int req, ...) {
+    va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
+    unsigned long r = (unsigned)req;
+    if ((r >> 8 & 0xff) == 'd' && node_fd(fd)) {
+        if (r == DRM_IOCTL_VERSION_ && arg) {
+            struct drm_version_s *v = arg;
+            v->major = 1; v->minor = 0; v->patch = 0;
+            drm_str(&v->name_len, &v->name, "box");
+            drm_str(&v->date_len, &v->date, "20250101");
+            drm_str(&v->desc_len, &v->desc, "Box stand-in GPU");
+            return 0;
+        }
+        if (r == DRM_IOCTL_GET_CAP_ && arg) {
+            ((struct drm_get_cap_s *)arg)->value = 0;
+            return 0;
+        }
+        errno = EINVAL;                                /* no modesetting, no dumb buffers: this is a render node stand-in */
+        return -1;
+    }
+    if (!real_ioctl) *(void **)&real_ioctl = dlsym(RTLD_NEXT, "ioctl");
+    if (!real_ioctl) { errno = ENOSYS; return -1; }
+    return real_ioctl(fd, req, arg);
 }
 
 /* ---- a note on where a crash happened (musl has no backtrace()) ---- */

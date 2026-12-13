@@ -67,6 +67,14 @@ object Guest {
         put("root/.mozilla/firefox/profiles.ini",
             "[Profile0]\nName=default\nIsRelative=1\nPath=box.default\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n")
         File(root, "root/.mozilla/firefox/box.default").mkdirs()
+        // The stand-in GPU for every program, without a preload in each launch command: boxld reads this file and adds
+        // these variables to everything it starts (see tools/boxroot and tools/boxgbm). Written only while the pieces
+        // are installed; ~/.box-software and ~/.box-no-gpu-apps still turn it off.
+        val noGpu = File(root, "root/.box-software").exists() || File(root, "root/.box-no-gpu-apps").exists()
+        if (File(c.applicationInfo.nativeLibraryDir, "libboxgbm.so").exists() &&
+            File(root, "opt/mesa/lib/libEGL.so.1").exists() && File(root, "opt/turnip/icd.json").exists() && !noGpu)
+            put("etc/box/gpu.env", GPU_ENV, true)
+        else runCatching { File(root, "etc/box/gpu.env").delete() }
         // Firefox may not trust a GPU without a DRM render node; ask for GPU drawing. Written once, so it can be changed.
         if (File(root, "opt/mesa/lib/libEGL.so.1").exists())
             put("root/.mozilla/firefox/box.default/user.js", "user_pref(\"gfx.webrender.all\", true);\n")
@@ -81,6 +89,19 @@ object Guest {
             }
         }
     }
+
+    /** What boxld adds to each program it starts: Box's stand-in GPU (tools/boxgbm) and Mesa's Zink on Turnip. */
+    private const val GPU_ENV = """# Written by Box. A stand-in GPU for every program, so no launch command needs an LD_PRELOAD of its own.
+# boxld reads this file and adds these variables to everything it starts (see tools/boxroot and tools/boxgbm).
+LD_PRELOAD=/nb/libboxgbm.so
+LD_LIBRARY_PATH=/opt/mesa/lib
+LIBGL_DRIVERS_PATH=/opt/mesa/lib/dri
+LIBGL_KOPPER_DRI2=1
+MESA_LOADER_DRIVER_OVERRIDE=zink
+MESA_VK_WSI_DEBUG=sw
+VK_ICD_FILENAMES=/opt/turnip/icd.json
+BOX_RENDER_NODE=/dev/null
+"""
 
     /** Variables for graphical programs. Sourced by login shells, and by interactive ones through ENV. */
     private const val ENV_SH = """# Written by Box. Edits are overwritten at the next start; put your own in ~/.profile after this line.

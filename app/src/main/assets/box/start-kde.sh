@@ -17,10 +17,11 @@ pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-
 sleep 1
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
 # Chromium: as an X11 client its graphics path ends in "GPU process isn't usable" here (ANGLE's GL/GLES need GLX, which Xwayland lacks;
-# its Vulkan backend wants window-surface extensions the driver does not offer). As a Wayland client it starts, but the frames it hands
-# over as GPU buffers come out garbled (vertical streaks): Box has no GPU device node for Chromium to allocate on
-# ("drmGetDeviceFromDevId() ... No such file or directory"). Tested on the device: Wayland with ANGLE on GLES and software compositing
-# (--disable-gpu-compositing: the page goes over wl_shm) gives a clean page. The sandbox needs kernel features an app does not have.
+# its Vulkan backend wants window-surface extensions the driver does not offer). As a Wayland client it starts. Box has no GPU device
+# node of the system's driver that a guest could draw with, so libboxgbm (added to every program by boxld, see tools/boxgbm) answers the
+# render node Chromium asks for, and frames are allocated by Box and drawn by Zink. GPU compositing is therefore on: the page reaches
+# Box as dma-bufs instead of ~7 MB frames over wl_shm. If a driver change ever breaks it, --disable-gpu-compositing brings back the
+# software path. The sandbox needs kernel features an app does not have.
 # The flags go in Alpine's own config file, which the chromium launcher reads, so plain "chromium" works. The line is rewritten at
 # every start and by an apk commit hook, so a Chromium installed while the desktop is
 # running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
@@ -31,17 +32,17 @@ cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
 [ "$1" = post-commit ] || exit 0
 [ -f /etc/chromium/chromium.conf ] || exit 0
 sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles" # box-flags' >> /etc/chromium/chromium.conf
 # Game mode: the same Chromium started straight on Box's own Wayland socket, with no KWin in between. A game's mouse lock (looking around)
 # only works that way: KWin never locks Box's pointer for it. It has its own profile (a second Chromium on the usual profile would just
-# open a tab in the running one) and no GPU stand-in preloaded (Chromium would try to open its /dev/null node and crash).
+# open a tab in the running one). No LD_PRELOAD here: boxld gives every program the GPU stand-in (see tools/boxroot).
 mkdir -p /usr/share/applications
 cat > /usr/share/applications/box-chromium-game.desktop <<'DESK'
 [Desktop Entry]
 Type=Application
 Name=Chromium (Game mode)
 Comment=Chromium straight on Box, without the desktop in between: mouse look and pointer lock work in games
-Exec=env LD_PRELOAD=/nb/libboxfs.so WAYLAND_DISPLAY=/tmp/box-wayland/wayland-0 chromium --user-data-dir=/root/.config/chromium-game --no-first-run --start-maximized %U
+Exec=env WAYLAND_DISPLAY=/tmp/box-wayland/wayland-0 chromium --user-data-dir=/root/.config/chromium-game --no-first-run --start-maximized %U
 Icon=chromium
 Terminal=false
 Categories=Network;WebBrowser;Game;
@@ -121,7 +122,8 @@ fi
 FS=""
 [ -f /nb/libboxfs.so ] && [ ! -e "$HOME/.box-nocache" ] && FS=/nb/libboxfs.so
 # Box's stand-in GPU (libboxgbm) for every program of the session, not only KWin and Firefox: a render node for programs that look
-# for one (Chromium, ...), and frames allocated by Box so they can be shown. Everything started from here inherits it.
+# for one (Chromium, ...), and frames allocated by Box so they can be shown. boxld already adds it, and Mesa's environment, to
+# everything it starts (/etc/box/gpu.env); this pair is what a session started through proot gets instead.
 GP=""
 [ -f /nb/libboxgbm.so ] && [ -e /usr/lib/libwayland-client.so.0 ] && [ ! -e "$HOME/.box-no-gpu-apps" ] && GP=/nb/libboxgbm.so
 PRE="$GP${FS:+ $FS}"

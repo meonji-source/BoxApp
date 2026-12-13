@@ -141,6 +141,95 @@ static long open_in_root(const char *rel, u64 flags, u64 mode) {
     return r;
 }
 
+/* ---- the stand-in GPU, for every program ---- */
+/* /etc/box/gpu.env holds NAME=value lines that give each program the GPU Box can share frames with: libboxgbm (GBM
+ * allocations come from Box), Mesa's Zink and the Turnip Vulkan driver. Adding them here means no launch command needs
+ * an LD_PRELOAD of its own. A name the caller already sets is left alone (the user's choice wins); LD_PRELOAD is merged,
+ * so libraries the caller preloads keep loading. BOX_NO_GPU=1, or no file, leaves everything as it was. */
+#define GPU_MAX 16
+static char gpu_file[4096];                 /* NUL-separated lines, as read */
+static char *gpu_line[GPU_MAX]; static int gpu_lines;
+static char gpu_ld[1536];                   /* merged LD_PRELOAD */
+
+static int gpu_load(void) {
+    long fd = open_in_root("etc/box/gpu.env", O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    long n = s4(N_read, fd, (long)gpu_file, sizeof gpu_file - 1, 0);
+    s1(N_close, fd);
+    if (n <= 0) return 0;
+    gpu_file[n] = 0;
+    char *p = gpu_file;
+    while (*p && gpu_lines < GPU_MAX) {
+        char *e = p; while (*e && *e != '\n') e++;
+        char sv = *e; *e = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        char *q = p + slen(p); while (q > p && (q[-1] == '\r' || q[-1] == ' ' || q[-1] == '\t')) *--q = 0;
+        char *eq = p; while (*eq && *eq != '=') eq++;
+        if (*eq && eq != p && p[0] != '#') gpu_line[gpu_lines++] = p;
+        if (!sv) break;
+        p = e + 1;
+    }
+    return gpu_lines > 0;
+}
+
+static char *env_find(char **envp, const char *key, unsigned long kl) {
+    for (long i = 0; envp && envp[i]; i++)
+        if (sncmp(envp[i], key, kl) == 0 && envp[i][kl] == '=') return envp[i];
+    return 0;
+}
+/* a word in a space-separated list, as LD_PRELOAD is written */
+static int has_word(const char *list, const char *w) {
+    unsigned long wl = slen(w);
+    while (*list) {
+        while (*list == ' ' || *list == '\t') list++;
+        if (!*list) break;
+        const char *s = list; while (*list && *list != ' ' && *list != '\t') list++;
+        if ((unsigned long)(list - s) == wl && sncmp(s, w, wl) == 0) return 1;
+    }
+    return 0;
+}
+
+/* The variables to add, and the names they replace in the caller's environment. */
+struct gpuadd { char *s[GPU_MAX]; int n; const char *k[GPU_MAX]; unsigned long kl[GPU_MAX]; int nk; };
+static void gpu_add(char **envp, struct gpuadd *a) {
+    a->n = a->nk = 0;
+    if (!gpu_lines || env_find(envp, "BOX_NO_GPU", 10)) return;
+    for (int i = 0; i < gpu_lines; i++) {
+        char *l = gpu_line[i];
+        char *eq = l; while (*eq != '=') eq++;
+        unsigned long kl = (unsigned long)(eq - l); const char *v = eq + 1;
+        if (kl == 10 && sncmp(l, "LD_PRELOAD", 10) == 0) {
+            char *have = env_find(envp, "LD_PRELOAD", 10);
+            char *keep = 0;
+            if (have && has_word(have + 11, v)) keep = have;
+            if (!keep) {
+                char *w = gpu_ld, *end = gpu_ld + sizeof gpu_ld - 1;
+                memcpy(w, "LD_PRELOAD=", 11); w += 11;
+                unsigned long vl = slen(v); if (vl > (unsigned long)(end - w)) vl = (unsigned long)(end - w);
+                memcpy(w, v, vl); w += vl;
+                if (have && have[11]) {
+                    *w++ = ' ';
+                    const char *h = have + 11; unsigned long hl = slen(h);
+                    if (hl > (unsigned long)(end - w)) hl = (unsigned long)(end - w);
+                    memcpy(w, h, hl); w += hl;
+                }
+                *w = 0;
+                keep = gpu_ld;
+            }
+            a->s[a->n++] = keep;
+        } else {
+            if (env_find(envp, l, kl)) continue;             /* the caller's value wins */
+            a->s[a->n++] = l;
+        }
+        a->k[a->nk] = l; a->kl[a->nk++] = kl;
+    }
+}
+static int gpu_take(const struct gpuadd *a, const char *e) {
+    for (int i = 0; i < a->nk; i++)
+        if (sncmp(e, a->k[i], a->kl[i]) == 0 && e[a->kl[i]] == '=') return 1;
+    return 0;
+}
+
 static char *procpath(char *buf, long fd);
 static int is_self_exe(const char *p);
 
@@ -751,16 +840,18 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
     long argc = 0, envc = 0; while (argv && argv[argc]) argc++; while (envp && envp[envc]) envc++;
     int have = 0;
     for (long i = 0; i < envc; i++) if (sncmp(envp[i], "BOX_ROOT=", 9) == 0) have = 1;
+    struct gpuadd ga; gpu_add(envp, &ga);
     long strneed = 0;
+    for (int i = 0; i < ga.n; i++) strneed += slen(ga.s[i]) + 1;
     if (!have) {
-        strneed = 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
+        strneed += 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
         if (TRACE[0]) strneed += 10 + slen(TRACE) + 1;
         for (int i = 0; i < nbinds; i++) {
             strneed += (i ? 1 : 0) + slen(binds[i].g);
             if (!seq(binds[i].g, binds[i].h)) strneed += 1 + slen(binds[i].h);
         }
     }
-    long need = (argc + envc + 16) * 8 + strneed + 64;
+    long need = (argc + envc + 24 + ga.n) * 8 + strneed + 64;
     /* Build the new argv/env in the arena beside this thread's handler stack, not in a fresh mapping: a vfork/posix_spawn
      * child shares its parent's address space until exec, so an mmap here would stay mapped in the parent after every
      * spawn. Only an unusually large environment falls back to mmap (and costs one mapping). */
@@ -772,7 +863,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
         heap = 1;
     }
     char **nargv = (char **)mem, **nenv = nargv + argc + 6;
-    char *strs = (char *)(nenv + envc + 8);
+    char *strs = (char *)(nenv + envc + 16 + ga.n);
     nargv[0] = LD; nargv[1] = (char *)"--exec"; nargv[2] = (char *)path;
     for (long i = 0; i < argc; i++) nargv[3 + i] = argv[i];
     nargv[3 + argc] = 0;
@@ -780,10 +871,15 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
      * passing BOX_CWD again would reset it to the original directory after every exec (cd /tmp; ./prog would break). */
     long k = 0; for (long i = 0; i < envc; i++) {
         if (sncmp(envp[i], "BOX_CWD=", 8) == 0) continue;
+        if (gpu_take(&ga, envp[i])) continue;                    /* replaced below */
         nenv[k++] = envp[i];
     }
+    char *p = strs;
+    for (int i = 0; i < ga.n; i++) {
+        unsigned long l = slen(ga.s[i]) + 1;
+        nenv[k++] = p; memcpy(p, ga.s[i], l); p += l;
+    }
     if (!have) {
-        char *p = strs;
         nenv[k++] = p; memcpy(p, "BOX_ROOT=", 9); scpy(p + 9, ROOT, 400); p += 9 + slen(ROOT) + 1;
         nenv[k++] = p; memcpy(p, "BOX_LD=", 7); scpy(p + 7, LD, 400); p += 7 + slen(LD) + 1;
         if (TRACE[0]) { nenv[k++] = p; memcpy(p, "BOX_TRACE=", 10); scpy(p + 10, TRACE, 400); p += 10 + slen(TRACE) + 1; }
@@ -973,6 +1069,14 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
     char *stk = (char *)s6(N_mmap, 0, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
     if ((u64)stk > (u64)-4096) die("boxld: no memory for the stack", 126);
     int argc = 0, envc = 0, na = 0; while (argv[argc]) argc++; while (envp[envc]) envc++; while (auxv[na * 2]) na++;
+    struct gpuadd ga; gpu_add(envp, &ga);
+    if (ga.n) {                                                      /* the stand-in GPU's variables, minus ones they replace */
+        static char *nenv[8192];
+        int e2 = 0;
+        for (int i = 0; i < envc && e2 < 8180; i++) if (!gpu_take(&ga, envp[i])) nenv[e2++] = envp[i];
+        for (int i = 0; i < ga.n && e2 < 8180; i++) nenv[e2++] = ga.s[i];
+        envp = nenv; envc = e2;
+    }
     u64 *sp = (u64 *)(stk + ssz - 4096);
     sp -= 1 + argc + 1 + envc + 1 + (na + 8) * 2;
     sp = (u64 *)((u64)sp & ~15UL);
@@ -1021,6 +1125,7 @@ void boxld_main(u64 *sp) {
     open_root();
     { char pb[40]; procpath(pb, rootfd); long n = s4(N_readlinkat, AT_FDCWD, (long)pb, (long)ROOTCAN, sizeof ROOTCAN - 1);
       if (n > 0) { ROOTCAN[n] = 0; ROOTCANLEN = n; } }
+    gpu_load();
     if (TRACE[0]) {
         long tf = s4(N_openat, AT_FDCWD, (long)TRACE, 1 | 0x40 | 0x400 | O_CLOEXEC, 0644);   /* O_WRONLY|O_CREAT|O_APPEND */
         if (tf >= 0) { long hi = s3(N_fcntl, tf, 1030, 901); if (hi >= 0) { s1(N_close, tf); tf = hi; } trace = (int)tf; }
