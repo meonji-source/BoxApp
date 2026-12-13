@@ -159,7 +159,12 @@ static struct fake *new_fake(void) {
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
     int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
-    return real ? real(rdev, flags, device) : -ENOENT;
+    int r = real ? real(rdev, flags, device) : -ENOENT;
+    /* A program that sits behind the desktop compositor (Chromium, Mesa in a game) is told the compositor's device by number, and
+     * the compositor reports the number of the node it opened: that is /dev/null here (1:3), not 226:128. The system has no GPU
+     * of its own, so any number the real libdrm does not know is the stand-in as well (like drmGetDevices2 below). */
+    if (r != 0 && device) { *device = &new_fake()->dev; return 0; }
+    return r;
 }
 /* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames) gets the same stand-in
  * when the system has none. */

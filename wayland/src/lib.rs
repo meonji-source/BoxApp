@@ -597,6 +597,13 @@ impl Server {
         let focus = self.state.window_at(x, y);
         let pointer = self.state.pointer.clone();
         let utime = self.started.elapsed().as_micros() as u64;
+        {   // a trace for the mouse-look problem: how many relative events went to which window (one line per 300)
+            static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 300 == 0 {
+                log(&format!("relative motion #{n}: delta ({:.1},{:.1}) at ({x:.0},{y:.0}) window={} locked={}", delta.0, delta.1, focus.is_some(), self.state.locked.is_some()));
+            }
+        }
         pointer.relative_motion(&mut self.state, focus, &RelativeMotionEvent { delta: delta.into(), delta_unaccel: delta.into(), utime });
         if self.state.locked.is_none() {
             self.pointer_motion(x + delta.0, y + delta.1);
