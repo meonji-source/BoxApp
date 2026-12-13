@@ -19,10 +19,19 @@ rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
 # Chromium: its own graphics path ends in "GPU process isn't usable" here (SwiftShader asks the Vulkan loader for window-surface
 # extensions it does not get), and its sandbox needs kernel features an app does not have. Flags that were tested to give a rendered
 # page (tests/boxld/chromium-test.sh): ANGLE on Mesa's GLES, X11 backend, no sandbox. They go in Alpine's own config file, which
-# the chromium launcher reads, so plain "chromium" works; done at every start, so a Chromium installed later is covered too.
-if [ -f /etc/chromium/chromium.conf ] && ! grep -q "# box-flags" /etc/chromium/chromium.conf; then
-  printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=gles" # box-flags' >> /etc/chromium/chromium.conf
-fi
+# the chromium launcher reads, so plain "chromium" works. It is written at every start and also by an apk commit hook, so a Chromium
+# installed while the desktop is running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
+mkdir -p /etc/apk/commit_hooks.d
+cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
+#!/bin/sh
+# Box: Chromium's flags for this device (GPU path, X11 backend, no sandbox); see start-kde.sh
+[ "$1" = post-commit ] || exit 0
+[ -f /etc/chromium/chromium.conf ] || exit 0
+grep -q "# box-flags" /etc/chromium/chromium.conf || printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=gles" # box-flags' >> /etc/chromium/chromium.conf
+exit 0
+HOOK
+chmod 755 /etc/apk/commit_hooks.d/box-chromium
+/etc/apk/commit_hooks.d/box-chromium post-commit
 
 # KWin gives its privileged Wayland interfaces (the task manager's window list, the lock screen overlay, key state, fake input) only to
 # programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
