@@ -41,7 +41,7 @@ cat > /usr/share/applications/box-chromium-game.desktop <<'DESK'
 Type=Application
 Name=Chromium (Game mode)
 Comment=Chromium straight on Box, without the desktop in between: mouse look and pointer lock work in games
-Exec=env LD_PRELOAD=/nb/libboxfs.so WAYLAND_DISPLAY=/tmp/box-wayland/wayland-0 chromium --user-data-dir=/root/.config/chromium-game --no-first-run %U
+Exec=env LD_PRELOAD=/nb/libboxfs.so WAYLAND_DISPLAY=/tmp/box-wayland/wayland-0 chromium --user-data-dir=/root/.config/chromium-game --no-first-run --start-maximized %U
 Icon=chromium
 Terminal=false
 Categories=Network;WebBrowser;Game;
