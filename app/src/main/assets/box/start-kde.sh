@@ -16,18 +16,32 @@ pkill -KILL -f "box-dbus.conf" 2>/dev/null
 pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-monitor --session" 2>/dev/null; pkill -KILL wl-copy wl-paste 2>/dev/null
 sleep 1
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
-# Chromium: its own graphics path ends in "GPU process isn't usable" here (SwiftShader asks the Vulkan loader for window-surface
-# extensions it does not get), and its sandbox needs kernel features an app does not have. Flags that were tested to give a rendered
-# page (tests/boxld/chromium-test.sh): ANGLE on Mesa's GLES, X11 backend, no sandbox. They go in Alpine's own config file, which
-# the chromium launcher reads, so plain "chromium" works; done at every start, so a Chromium installed later is covered too.
-if [ -f /etc/chromium/chromium.conf ] && ! grep -q "# box-flags" /etc/chromium/chromium.conf; then
-  printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=gles" # box-flags' >> /etc/chromium/chromium.conf
-fi
+# Chromium: as an X11 client its graphics path ends in "GPU process isn't usable" here (ANGLE's GL/GLES need GLX, which Xwayland lacks;
+# its Vulkan backend wants window-surface extensions the driver does not offer). As a Wayland client it starts, but the frames it hands
+# over as GPU buffers come out garbled (vertical streaks): Box has no GPU device node for Chromium to allocate on
+# ("drmGetDeviceFromDevId() ... No such file or directory"). Tested on the device: Wayland with ANGLE on GLES and software compositing
+# (--disable-gpu-compositing: the page goes over wl_shm) gives a clean page. The sandbox needs kernel features an app does not have.
+# The flags go in Alpine's own config file, which the chromium launcher reads, so plain "chromium" works. The line is rewritten at
+# every start and by an apk commit hook, so a Chromium installed while the desktop is
+# running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
+mkdir -p /etc/apk/commit_hooks.d
+cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
+#!/bin/sh
+# Box: Chromium's flags for this device (GPU path, X11 backend, no sandbox); see start-kde.sh
+[ "$1" = post-commit ] || exit 0
+[ -f /etc/chromium/chromium.conf ] || exit 0
+sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+exit 0
+HOOK
+chmod 755 /etc/apk/commit_hooks.d/box-chromium
+/etc/apk/commit_hooks.d/box-chromium post-commit
 
 # KWin gives its privileged Wayland interfaces (the task manager's window list, the lock screen overlay, key state, fake input) only to
 # programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
 # the taskbar showed no running apps. This turns that check off; the nested KWin only ever talks to this session's own programs.
 export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+mkdir -p /tmp/box-wayland; export XAUTHORITY=/tmp/box-wayland/Xauthority     # the Xwayland stand-in below keeps this pointing at the current cookie
 
 # Plasma needs a session bus. The default one never answers under proot (the user ids it checks differ),
 # so this one accepts anonymous logins. It only listens on a socket inside this system.
@@ -115,6 +129,9 @@ if [ -x /usr/bin/Xwayland.real ]; then
 #!/bin/sh
 # BOX_XWL
 unset LD_LIBRARY_PATH MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER VK_ICD_FILENAMES MESA_EXTENSION_OVERRIDE
+# KWin gives Xwayland a cookie file with a new random name each session (-auth <file>); X programs need it ("Authorization required").
+# A fixed name points at the current one, and XAUTHORITY is set to that name for the whole session (start-kde).
+p=; for a in "$@"; do [ "$p" = -auth ] && ln -sf "$a" /tmp/box-wayland/Xauthority; p=$a; done
 exec /usr/bin/Xwayland.real "$@"
 XWL
   chmod 755 /usr/bin/Xwayland

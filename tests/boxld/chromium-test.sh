@@ -20,8 +20,8 @@ run() { # name, env..., -- flags
 # diagnostics: what does the Vulkan loader see?
 echo "=== vulkaninfo (lvp)"; VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json vulkaninfo --summary 2>&1 | head -25 | cut -c1-160
 echo "=== vulkaninfo extensions (lvp)"; VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json vulkaninfo 2>&1 | grep -E "VK_KHR_(xcb|xlib|wayland)?_?surface" | head -5
-# a real display: Xvfb + x11 ozone (what the device has), screenshot of the root window
-Xvfb :99 -screen 0 800x600x24 >/tmp/xvfb.log 2>&1 &
+# a real display: Xvfb + x11 ozone, WITHOUT the GLX extension (Xwayland on the device has none: ANGLE says "GLX is not present"), screenshot of the root window
+Xvfb :99 -screen 0 800x600x24 -extension GLX >/tmp/xvfb.log 2>&1 &
 sleep 2; export DISPLAY=:99
 xrun() { # name, env..., -- flags
   name=$1; shift; envs=""; while [ "$1" != "--" ]; do envs="$envs $1"; shift; done; shift
@@ -34,15 +34,16 @@ xrun() { # name, env..., -- flags
   pkill -f ud-$name; sleep 1
   grep -aiE "GPU process|Vulkan|ANGLE|Extension not supported|FATAL|isn't usable|drm|EGL" /tmp/c.log | sort | uniq -c | sort -rn | head -5 | cut -c1-200
 }
-# the line Box writes into /etc/chromium/chromium.conf (start-kde.sh), then plain "chromium" with no flags of our own
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=gles" # box-flags' >> /etc/chromium/chromium.conf
+# the line Box writes into /etc/chromium/chromium.conf (start-kde.sh; it selects Wayland, which this X11 test overrides per run)
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
 xrun box-conf-only           -- 
-xrun gl-egl                  -- --use-gl=angle --use-angle=gl-egl
-xrun gl-egl-ignore-list      -- --use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist
 xrun gles                    -- --use-gl=angle --use-angle=gles
+xrun gl-egl                  -- --use-gl=angle --use-angle=gl-egl
+xrun disable-gpu             -- --disable-gpu
+xrun disable-gpu-sw-raster   -- --disable-gpu --disable-software-rasterizer
+xrun swiftshader             -- --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
+xrun swiftshader-novulkansurf -- --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --disable-vulkan-surface
 xrun vulkan-nosurface        -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
-xrun vulkan-nosurface-lvp VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json -- --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
-xrun gles-env  LIBGL_ALWAYS_SOFTWARE=1 -- --use-gl=angle --use-angle=gles
 IN
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
   timeout 1100 out/libboxld.so /bin/sh /tmp/c.sh
