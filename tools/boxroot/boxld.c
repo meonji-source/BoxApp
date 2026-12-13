@@ -39,6 +39,7 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 #define EACCES 13
 #define ENAMETOOLONG 36
 #define ENOSYS 38
+#define ENOTTY 25
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define PROT_EXEC 4
@@ -57,7 +58,7 @@ enum {
     N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
-    N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
+    N_ioctl = 29, N_ftruncate = 46, N_memfd_create = 279, N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
     N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242
 };
 
@@ -103,6 +104,7 @@ static u32 myuid;
 static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
 static int trace_all;
+static char DRM[400];                       /* BOX_DRM=<host dir>: the stand-in GPU (render node, sysfs overlay, DRM ioctls) is on */
 static int trace = -1; static char TRACE[400]; static unsigned long traced;
 static char **g_env;                        /* kept so a re-exec without BOX_* in its environment still gets them */
 
@@ -204,6 +206,7 @@ static int guest_abs(char *out, unsigned long cap, int dfd, const char *p) {
  * Relative paths are first made absolute in the guest namespace (see guest_abs), so ".." cannot leave the root no matter
  * which descriptor or cwd it is evaluated against. */
 struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; };
+static int drm_overlay(struct tp *t, const char *p);
 static void classify(struct tp *t, int dfd, const char *p) {
     t->kind = 0; t->dfd = dfd; t->path = p;
     if (!p || !p[0]) return;
@@ -214,6 +217,7 @@ static void classify(struct tp *t, int dfd, const char *p) {
         if (!r) return;
         p = t->gbuf;
     }
+    if (DRM[0] && drm_overlay(t, p)) return;
     int best = -1; unsigned bl = 0;
     for (int i = 0; i < nbinds; i++) {
         unsigned gl = binds[i].gl;
@@ -449,6 +453,99 @@ static int stat_startstack(u64 tid, unsigned long *out) {
     *out = v; return 1;
 }
 
+
+/* ---- stand-in GPU (BOX_DRM) ----
+ * Android gives an app no DRM device: Turnip talks to KGSL. Programs that look for a render node anyway (libdrm, Mesa's
+ * loader, Chromium's GPU process) then fail with ENOENT or are handed a node they cannot use. With BOX_DRM=<dir> this loader
+ * answers for one: /dev/dri/renderD128 opens, and its stat, DRM_IOCTL_VERSION and DRM_IOCTL_GET_CAP give what an msm node
+ * gives. The sysfs files libdrm reads (/sys/dev/char/226:128, /sys/class/drm, /sys/devices/platform/box-gpu) are served from
+ * <dir>, a real tree made by tools/boxroot/drmtree.sh. It works on syscalls, so it needs no LD_PRELOAD and no libc cooperation:
+ * a musl or a glibc program, static or not, sees the same thing.
+ * The node's descriptor is a memfd of one magic size. A descriptor is recognised by that (one fstat), which survives exec,
+ * dup and fork with no table to keep in step. */
+#define DRM_MAJOR 226
+#define DRM_MINOR 128
+#define DRM_MAGIC 0x42584452UL                                       /* "BXDR" bytes as the size of the memfd */
+static const char DRM_NODE[] = "/dev/dri/renderD128";
+
+static int drm_is_node(const char *p) { return p && seq(p, DRM_NODE); }
+
+static long drm_open(u64 flags) {
+    long fd = s2(N_memfd_create, (long)"box-drm", (flags & O_CLOEXEC) ? 1 : 0);
+    if (fd < 0) return fd;
+    long r = s2(N_ftruncate, fd, (long)DRM_MAGIC);
+    if (r < 0) { s1(N_close, fd); return r; }
+    return fd;
+}
+static int drm_fd_is_node(long fd) {
+    char st[128];
+    if (s2(N_fstat, fd, (long)st) != 0) return 0;
+    return (*(u32 *)(st + 16) & 0170000) == 0100000 && *(i64 *)(st + 48) == (i64)DRM_MAGIC;
+}
+/* a memfd made to look like the character device */
+static void drm_fix_stat(long fd, long r, void *st) {
+    if (r != 0 || !st || !drm_fd_is_node(fd)) return;
+    char *c = (char *)st;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
+}
+static void drm_fix_statx(long fd, long r, void *st) {
+    if (r != 0 || !st) return;
+    char *c = (char *)st;
+    if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = DRM_MAJOR; *(u32 *)(c + 132) = DRM_MINOR; *(u64 *)(c + 40) = 0;
+}
+
+/* Prefixes served from the tree. A path under one of them goes to <dir>/<rel>. */
+static const struct { const char *g; const char *rel; } drm_over[] = {
+    { "/sys/dev/char/226:128", "/dev/char/226:128" },
+    { "/sys/class/drm", "/class/drm" },
+    { "/sys/devices/platform/box-gpu", "/devices/platform/box-gpu" },
+    { "/sys/bus/platform", "/bus/platform" },
+};
+static int drm_overlay(struct tp *t, const char *p) {
+    if (!DRM[0] || p[0] != '/' || p[1] != 's') return 0;
+    for (unsigned i = 0; i < sizeof drm_over / sizeof drm_over[0]; i++) {
+        unsigned long gl = slen(drm_over[i].g);
+        if (sncmp(p, drm_over[i].g, gl) || (p[gl] && p[gl] != '/')) continue;
+        unsigned long dl = slen(DRM), rl = slen(drm_over[i].rel), pl = slen(p + gl);
+        if (dl + rl + pl + 1 > sizeof t->buf) { t->kind = -ENAMETOOLONG; return 1; }
+        memcpy(t->buf, DRM, dl); memcpy(t->buf + dl, drm_over[i].rel, rl); memcpy(t->buf + dl + rl, p + gl, pl + 1);
+        t->kind = 0; t->dfd = AT_FDCWD; t->path = t->buf;
+        return 1;
+    }
+    return 0;
+}
+
+struct drm_version { i32 major, minor, patch; u32 pad; u64 name_len; u64 name; u64 date_len; u64 date; u64 desc_len; u64 desc; };
+static void drm_str(u64 *len, u64 buf, const char *v) {               /* libdrm asks twice: lengths first, then with buffers */
+    u64 n = slen(v), room = *len; *len = n;
+    if (buf && room) { if (room < n) n = room; memcpy((void *)buf, v, n); }
+}
+static long drm_ioctl(unsigned long req, void *arg) {
+    unsigned nr = req & 0xff;
+    if (nr == 0x00 && arg) {                                         /* DRM_IOCTL_VERSION: an msm node */
+        struct drm_version *v = arg;
+        v->major = 1; v->minor = 10; v->patch = 0;
+        drm_str(&v->name_len, v->name, "msm"); drm_str(&v->date_len, v->date, "20130625"); drm_str(&v->desc_len, v->desc, "MSM Snapdragon DRM");
+        return 0;
+    }
+    if (nr == 0x0c && arg) {                                         /* DRM_IOCTL_GET_CAP */
+        u64 *c = arg; u64 v;
+        switch (c[0]) {
+        case 0x5: v = 3; break;                                      /* PRIME: import and export */
+        case 0x6: v = 1; break;                                      /* TIMESTAMP_MONOTONIC */
+        case 0x10: v = 1; break;                                     /* ADDFB2_MODIFIERS */
+        case 0x13: v = 1; break;                                     /* SYNCOBJ */
+        case 0x14: v = 1; break;                                     /* SYNCOBJ_TIMELINE */
+        default: return -EINVAL;
+        }
+        c[1] = v; return 0;
+    }
+    if (nr == 0x0d) return 0;                                        /* DRM_IOCTL_SET_CLIENT_CAP */
+    if (nr == 0x1e || nr == 0x1f) return -EINVAL;                    /* SET_MASTER/DROP_MASTER: a render node is never master */
+    return -ENOTTY;
+}
+
 /* ---- the syscall switcher ---- */
 static long h_syscall(long nr, long *a, void *ctx, long slot) {
     struct tp t; char pb[64];
@@ -461,6 +558,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             for (unsigned i = 0; same && i < sizeof pci; i++) if (q[i] != pci[i]) same = 0;
             if (same) return s4(N_openat, -100 /* AT_FDCWD */, (long)"/dev/null", a[2] & ~(long)(O_CREAT | 0x200 /* O_TRUNC */), 0);
         }
+        if (DRM[0] && drm_is_node((const char *)a[1])) return drm_open((u64)a[2]);
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
@@ -495,6 +593,12 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             long r = isx ? s5(nr, a[0], a[1], a[2], a[3], a[4]) : s4(nr, a[0], a[1], a[2], a[3]);
             if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
             return r;
+        }
+        if (DRM[0] && drm_is_node(p)) {
+            long fd = drm_open(O_CLOEXEC); if (fd < 0) return fd;
+            long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
+            if (isx) drm_fix_statx(fd, r, (void *)a[4]); else drm_fix_stat(fd, r, (void *)a[2]);
+            s1(N_close, fd); return r;
         }
         classify(&t, (int)a[0], p);
         if (t.kind < 0) return t.kind;
