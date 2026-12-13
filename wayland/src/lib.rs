@@ -584,21 +584,24 @@ impl Server {
         self.state.locked.is_some()
     }
 
-    /// Mouse movement by (dx, dy) device pixels. Locked: sent to the client as relative motion and the pointer stays put.
-    /// Otherwise it just moves the pointer.
+    /// Mouse movement by (dx, dy) device pixels. The window under the pointer always gets it as relative motion (only a program
+    /// that asked for a relative pointer object sees it). Locked: the pointer stays put. Otherwise it also moves the pointer.
+    ///
+    /// Always sending the relative motion matters for a game under the nested KWin: KWin, not the game, is Box's client, and it
+    /// does not lock Box's pointer when the game locks KWin's; with relative motion only sent while Box's pointer was locked,
+    /// the game's lock hid the cursor and no motion arrived (WASD and clicks worked, looking around did not).
     pub fn pointer_relative(&mut self, dx: f64, dy: f64) {
         let scale = self.state.scale.max(1) as f64;
-        if self.state.locked.is_none() {
-            let (x, y) = self.state.pointer_pos;
-            self.pointer_motion(x + dx / scale, y + dy / scale);
-            return;
-        }
+        let delta = (dx / scale, dy / scale);
         let (x, y) = self.state.pointer_pos;
         let focus = self.state.window_at(x, y);
         let pointer = self.state.pointer.clone();
         let utime = self.started.elapsed().as_micros() as u64;
-        let delta = (dx / scale, dy / scale);
         pointer.relative_motion(&mut self.state, focus, &RelativeMotionEvent { delta: delta.into(), delta_unaccel: delta.into(), utime });
+        if self.state.locked.is_none() {
+            self.pointer_motion(x + delta.0, y + delta.1);
+            return;
+        }
         pointer.frame(&mut self.state);
     }
 
