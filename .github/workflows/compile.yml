@@ -18,7 +18,7 @@ jobs:
         run: |
           SM=$(ls $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | head -1)
           yes | $SM --licenses >/dev/null || true
-          $SM "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          $SM "platforms;android-34" "build-tools;34.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
       - name: Compile

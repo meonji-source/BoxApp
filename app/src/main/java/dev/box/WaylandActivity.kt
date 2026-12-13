@@ -60,6 +60,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
         @JvmStatic private external fun nativeKey(handle: Long, code: Int, pressed: Boolean)
         @JvmStatic private external fun nativeRelative(handle: Long, dx: Float, dy: Float)
+        @JvmStatic private external fun nativeTouch(handle: Long, kind: Int, slot: Int, x: Float, y: Float)
+        @JvmStatic private external fun nativeTouchFrame(handle: Long)
         @JvmStatic private external fun nativeLocked(handle: Long): Boolean
         @JvmStatic private external fun nativeSetOutput(handle: Long, width: Int, height: Int, hz: Float)
 
@@ -78,7 +80,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var scaleX = 1f   // screen pixels to compositor pixels
     private var scaleY = 1f
     private var heldButtons = 0
-    private var fingerDown = false
+    private val touchSlots = sortedSetOf<Int>()   // pointer ids of the fingers (and pen tips) on the screen
     private var client: Process? = null
     private var lastBack = 0L
     private lateinit var messages: TextView
@@ -291,7 +293,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
                     say("Screen ${width}x$height, drawn by " + if (nativeRenderer(started)) "the GPU (OpenGL ES)" else "the CPU (OpenGL ES unavailable)")
             }, 700)
             heldButtons = 0
-            fingerDown = false
+            touchSlots.clear()
             val process = Guest.process(this, command, listOf("--kill-on-exit"),
                 listOf(
     "XDG_RUNTIME_DIR=$RUNTIME_DIR",
@@ -587,8 +589,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private fun releaseAll() {
         if (compositor == 0L) return
         syncButtons(0)
-        if (fingerDown) nativeButton(compositor, 0x110, false)
-        fingerDown = false
+        for (slot in touchSlots.toList()) nativeTouch(compositor, 2, slot, 0f, 0f)
+        touchSlots.clear()
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
@@ -608,11 +610,50 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         pointerTo(e)
         if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
             syncButtons(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState)
-        } else when (e.actionMasked) {   // finger or pen: a left-click that follows it
-            MotionEvent.ACTION_DOWN -> { nativeButton(compositor, 0x110, true); fingerDown = true }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (fingerDown) nativeButton(compositor, 0x110, false); fingerDown = false }
-        }
+        } else touchTo(e)   // finger or pen: real touch points, not a left-click that follows one
         return true
+    }
+
+    /**
+     * Fingers and pen tips are sent as wl_touch points, so the desktop sees a real touchscreen: taps, drags of
+     * windows and (through KWin) multi-finger gestures in apps. Every point keeps its slot — Android's pointer id —
+     * until it lifts, so a pinch arrives as two points and not as two clicks.
+     */
+    private fun touchTo(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val slot = e.getPointerId(0)
+                touchSlots.add(slot)
+                nativeTouch(compositor, 0, slot, e.getX(0) * scaleX, e.getY(0) * scaleY)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = e.actionIndex
+                val slot = e.getPointerId(i)
+                touchSlots.add(slot)
+                nativeTouch(compositor, 0, slot, e.getX(i) * scaleX, e.getY(i) * scaleY)
+            }
+            MotionEvent.ACTION_MOVE ->
+                for (i in 0 until e.pointerCount) {
+                    val slot = e.getPointerId(i)
+                    nativeTouch(compositor, 1, slot, e.getX(i) * scaleX, e.getY(i) * scaleY)
+                }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val slot = e.getPointerId(e.actionIndex)
+                touchSlots.remove(slot)
+                nativeTouch(compositor, 2, slot, 0f, 0f)
+            }
+            MotionEvent.ACTION_UP -> {
+                for (slot in touchSlots.toList()) nativeTouch(compositor, 2, slot, 0f, 0f)
+                touchSlots.clear()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                nativeTouch(compositor, 3, 0, 0f, 0f)
+                touchSlots.clear()
+            }
+        }
+        // One wl_touch frame closes this sample: every point that moved in it has been sent, and the
+        // client sees them together instead of one point at a time.
+        nativeTouchFrame(compositor)
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {

@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "dev.box"
     compileSdk = 34
-    ndkVersion = "26.1.10909125"
+    ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "dev.box"; minSdk = 26; targetSdk = 28; versionCode = 1; versionName = "0.1"
         ndk { abiFilters += "arm64-v8a" }

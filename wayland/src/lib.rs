@@ -4,10 +4,11 @@
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::{
     delegate_compositor, delegate_presentation, delegate_data_device, delegate_output, delegate_cursor_shape, delegate_pointer_constraints, delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
-    backend::input::{Axis, ButtonState, KeyState},
+    backend::input::{Axis, ButtonState, KeyState, TouchSlot},
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
         pointer::{CursorIcon, AxisFrame, ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, PointerHandle, RelativeMotionEvent},
+        touch::{DownEvent as TouchDownEvent, MotionEvent as TouchMotionEvent, TouchHandle, UpEvent as TouchUpEvent},
         Seat, SeatHandler, SeatState,
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -238,6 +239,11 @@ struct State {
     seat_state: SeatState<State>,
     seat: Seat<State>,
     pointer: PointerHandle<State>,
+    touch: TouchHandle<State>,
+    /// Each touch point that is down: the surface it went down on and that surface's origin on the screen.
+    /// wl_touch positions are surface-local, so a point keeps measuring against the origin recorded at its
+    /// down, even when it slides off the surface it started on.
+    touch_points: HashMap<u32, (WlSurface, f64, f64)>,
     windows: Vec<Window>,
     frame_callbacks: Vec<wl_callback::WlCallback>,
     size: (usize, usize),
@@ -322,6 +328,8 @@ impl Server {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "box-seat");
         let pointer = seat.add_pointer();
+        // Fingers are real touch points: the seat offers wl_touch next to pointer and keyboard.
+        let touch = seat.add_touch();
         // The keymap is compiled here, so the keyboard layout files must be readable by this process
         // (point XKB_CONFIG_ROOT at the installed system's /usr/share/X11/xkb before calling).
         seat.add_keyboard(XkbConfig::default(), 400, 30)
@@ -354,6 +362,8 @@ impl Server {
             seat_state,
             seat,
             pointer,
+            touch,
+            touch_points: HashMap::new(),
             windows: Vec::new(),
             frame_callbacks: Vec::new(),
             size: (width, height),
@@ -637,6 +647,76 @@ impl Server {
         let pointer = self.state.pointer.clone();
         pointer.axis(&mut self.state, frame);
         pointer.frame(&mut self.state);
+    }
+
+    /// A finger (or pen tip) touched the screen at (x, y) in screen pixels; `slot` identifies the point until
+    /// it lifts (Android's pointer id). Like a pointer press it dismisses grabbed popups when it lands outside
+    /// one and gives keyboard focus to the window under it; the point then keeps that window even when it slides off.
+    pub fn touch_down(&mut self, x: f64, y: f64, slot: u32) {
+        let hit = self.state.window_at(x, y);
+        if let Some((surface, _)) = &hit {
+            if !self.state.in_popup(surface) {
+                self.state.dismiss_popups();
+            }
+            if let Some(keyboard) = self.state.seat.get_keyboard() {
+                let target = self.state.toplevel_of(surface);
+                keyboard.set_focus(&mut self.state, Some(target), SERIAL_COUNTER.next_serial());
+            }
+        }
+        let focus = hit.as_ref().map(|(surface, origin)| (surface.clone(), origin.clone()));
+        if let Some((surface, origin)) = &hit {
+            self.state.touch_points.insert(slot, (surface.clone(), origin.x, origin.y));
+        }
+        // The location is global; smithay subtracts the focus origin recorded here to get the surface-local
+        // position the client sees.
+        let local = match self.state.touch_points.get(&slot) {
+            Some((_, ox, oy)) => (x - ox, y - oy),
+            None => (x, y),
+        };
+        let touch = self.state.touch.clone();
+        let time = self.time();
+        touch.down(&mut self.state, focus, &TouchDownEvent { slot: TouchSlot::from(Some(slot)), location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+        log(&format!("touch down s{slot} ({x:.0},{y:.0})->({:.0},{:.0}) hit={} pts={}", local.0, local.1, hit.is_some(), self.state.touch_points.len()));
+    }
+
+    /// A touch point moved to (x, y) in screen pixels. Smithay keeps the surface and origin it went down on, so
+    /// the position stays relative to that surface (a point may leave it; the protocol allows that).
+    pub fn touch_motion(&mut self, x: f64, y: f64, slot: u32) {
+        let focus = self.state.touch_points.get(&slot).map(|(surface, ox, oy)| (surface.clone(), (*ox, *oy).into()));
+        let touch = self.state.touch.clone();
+        let time = self.time();
+        touch.motion(&mut self.state, focus, &TouchMotionEvent { slot: TouchSlot::from(Some(slot)), location: (x, y).into(), time });
+        let mut d = String::new();
+        for (other, (_, ox, oy)) in self.state.touch_points.iter() {
+            if other != &slot {
+                let dist = ((x - ox).powi(2) + (y - oy).powi(2)).sqrt();
+                d.push_str(&format!(" d{other}={dist:.0}"));
+            }
+        }
+        log(&format!("touch m s{slot} ({x:.0},{y:.0}) pts={}{}", self.state.touch_points.len(), d));
+    }
+
+    /// A touch point lifted.
+    pub fn touch_up(&mut self, slot: u32) {
+        self.state.touch_points.remove(&slot);
+        let touch = self.state.touch.clone();
+        let time = self.time();
+        touch.up(&mut self.state, &TouchUpEvent { slot: TouchSlot::from(Some(slot)), serial: SERIAL_COUNTER.next_serial(), time });
+        log(&format!("touch up s{slot}"));
+    }
+
+    /// Every touch point was cancelled at once (the gestures were taken over, e.g. by the system UI).
+    pub fn touch_cancel(&mut self) {
+        self.state.touch_points.clear();
+        let touch = self.state.touch.clone();
+        touch.cancel(&mut self.state);
+        log("touch cancel");
+    }
+
+    /// Ends the current batch of touch events (one per screen frame, after all the points that moved in it).
+    pub fn touch_frame(&mut self) {
+        let touch = self.state.touch.clone();
+        touch.frame(&mut self.state);
     }
 
     /// `code` is a Linux evdev key code (KEY_A = 30), as reported by Android's KeyEvent.getScanCode().
