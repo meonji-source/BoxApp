@@ -31,7 +31,8 @@ Not done or not tested:
 - [ ] Firefox: hardware video decoding (no VA-API) is off, and widget frames used to be copied through wl_shm (fullscreen WebGL about 27 fps) because GfxInfo blocklists DMABUF surface export on every Mesa driver as a "broken driver"; the launcher now spoofs the GL version to one without the word "Mesa" (`MOZ_GFX_SPOOF_GL_VERSION`), so the blocklist misses and frames are exported as dma-bufs
 - [ ] vel.gg/bsz (Kino der Toten) loads but stays at the intro: the game's own asset gate takes minutes and the pointer lock has not been confirmed to reach the game
 - [ ] KDE's own Display page shows one fixed resolution (a nested KWin has a single mode); choosing one needs the Display (Box) tool or a patched KWin
-- [ ] Touch gestures and the on-screen keyboard
+- [x] Touch: fingers and the pen tip are real touch points (`wl_touch`): taps, swipe-scrolling and pinch-to-zoom work in apps. Dragging a window by its title bar worked after a session restart but not always before one; this needs more testing
+- [ ] On-screen keyboard
 - [ ] Ending all guest processes when the app exits (proot's `--kill-on-exit` has no equivalent yet)
 
 ## Build and install the app
@@ -101,8 +102,8 @@ the line at the top shows what Android delivered.
 **Flower** also needs `xkeyboard-config`, which **Install demo programs** includes. Box builds its own proot (`tools/proot`) because the stock arm64 build cannot check guest paths with `faccessat2`, which libxkbcommon uses.
 
 **Mouse and keyboard:** a Bluetooth or USB mouse and keyboard control the program (pointer, left/middle/right
-buttons, wheel, all keys with Shift/Ctrl/Alt). A finger acts as a left-click. Back, Home, volume and power keys stay
-with Android. On-screen keyboard text and real multi-touch are not done yet.
+buttons, wheel, all keys with Shift/Ctrl/Alt). Fingers and the pen tip are sent as real touch points. Back, Home, volume and power keys stay
+with Android. On-screen keyboard text is not done yet.
 
 Works only with software-drawn (`wl_shm`) windows, at half the screen resolution, with the orientation locked.
 Leaving the screen stops the program. There is no popup menu, on-screen keyboard text or GPU support yet.
@@ -110,9 +111,10 @@ Leaving the screen stops the program. There is no popup menu, on-screen keyboard
 Plan:
 - [x] 1. A software-drawn window on screen (**Moving shapes** and **Flower** both work on the Xiaomi Pad 8)
 - [x] 2a. Mouse and keyboard (work on the Xiaomi Pad 8 with its keyboard case and a Bluetooth mouse)
-- [ ] 2b. Touch gestures and the on-screen keyboard
+- [x] 2b. Touch: real touch points, with taps, scrolling and pinch-to-zoom (dragging a window by its title bar needs more testing)
+- [ ] 2c. The on-screen keyboard
 - [x] 3. Turnip built with Wayland support, GPU-drawn windows. Vulkan (`vkcube`) and OpenGL through Zink (`weston-simple-egl`) both work on the device. The compositor draws with OpenGL ES at the screen's full resolution (output scale 2, CPU fallback if OpenGL fails). Client frames still arrive through shared memory, not zero-copy. OpenGL needs the `mesa-zink-musl-aarch64.tar.gz` add-on (our Mesa 25.1.9 with a small EGL patch, see `tools/mesa/`) added in step 2.
-- [x] 4. A lightweight desktop session (labwc with a foot terminal, run as one full-screen window; drawn in software, so expect it to be slower than the GPU demos. Works with an external mouse and keyboard; touch is step 2b)
+- [x] 4. A lightweight desktop session (labwc with a foot terminal, run as one full-screen window; drawn in software, so expect it to be slower than the GPU demos. Works with an external mouse and keyboard; touch is step 2b, done)
 
 The plan allows adapting code from [Local Desktop](https://github.com/localdesktop/localdesktop) (GPL-3.0). None has
 been copied so far. Once any is, anything distributed must be under the GPL.
