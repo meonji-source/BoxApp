@@ -16,11 +16,11 @@ pkill -KILL -f "box-dbus.conf" 2>/dev/null
 pkill -KILL -f "/usr/local/bin/box-clipboard" 2>/dev/null; pkill -KILL -f "dbus-monitor --session" 2>/dev/null; pkill -KILL wl-copy wl-paste 2>/dev/null
 sleep 1
 rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
-# Chromium: its own graphics path ends in "GPU process isn't usable" here: ANGLE's GL and GLES backends need GLX (Xwayland has none) and
-# SwiftShader asks the Vulkan loader for window-surface extensions it does not get; the sandbox needs kernel features an app does not have.
-# Flags that were tested to give a rendered page on an X server without GLX (tests/boxld/chromium-test.sh): ANGLE on Vulkan without a
-# Vulkan window surface, X11 backend, no sandbox. They go in Alpine's own config file, which the chromium launcher reads, so plain
-# "chromium" works. The line is rewritten at every start and by an apk commit hook, so a Chromium installed while the desktop is
+# Chromium: its own graphics path ends in "GPU process isn't usable" here: ANGLE's GL and GLES backends need GLX (Xwayland has none),
+# its Vulkan backend wants the VK_KHR_xcb_surface extension the driver lacks, and SwiftShader the same; the sandbox needs kernel features
+# an app does not have. Measured: ANGLE's GL backend over EGL (gl-egl) renders on an X server without GLX (tests/boxld/chromium-test.sh)
+# and started on the device. Flags: gl-egl, X11 backend, no sandbox. They go in Alpine's own config file, which the chromium launcher
+# reads, so plain "chromium" works. The line is rewritten at every start and by an apk commit hook, so a Chromium installed while the desktop is
 # running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
 mkdir -p /etc/apk/commit_hooks.d
 cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
@@ -29,7 +29,7 @@ cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
 [ "$1" = post-commit ] || exit 0
 [ -f /etc/chromium/chromium.conf ] || exit 0
 sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface" # box-flags' >> /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=gl-egl" # box-flags' >> /etc/chromium/chromium.conf
 exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
