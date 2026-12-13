@@ -289,11 +289,11 @@ jobs:
         run: |
           SM=$(ls $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | head -1)
           yes | $SM --licenses >/dev/null || true
-          $SM "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          $SM "platforms;android-34" "build-tools;34.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
       - name: Build the Wayland compositor (and libxkbcommon, which it links statically)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq meson ninja-build bison
-          TOOLS=$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin
+          TOOLS=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin
           git clone -q --depth 1 --branch xkbcommon-1.7.0 https://github.com/xkbcommon/libxkbcommon /tmp/xkb
           cat > /tmp/android.ini <<INI
           [binaries]
