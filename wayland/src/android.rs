@@ -76,6 +76,10 @@ enum Input {
     Axis(f64, f64),
     Key(u32, bool),
     Relative(f64, f64),
+    /// A touch point: kind 0 = down, 1 = motion, 2 = up, 3 = cancel; the slot is Android's pointer id, kept until the point lifts.
+    Touch(u32, u32, f64, f64),
+    /// Ends the current batch of touch events (sent once per screen frame, after every point that moved in it).
+    TouchFrame,
     /// New resolution (real pixels) and refresh rate (millihertz).
     Output(usize, usize, i32),
 }
@@ -100,6 +104,13 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) -> Option<i32> {
             Input::Axis(dx, dy) => server.pointer_axis(dx, dy),
             Input::Key(code, pressed) => server.key(code, pressed),
             Input::Relative(dx, dy) => server.pointer_relative(dx, dy),
+            Input::Touch(kind, slot, x, y) => match kind {
+                0 => server.touch_down(x, y, slot),
+                1 => server.touch_motion(x, y, slot),
+                2 => server.touch_up(slot),
+                _ => server.touch_cancel(),
+            },
+            Input::TouchFrame => server.touch_frame(),
             Input::Output(w, h, mhz) => {
                 server.set_output(w, h, mhz);
                 refresh = Some(mhz);
@@ -275,6 +286,18 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeKey<'local>(_env: JNIE
 #[no_mangle]
 pub extern "system" fn Java_dev_box_WaylandActivity_nativeRelative<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
     send(handle, Input::Relative(dx as f64, dy as f64));
+}
+
+/// A touch point: `kind` 0 = down, 1 = motion, 2 = up, 3 = cancel (all points); `slot` is Android's pointer id.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeTouch<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, kind: jint, slot: jint, x: f32, y: f32) {
+    send(handle, Input::Touch(kind as u32, slot as u32, x as f64, y as f64));
+}
+
+/// Ends the current batch of touch events; sent once per screen frame, after every point that moved in it.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeTouchFrame<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
+    send(handle, Input::TouchFrame);
 }
 
 /// Whether a client has locked the pointer (the UI then captures the mouse and sends relative motion).
