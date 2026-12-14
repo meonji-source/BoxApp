@@ -48,3 +48,23 @@ IN
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
   timeout 1100 out/libboxld.so /bin/sh /tmp/c.sh
 echo "exit $?"
+# The same Chromium with boxld's stand-in GPU (BOX_DRM): does it find a render node now, and what does its GPU process say?
+sh tools/boxroot/drmtree.sh "$R/tmp/drmtree"
+cat > "$R/tmp/d.sh" <<'IN'
+export HOME=/root XDG_RUNTIME_DIR=/tmp/rt; mkdir -p /tmp/rt; chmod 700 /tmp/rt
+Xvfb :98 -screen 0 800x600x24 -extension GLX >/tmp/xvfb2.log 2>&1 &
+sleep 2; export DISPLAY=:98
+for v in "x11-gles --ozone-platform=x11 --use-gl=angle --use-angle=gles" "x11-default --ozone-platform=x11" "headless-default --headless=new"; do
+  set -- $v; name=$1; shift
+  echo "=== BOX_DRM $name: $*"
+  timeout 60 chromium --no-sandbox --user-data-dir=/tmp/ud2-$name --enable-logging=stderr --v=0 "$@" 'data:text/html,<body style="background:red">' >/tmp/d.log 2>&1 &
+  CP=$!; sleep 15
+  echo "alive: $(kill -0 $CP 2>/dev/null && echo yes || echo NO)"
+  pkill -f ud2-$name; sleep 1
+  grep -aiE "drm|render node|GPU process|isn.t usable|gbm|zink|pdev" /tmp/d.log | sort | uniq -c | sort -rn | head -8 | cut -c1-220
+done
+IN
+echo "##### with BOX_DRM"
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root BOX_DRM="$R/tmp/drmtree" \
+  timeout 400 out/libboxld.so /bin/sh /tmp/d.sh
+echo "exit $?"
