@@ -19,7 +19,34 @@ object Guest {
         "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root",
         "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}") +
         // Debugging aid, off by default: create files/box-trace to log failed path calls and execs to /tmp/boxld-trace.txt in the guest.
-        (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList())
+        (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList()) +
+        // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM), off by default: create files/box-drm to turn it on.
+        (drmTree(c)?.let { listOf("BOX_DRM=${it.path}") } ?: emptyList())
+
+    /**
+     * The sysfs tree boxld serves for its stand-in render node (same content as tools/boxroot/drmtree.sh), made fresh each start.
+     * Only when files/box-drm exists; null otherwise, or if it cannot be written.
+     */
+    private fun drmTree(c: Context): File? {
+        if (!File(c.filesDir, "box-drm").exists()) return null
+        val d = File(c.filesDir, "drmtree")
+        return runCatching {
+            d.deleteRecursively()
+            val g = File(d, "devices/platform/box-gpu"); val n = File(g, "drm/renderD128")
+            listOf(n, File(d, "bus/platform"), File(d, "class/drm"), File(d, "dev/char"), File(d, "dri")).forEach { it.mkdirs() }
+            File(g, "uevent").writeText("DRIVER=msm\nOF_NAME=box-gpu\nOF_FULLNAME=/box-gpu\nOF_COMPATIBLE_0=qcom,adreno\nOF_COMPATIBLE_N=1\nMODALIAS=of:Nbox-gpuT(null)Cqcom,adreno\n")
+            File(n, "dev").writeText("226:128\n")
+            File(n, "uevent").writeText("MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\n")
+            File(d, "dri/renderD128").writeText("")
+            fun link(at: File, to: String) = java.nio.file.Files.createSymbolicLink(at.toPath(), java.nio.file.Paths.get(to))
+            link(File(g, "subsystem"), "../../../bus/platform")
+            link(File(n, "subsystem"), "../../../../../class/drm")
+            link(File(n, "device"), "../..")
+            link(File(d, "class/drm/renderD128"), "../../devices/platform/box-gpu/drm/renderD128")
+            link(File(d, "dev/char/226:128"), "../../devices/platform/box-gpu/drm/renderD128")
+            d
+        }.getOrNull()
+    }
 
     /**
      * Small files a desktop needs and the Alpine image lacks. Idempotent and cheap; runs before every start,
