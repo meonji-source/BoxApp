@@ -483,17 +483,21 @@ static int drm_fd_is_node(long fd) {
     if (s2(N_fstat, fd, (long)st) != 0) return 0;
     return (*(u32 *)(st + 16) & 0170000) == 0100000 && *(i64 *)(st + 48) == (i64)DRM_MAGIC;
 }
+/* Experiment (<BOX_DRM>/fd-rdev0 exists): a stat through the open descriptor says device 0:0. Mesa's Zink matches the node it is handed to one
+ * of the Vulkan GPUs by device number; Turnip on KGSL has no DRM identity, so for 226:128 nothing matches ("ZINK: failed to choose pdev") and
+ * EGL fails. 0 means "no particular device": Zink takes the first GPU. Lookups by path (KWin, Chromium, libdrm's device list) stay 226:128. */
+static int drm_fd0;
 /* a memfd made to look like the character device */
-static void drm_fix_stat(long fd, long r, void *st) {
+static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
     char *c = (char *)st;
-    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = (byfd && drm_fd0) ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
 }
-static void drm_fix_statx(long fd, long r, void *st) {
+static void drm_fix_statx(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st) return;
     char *c = (char *)st;
     if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
-    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = DRM_MAJOR; *(u32 *)(c + 132) = DRM_MINOR; *(u64 *)(c + 40) = 0;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = (byfd && drm_fd0) ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = (byfd && drm_fd0) ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
 }
 
 /* Prefixes served from the tree. A path under one of them goes to <dir>/<rel>. */
@@ -595,14 +599,14 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         long flags = isx ? a[2] : a[3];
         if (!p || !p[0]) {                                           /* AT_EMPTY_PATH on a descriptor: no path to translate */
             long r = isx ? s5(nr, a[0], a[1], a[2], a[3], a[4]) : s4(nr, a[0], a[1], a[2], a[3]);
-            if (DRM[0]) { if (isx) drm_fix_statx(a[0], r, (void *)a[4]); else drm_fix_stat(a[0], r, (void *)a[2]); }
+            if (DRM[0]) { if (isx) drm_fix_statx(a[0], r, (void *)a[4], 1); else drm_fix_stat(a[0], r, (void *)a[2], 1); }
             if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
             return r;
         }
         if (DRM[0] && drm_is_node(p)) {
             long fd = drm_open(O_CLOEXEC); if (fd < 0) return fd;
             long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
-            if (isx) drm_fix_statx(fd, r, (void *)a[4]); else drm_fix_stat(fd, r, (void *)a[2]);
+            if (isx) drm_fix_statx(fd, r, (void *)a[4], 0); else drm_fix_stat(fd, r, (void *)a[2], 0);
             s1(N_close, fd); return r;
         }
         classify(&t, (int)a[0], p);
@@ -619,7 +623,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
         return r;
     }
-    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1], 1); fix_stat(r, (void *)a[1]); return r; }
     case N_ioctl:                                                    /* only DRM requests (type 'd') are trapped, and only when BOX_DRM is on */
         if (DRM[0] && drm_fd_is_node(a[0])) return drm_ioctl((unsigned long)a[1], (void *)a[2]);
         return s3(nr, a[0], a[1], a[2]);
@@ -1140,6 +1144,10 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_NO_GPU=", 11) == 0) nogpu = 1;
     }
     if (nogpu) DRM[0] = 0;
+    if (DRM[0]) {                                                    /* the experiment's marker file in the tree */
+        char m[420]; unsigned long dl = slen(DRM);
+        if (dl + 10 < sizeof m) { memcpy(m, DRM, dl); memcpy(m + dl, "/fd-rdev0", 10); drm_fd0 = s3(N_faccessat, AT_FDCWD, (long)m, 0) == 0; }
+    }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;
