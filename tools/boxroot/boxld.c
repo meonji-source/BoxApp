@@ -502,9 +502,10 @@ static const struct { const char *g; const char *rel; } drm_over[] = {
     { "/sys/class/drm", "/class/drm" },
     { "/sys/devices/platform/box-gpu", "/devices/platform/box-gpu" },
     { "/sys/bus/platform", "/bus/platform" },
+    { "/dev/dri", "/dri" },                                          /* the directory libdrm lists to find the node; the node itself is answered above, this only has to name it */
 };
 static int drm_overlay(struct tp *t, const char *p) {
-    if (!DRM[0] || p[0] != '/' || p[1] != 's') return 0;
+    if (!DRM[0] || p[0] != '/' || (p[1] != 's' && p[1] != 'd')) return 0;
     for (unsigned i = 0; i < sizeof drm_over / sizeof drm_over[0]; i++) {
         unsigned long gl = slen(drm_over[i].g);
         if (sncmp(p, drm_over[i].g, gl) || (p[gl] && p[gl] != '/')) continue;
