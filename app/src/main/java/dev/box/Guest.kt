@@ -20,15 +20,15 @@ object Guest {
         "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}") +
         // Debugging aid, off by default: create files/box-trace to log failed path calls and execs to /tmp/boxld-trace.txt in the guest.
         (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList()) +
-        // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM), off by default: create files/box-drm to turn it on.
+        // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM), off by default: create ~/.box-drm in the guest (touch ~/.box-drm) and restart the session to turn it on.
         (drmTree(c)?.let { listOf("BOX_DRM=${it.path}") } ?: emptyList())
 
     /**
      * The sysfs tree boxld serves for its stand-in render node (same content as tools/boxroot/drmtree.sh), made fresh each start.
-     * Only when files/box-drm exists; null otherwise, or if it cannot be written.
+     * Only when ~/.box-drm exists in the guest; null otherwise, or if it cannot be written.
      */
     private fun drmTree(c: Context): File? {
-        if (!File(c.filesDir, "box-drm").exists()) return null
+        if (!File(rootfs(c), "root/.box-drm").exists()) return null
         val d = File(c.filesDir, "drmtree")
         return runCatching {
             d.deleteRecursively()
