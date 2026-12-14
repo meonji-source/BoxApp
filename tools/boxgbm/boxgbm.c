@@ -49,14 +49,26 @@ static void on_fd(void *d, struct box_buffers_v1 *b, struct wl_buffer *buf, int3
 }
 static const struct box_buffers_v1_listener bb_l = { on_stride, on_fd };
 
+/* Where Box's buffers come from. A program under KWin talks to KWin, which does not offer box_buffers_v1: only Box does. Without this the
+ * program fell back to the driver's own allocation ("it will not be shown") the moment it believed it had a GPU, which is what a window that
+ * never appears, or a stale one, looks like. The allocation only needs a connection to Box, not to the compositor the program draws on:
+ * the dma-buf comes back as a file descriptor either way. */
+static int box_offers(struct wl_display *d) {
+    struct wl_registry *r = wl_display_get_registry(d);
+    wl_registry_add_listener(r, &reg_l, NULL);
+    wl_display_roundtrip(d);
+    return boxbuf != NULL;
+}
 static int connect_box(void) {
     if (boxbuf) return 1;
-    if (!display) display = wl_display_connect(NULL);   /* WAYLAND_DISPLAY is the compositor KWin runs in */
-    if (!display) return 0;
-    struct wl_registry *r = wl_display_get_registry(display);
-    wl_registry_add_listener(r, &reg_l, NULL);
-    wl_display_roundtrip(display);
-    if (!boxbuf) { fprintf(stderr, "boxgbm: the compositor offers no box_buffers_v1\n"); return 0; }
+    if (!display) display = wl_display_connect(NULL);   /* WAYLAND_DISPLAY: Box itself when the program runs on Box's socket */
+    if (display && !box_offers(display)) {              /* KWin's socket: ask Box directly */
+        const char *host = getenv("BOX_HOST_SOCKET");
+        wl_display_disconnect(display);
+        display = wl_display_connect(host && *host ? host : "/tmp/box-wayland/wayland-0");
+        if (display) box_offers(display);
+    }
+    if (!boxbuf) { fprintf(stderr, "boxgbm: no box_buffers_v1 from the program's compositor or from Box\n"); return 0; }
     box_buffers_v1_add_listener(boxbuf, &bb_l, NULL);
     return 1;
 }
