@@ -20,15 +20,15 @@ object Guest {
         "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}") +
         // Debugging aid, off by default: create files/box-trace to log failed path calls and execs to /tmp/boxld-trace.txt in the guest.
         (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList()) +
-        // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM), off by default: create ~/.box-drm in the guest (touch ~/.box-drm) and restart the session to turn it on.
+        // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM): on unless ~/.box-no-drm exists in the guest.
         (drmTree(c)?.let { listOf("BOX_DRM=${it.path}") } ?: emptyList())
 
     /**
      * The sysfs tree boxld serves for its stand-in render node (same content as tools/boxroot/drmtree.sh), made fresh each start.
-     * Only when ~/.box-drm exists in the guest; null otherwise, or if it cannot be written.
+     * Unless ~/.box-no-drm exists in the guest; null then, or if it cannot be written.
      */
     private fun drmTree(c: Context): File? {
-        if (!File(rootfs(c), "root/.box-drm").exists()) return null
+        if (File(rootfs(c), "root/.box-no-drm").exists()) return null
         val d = File(c.filesDir, "drmtree")
         return runCatching {
             d.deleteRecursively()
@@ -38,7 +38,7 @@ object Guest {
             File(n, "dev").writeText("226:128\n")
             File(n, "uevent").writeText("MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\n")
             File(d, "dri/renderD128").writeText("")
-            if (File(rootfs(c), "root/.box-drm-fdrdev0").exists()) File(d, "fd-rdev0").writeText("")   // experiment, see boxld.c (drm_fd0)
+            File(d, "fd-rdev0").writeText("")   // a stat through the node's descriptor says 0:0: see boxld.c (drm_fd0), Zink cannot match 226:128 to Turnip
             fun link(at: File, to: String) = java.nio.file.Files.createSymbolicLink(at.toPath(), java.nio.file.Paths.get(to))
             link(File(g, "subsystem"), "../../../bus/platform")
             link(File(n, "subsystem"), "../../../../../class/drm")

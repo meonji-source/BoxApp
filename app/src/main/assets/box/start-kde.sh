@@ -21,6 +21,8 @@ rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
 # over as GPU buffers come out garbled (vertical streaks): Box has no GPU device node for Chromium to allocate on
 # ("drmGetDeviceFromDevId() ... No such file or directory"). Tested on the device: Wayland with ANGLE on GLES and software compositing
 # (--disable-gpu-compositing: the page goes over wl_shm) gives a clean page. The sandbox needs kernel features an app does not have.
+# With the stand-in render node (the default; see below) Chromium gets a GPU the usual way and its GPU compositing stays on (chrome://gpu:
+# Compositing: Hardware accelerated); the flag is only added when there is no node (~/.box-no-drm). The conf line tests at each Chromium start.
 # The flags go in Alpine's own config file, which the chromium launcher reads, so plain "chromium" works. The line is rewritten at
 # every start and by an apk commit hook, so a Chromium installed while the desktop is
 # running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
@@ -31,7 +33,7 @@ cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
 [ "$1" = post-commit ] || exit 0
 [ -f /etc/chromium/chromium.conf ] || exit 0
 sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles"; [ -e /dev/dri/renderD128 ] || CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
 exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
@@ -138,13 +140,11 @@ XWL
 fi
 # Xwayland draws with the CPU: its GPU path (glamor) needs a GBM device and crashed it over and over ("crashed 4 times").
 export XWAYLAND_NO_GLAMOR=1
-# Experiment, off by default (touch ~/.box-drm-node, with ~/.box-drm): libboxgbm's fake GPU becomes boxld's stand-in render node instead of /dev/null,
-# so KWin advertises 226:128 (a number programs can look up) and Chromium finds a GPU through it. The desktop then glitches (window drag leaves
-# trails), which is what this switch is for finding; KWin's own GPU/GL logging goes to /tmp/kwin.log meanwhile.
-if [ -e /dev/dri/renderD128 ] && [ -e "$HOME/.box-drm-node" ]; then
-  export BOX_RENDER_NODE=/dev/dri/renderD128
-  export QT_LOGGING_RULES="kwin_*.debug=true;qt.qpa.*=false;kf.*=false"
-fi
+# With boxld's stand-in render node (BOX_DRM; Guest.kt, off with ~/.box-no-drm) libboxgbm's fake GPU is that node instead of /dev/null, so KWin
+# advertises 226:128, a device number programs can look up (Chromium asked about /dev/null's 1:3 and found no GPU). The node has to be a whole
+# stand-in for this to be safe: a stat through its descriptor says 0:0 so Zink does not try to match it to a GPU it cannot match (that failure,
+# "ZINK: failed to choose pdev" then "failed to create dri2 screen", left plasmashell with no wallpaper and no panel).
+[ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=/dev/dri/renderD128
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then
