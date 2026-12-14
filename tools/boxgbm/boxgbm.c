@@ -156,6 +156,24 @@ static struct fake *new_fake(void) {
     pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
     return f;
 }
+/* KWin asks its EGL device for the DRM node it draws on (EGL_EXT_device_drm_render_node) and tells its clients that device in the dmabuf
+ * feedback. Zink on Turnip (KGSL) has no DRM device, so Mesa answers with nothing and KWin advertises no usable GPU ("Failed to open drm
+ * node"; Chromium then finds none). With BOX_RENDER_NODE set (boxld's stand-in node), an empty answer becomes that node. Both the call
+ * by name and the one through eglGetProcAddress are covered. Without BOX_RENDER_NODE nothing changes. */
+#define EGL_DRM_DEVICE_FILE_EXT 0x3233
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+const char *eglQueryDeviceStringEXT(void *dev, int name) {
+    const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
+    const char *r = real ? real(dev, name) : 0;
+    const char *node = getenv("BOX_RENDER_NODE");
+    if ((!r || !*r) && node && *node && (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT)) return node;
+    return r;
+}
+void (*eglGetProcAddress(const char *name))(void) {
+    void (*(*real)(const char *))(void) = dlsym(RTLD_NEXT, "eglGetProcAddress");
+    if (name && !strcmp(name, "eglQueryDeviceStringEXT")) return (void (*)(void))eglQueryDeviceStringEXT;
+    return real ? real(name) : 0;
+}
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
     int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
