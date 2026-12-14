@@ -20,6 +20,9 @@ int main(void) {
     CHECK(v && !strcmp(v->name, "msm"), "drmGetVersion: %s", v ? v->name : "(none)");
     uint64_t cap = 0;
     CHECK(fd >= 0 && drmGetCap(fd, DRM_CAP_PRIME, &cap) == 0 && (cap & 3) == 3, "DRM_CAP_PRIME = %llu", (unsigned long long)cap);
+    drm_magic_t magic = 0;
+    CHECK(fd >= 0 && drmGetMagic(fd, &magic) == 0 && magic != 0, "drmGetMagic gives a token (%u)", magic);
+    CHECK(fd >= 0 && drmAuthMagic(fd, magic) == 0, "drmAuthMagic accepts it");
     drmDevicePtr dev = 0;
     int r = drmGetDeviceFromDevId(makedev(226, 128), 0, &dev);
     CHECK(r == 0 && dev && (dev->available_nodes & (1 << DRM_NODE_RENDER)), "drmGetDeviceFromDevId(226:128) = %d, render node %s", r, dev && dev->nodes ? dev->nodes[DRM_NODE_RENDER] : "-");

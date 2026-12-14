@@ -544,6 +544,8 @@ static long drm_ioctl(unsigned long req, void *arg) {
         c[1] = v; return 0;
     }
     if (nr == 0x0d) return 0;                                        /* DRM_IOCTL_SET_CLIENT_CAP */
+    if (nr == 0x02 && arg) { static u32 magic; *(u32 *)arg = ++magic + 41; return 0; }   /* DRM_IOCTL_GET_MAGIC: Mesa's Wayland EGL asks for a token to authenticate */
+    if (nr == 0x11 || nr == 0x09) return 0;                          /* DRM_IOCTL_AUTH_MAGIC, GEM_CLOSE: accepted */
     if (nr == 0x1e || nr == 0x1f) return -EINVAL;                    /* SET_MASTER/DROP_MASTER: a render node is never master */
     return -ENOTTY;
 }
