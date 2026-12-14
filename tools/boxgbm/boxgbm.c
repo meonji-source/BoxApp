@@ -175,9 +175,18 @@ void (*eglGetProcAddress(const char *name))(void) {
     return real ? real(name) : 0;
 }
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
-    if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
-    int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
-    return real ? real(rdev, flags, device) : -ENOENT;
+    int r;
+    if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; r = 0; }
+    else {
+        int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
+        r = real ? real(rdev, flags, device) : -ENOENT;
+    }
+    if (getenv("BOX_DRM_LOG")) {                                /* who asks for which device number, and what it is told */
+        char who[64] = "?"; FILE *f = fopen("/proc/self/comm", "r");
+        if (f) { if (fgets(who, sizeof who, f)) who[strcspn(who, "\n")] = 0; fclose(f); }
+        fprintf(stderr, "boxgbm: %s: drmGetDeviceFromDevId(%u:%u) = %d\n", who, major(rdev), minor(rdev), r);
+    }
+    return r;
 }
 /* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames) gets the same stand-in
  * when the system has none. */
