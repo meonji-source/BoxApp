@@ -35,7 +35,7 @@ xrun() { # name, env..., -- flags
   grep -aiE "GPU process|Vulkan|ANGLE|Extension not supported|FATAL|isn't usable|drm|EGL" /tmp/c.log | sort | uniq -c | sort -rn | head -5 | cut -c1-200
 }
 # the line Box writes into /etc/chromium/chromium.conf (start-kde.sh; it selects Wayland, which this X11 test overrides per run)
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles"; if [ -e /dev/dri/renderD128 ]; then CHROMIUM_FLAGS="$CHROMIUM_FLAGS --render-node-override=/dev/dri/renderD128"; else CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu-compositing"; fi # box-flags' >> /etc/chromium/chromium.conf
 xrun box-conf-only           -- 
 xrun gles                    -- --use-gl=angle --use-angle=gles
 xrun gl-egl                  -- --use-gl=angle --use-angle=gl-egl

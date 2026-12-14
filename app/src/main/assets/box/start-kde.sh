@@ -21,6 +21,10 @@ rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
 # over as GPU buffers come out garbled (vertical streaks): Box has no GPU device node for Chromium to allocate on
 # ("drmGetDeviceFromDevId() ... No such file or directory"). Tested on the device: Wayland with ANGLE on GLES and software compositing
 # (--disable-gpu-compositing: the page goes over wl_shm) gives a clean page. The sandbox needs kernel features an app does not have.
+# With boxld's stand-in render node (BOX_DRM, ~/.box-drm) there is a GPU device to give Chromium: --render-node-override points it at the node
+# (it would otherwise ask KWin for a device KWin cannot name) and GPU compositing stays on; checked on the device: chrome://gpu says
+# Compositing: Hardware accelerated, a clean page, a clean desktop. Without the node, software compositing as above. The conf line tests for the
+# node each time Chromium starts, so the same line serves both.
 # The flags go in Alpine's own config file, which the chromium launcher reads, so plain "chromium" works. The line is rewritten at
 # every start and by an apk commit hook, so a Chromium installed while the desktop is
 # running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
@@ -31,7 +35,7 @@ cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
 [ "$1" = post-commit ] || exit 0
 [ -f /etc/chromium/chromium.conf ] || exit 0
 sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles"; if [ -e /dev/dri/renderD128 ]; then CHROMIUM_FLAGS="$CHROMIUM_FLAGS --render-node-override=/dev/dri/renderD128"; else CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu-compositing"; fi # box-flags' >> /etc/chromium/chromium.conf
 exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
