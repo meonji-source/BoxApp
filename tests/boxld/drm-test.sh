@@ -9,7 +9,7 @@ chmod 755 out/libboxld.so
 mkdir -p "$R/tmp" "$R/root"; chmod 1777 "$R/tmp"
 sh tools/boxroot/drmtree.sh "$R/tmp/drmtree"
 run() { env -i PATH=/usr/bin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root "$@" out/libboxld.so /drm-test; }
-echo "=== with BOX_DRM"; run BOX_DRM="$R/tmp/drmtree" BOX_TRACE="$R/tmp/trace"; WITH=$?
+echo "=== with BOX_DRM"; run BOX_DRM="$R/tmp/drmtree" BOX_TRACE="$R/tmp/trace" BOX_TRACE_ALL=1; WITH=$?
 echo "--- sysfs and dev paths the guest asked for (pid syscall result path)"; grep -aE " /(sys|dev)/" "$R/tmp/trace" | head -40
 echo "=== without BOX_DRM (must fail)"; run; WITHOUT=$?
 echo "with: $WITH  without: $WITHOUT"
