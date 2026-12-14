@@ -486,7 +486,7 @@ static int drm_fd_is_node(long fd) {
 /* Experiment (<BOX_DRM>/fd-rdev0 exists): a stat through the open descriptor says device 0:0. Mesa's Zink matches the node it is handed to one
  * of the Vulkan GPUs by device number; Turnip on KGSL has no DRM identity, so for 226:128 nothing matches ("ZINK: failed to choose pdev") and
  * EGL fails. 0 means "no particular device": Zink takes the first GPU. Lookups by path (KWin, Chromium, libdrm's device list) stay 226:128. */
-static int drm_fd0;
+static int drm_fd0, drm_fd0_want;
 /* a memfd made to look like the character device */
 static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
@@ -1120,6 +1120,9 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
     {   /* process name as ps shows it: the program's, not boxld's */
         const char *b = path, *q = b; for (; *q; q++) if (*q == '/') b = q + 1;
         char nm[16]; scpy(nm, b, 16); s5(N_prctl, 15 /* PR_SET_NAME */, (long)nm, 0, 0, 0);
+        /* KWin derives the device number it advertises in dmabuf feedback from a stat through the node's descriptor: it must see 226:128
+         * there, or clients (Chromium) look up 0:0, find no device and fall back to copying every frame. Zink inside KWin only logs a pdev warning. */
+        drm_fd0 = drm_fd0_want && sncmp(b, "kwin_wayland", 13) != 0;
     }
     __asm__ volatile("mov x9, %0\nmov x10, %1\nmov sp, x9\nmov x0, xzr\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\nmov x4, xzr\nmov x5, xzr\nmov x6, xzr\nmov x7, xzr\n"
                      "mov x8, xzr\nmov x29, xzr\nmov x30, xzr\nbr x10\n" :: "r"(sp), "r"(entry) : "x9", "x10", "memory");
@@ -1146,7 +1149,7 @@ void boxld_main(u64 *sp) {
     if (nogpu) DRM[0] = 0;
     if (DRM[0]) {                                                    /* the experiment's marker file in the tree */
         char m[420]; unsigned long dl = slen(DRM);
-        if (dl + 10 < sizeof m) { memcpy(m, DRM, dl); memcpy(m + dl, "/fd-rdev0", 10); drm_fd0 = s3(N_faccessat, AT_FDCWD, (long)m, 0) == 0; }
+        if (dl + 10 < sizeof m) { memcpy(m, DRM, dl); memcpy(m + dl, "/fd-rdev0", 10); drm_fd0_want = drm_fd0 = s3(N_faccessat, AT_FDCWD, (long)m, 0) == 0; }
     }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
