@@ -111,7 +111,7 @@ FS=""
 GP=""
 [ -f /nb/libboxgbm.so ] && [ -e /usr/lib/libwayland-client.so.0 ] && [ ! -e "$HOME/.box-no-gpu-apps" ] && GP=/nb/libboxgbm.so
 PRE="$GP${FS:+ $FS}"
-# With boxld'"'"'s stand-in render node (BOX_DRM, ~/.box-drm) the fake GPU libboxgbm shows KWin is that node, not /dev/null: KWin tells its
+# With boxld's stand-in render node (BOX_DRM, ~/.box-drm) the fake GPU libboxgbm shows KWin is that node, not /dev/null: KWin tells its
 # clients (Chromium) the device number of the file, and 1:3 (null) is a number nobody can look up; 226:128 is one the stand-in answers.
 [ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=/dev/dri/renderD128
 # X11 programs: KWin starts a rootless Xwayland when asked (it takes display :0 here) and Plasma hands DISPLAY to what it starts.
