@@ -61,10 +61,13 @@ for v in "x11-gles --ozone-platform=x11 --use-gl=angle --use-angle=gles" "x11-de
   CP=$!; sleep 15
   echo "alive: $(kill -0 $CP 2>/dev/null && echo yes || echo NO)"
   pkill -f ud2-$name; sleep 1
-  grep -aiE "drm|render node|GPU process|isn.t usable|gbm|zink|pdev" /tmp/d.log | sort | uniq -c | sort -rn | head -8 | cut -c1-220
+  grep -aE "FATAL|Check failed|ERROR|MESA|drm|gbm|zink|pdev" /tmp/d.log | grep -av "viz_main_impl\|gpu_process_host\|dbus\|bus.cc\|kwallet\|UPower\|ibus\|gcm" | sed -E 's/^\[[0-9:\/.]+//' | sort | uniq -c | sort -rn | head -10 | cut -c1-230
 done
 IN
 echo "##### with BOX_DRM"
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root BOX_DRM="$R/tmp/drmtree" \
-  timeout 400 out/libboxld.so /bin/sh /tmp/d.sh
+  timeout 300 out/libboxld.so /bin/sh /tmp/d.sh
+echo "##### control: the same without BOX_DRM"
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root \
+  timeout 300 out/libboxld.so /bin/sh /tmp/d.sh
 echo "exit $?"
