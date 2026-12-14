@@ -138,6 +138,13 @@ XWL
 fi
 # Xwayland draws with the CPU: its GPU path (glamor) needs a GBM device and crashed it over and over ("crashed 4 times").
 export XWAYLAND_NO_GLAMOR=1
+# Experiment, off by default (touch ~/.box-drm-node, with ~/.box-drm): libboxgbm's fake GPU becomes boxld's stand-in render node instead of /dev/null,
+# so KWin advertises 226:128 (a number programs can look up) and Chromium finds a GPU through it. The desktop then glitches (window drag leaves
+# trails), which is what this switch is for finding; KWin's own GPU/GL logging goes to /tmp/kwin.log meanwhile.
+if [ -e /dev/dri/renderD128 ] && [ -e "$HOME/.box-drm-node" ]; then
+  export BOX_RENDER_NODE=/dev/dri/renderD128
+  export QT_LOGGING_RULES="kwin_*.debug=true;qt.qpa.*=false;kf.*=false"
+fi
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then
