@@ -104,6 +104,7 @@ static u32 myuid;
 static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
 static int trace_all;
+static int nogpu;
 static char DRM[400];                       /* BOX_DRM=<host dir>: the stand-in GPU (render node, sysfs overlay, DRM ioctls) is on */
 static int trace = -1; static char TRACE[400]; static unsigned long traced;
 static char **g_env;                        /* kept so a re-exec without BOX_* in its environment still gets them */
@@ -591,6 +592,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         long flags = isx ? a[2] : a[3];
         if (!p || !p[0]) {                                           /* AT_EMPTY_PATH on a descriptor: no path to translate */
             long r = isx ? s5(nr, a[0], a[1], a[2], a[3], a[4]) : s4(nr, a[0], a[1], a[2], a[3]);
+            if (DRM[0]) { if (isx) drm_fix_statx(a[0], r, (void *)a[4]); else drm_fix_stat(a[0], r, (void *)a[2]); }
             if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
             return r;
         }
@@ -614,9 +616,13 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
         return r;
     }
-    case N_fstat: { long r = s2(nr, a[0], a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_ioctl:                                                    /* only DRM requests (type 'd') are trapped, and only when BOX_DRM is on */
+        if (DRM[0] && drm_fd_is_node(a[0])) return drm_ioctl((unsigned long)a[1], (void *)a[2]);
+        return s3(nr, a[0], a[1], a[2]);
     case N_faccessat: case N_faccessat2: {
         long flags = nr == N_faccessat2 ? a[3] : 0;
+        if (DRM[0] && drm_is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;      /* readable and writable, never executable */
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_faccessat2, t.dfd, (long)t.path, a[2], flags);
@@ -859,6 +865,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
     if (!have) {
         strneed = 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
         if (TRACE[0]) strneed += 10 + slen(TRACE) + 1;
+        if (DRM[0]) strneed += 9 + slen(DRM) + 1;
         for (int i = 0; i < nbinds; i++) {
             strneed += (i ? 1 : 0) + slen(binds[i].g);
             if (!seq(binds[i].g, binds[i].h)) strneed += 1 + slen(binds[i].h);
@@ -891,6 +898,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
         nenv[k++] = p; memcpy(p, "BOX_ROOT=", 9); scpy(p + 9, ROOT, 400); p += 9 + slen(ROOT) + 1;
         nenv[k++] = p; memcpy(p, "BOX_LD=", 7); scpy(p + 7, LD, 400); p += 7 + slen(LD) + 1;
         if (TRACE[0]) { nenv[k++] = p; memcpy(p, "BOX_TRACE=", 10); scpy(p + 10, TRACE, 400); p += 10 + slen(TRACE) + 1; }
+        if (DRM[0]) { nenv[k++] = p; memcpy(p, "BOX_DRM=", 8); scpy(p + 8, DRM, 400); p += 8 + slen(DRM) + 1; }
         nenv[k++] = p; memcpy(p, "BOX_BINDS=", 10);
         { char *q = p + 10; for (int i = 0; i < nbinds; i++) {
             if (i) *q++ = ':';
@@ -923,8 +931,9 @@ static void install(void) {
         N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
         N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
     enum { NN = sizeof nrs / sizeof nrs[0] };
-    static const struct { u32 nr, arg; } cond[] = { { 0x7fff, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
-    enum { NC = sizeof cond / sizeof cond[0] };
+    static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
+    int NC = 1;
+    if (DRM[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xff00, 0x6400 };   /* ioctl: trap DRM requests only, type 'd' in bits 8-15 of the request */
     static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
     const u16 LD_ = 0x20, JEQ = 0x15, JGE = 0x35, RET = 0x06;
@@ -942,9 +951,17 @@ static void install(void) {
     f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };                   /* nothing matched: allow */
     int bbase = n;
     int l_allow = bbase + 5 * NC, l_trap = l_allow + 1;              /* allow/trap come last so every jump goes forward */
-    int blk[NC];
+    int blk[2];
     for (int i = 0; i < NC; i++) {                                   /* trap if the 64-bit argument is not zero */
         blk[i] = n;
+        if (cond[i].mask) {
+            f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg };
+            f[n++] = (struct sf){ 0x54 /* AND */, 0, 0, cond[i].mask };
+            f[n] = (struct sf){ JEQ, (u8)(l_trap - n - 1), 0, cond[i].val }; n++;
+            f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
+            f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
+            continue;
+        }
         f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg };
         f[n] = (struct sf){ JEQ, 0, (u8)(l_trap - n - 1), 0 }; n++;
         f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg + 4 };
@@ -1116,7 +1133,10 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_CWD=", 8) == 0) cwd = *v + 8;
         else if (sncmp(*v, "BOX_TRACE=", 10) == 0) scpy(TRACE, *v + 10, sizeof TRACE);
         else if (sncmp(*v, "BOX_TRACE_ALL=", 14) == 0) trace_all = 1;
+        else if (sncmp(*v, "BOX_DRM=", 8) == 0) scpy(DRM, *v + 8, sizeof DRM);
+        else if (sncmp(*v, "BOX_NO_GPU=", 11) == 0) nogpu = 1;
     }
+    if (nogpu) DRM[0] = 0;
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;
