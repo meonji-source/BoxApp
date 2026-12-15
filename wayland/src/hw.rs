@@ -3,7 +3,11 @@
 //! no pixel is copied. See protocol/box-buffers-v1.xml.
 
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
-use std::{ffi::c_void, sync::Arc};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 /// An Android AHardwareBuffer (RGBA8888, linear, CPU+GPU usable).
 pub struct Ahb {
@@ -24,6 +28,37 @@ pub fn live_buffers() -> i64 {
 /// and every one of them is memory Box cannot reuse.
 const MAX_LIVE: i64 = 96;
 static PRESSURE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Released hardware buffers waiting to be handed out again, keyed by size. When the compositor stops showing a
+/// buffer (it sends the client the `wl_buffer.release` event) or the client destroys the buffer object, its memory
+/// joins the queue for its size; the next `create_buffer` of that size takes one out instead of asking the allocator
+/// for fresh memory. A client drawing faster than the screen then rotates through the same few buffers (a queue:
+/// one shown, one being drawn, one waiting) with no new allocations between frames.
+const POOL_PER_SIZE: usize = 3;
+const POOL_TOTAL: usize = 12;
+static POOL: LazyLock<Mutex<HashMap<(usize, usize), Vec<Arc<Ahb>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A buffer no longer shown by the compositor: queue it for reuse if the queue has room, else let it go.
+pub fn recycle(ahb: Arc<Ahb>) {
+    if ahb.ptr.is_null() {
+        return;
+    }
+    let mut pool = POOL.lock().unwrap();
+    let total: usize = pool.values().map(|v| v.len()).sum();
+    if total >= POOL_TOTAL {
+        return;
+    }
+    let entry = pool.entry((ahb.width, ahb.height)).or_default();
+    // The same buffer can reach here twice (released, then destroyed): keep one entry per buffer.
+    if entry.len() < POOL_PER_SIZE && !entry.iter().any(|a| Arc::ptr_eq(a, &ahb)) {
+        entry.push(ahb);
+    }
+}
+
+/// A queued buffer of this size, if one is waiting.
+fn take(width: usize, height: usize) -> Option<Arc<Ahb>> {
+    POOL.lock().unwrap().get_mut(&(width, height)).and_then(|v| v.pop())
+}
 pub fn next_serial() -> u64 {
     let live = LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if live >= MAX_LIVE && !PRESSURE_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -135,13 +170,16 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                 resource.stride(width, height, bytes);
             }
             box_buffers_v1::Request::CreateBuffer { id, width, height, format } => {
-                let made = Ahb::alloc(width.max(0) as usize, height.max(0) as usize).and_then(|a| a.dma_buf().map(|fd: OwnedFd| (a, fd)));
+                let (w, h) = (width.max(0) as usize, height.max(0) as usize);
+                // A buffer the client released comes back first; fresh allocation only when the queue is empty.
+                let made = take(w, h)
+                    .or_else(|| Ahb::alloc(w, h).map(Arc::new))
+                    .and_then(|a| a.dma_buf().map(|fd: OwnedFd| (a, fd)));
                 match made {
                     Some((ahb, fd)) => {
                         let (stride, size) = ((ahb.stride_px * 4) as i32, (ahb.stride_px * 4 * ahb.height) as i32);
                         // wl_shm Argb8888 = 0, Xrgb8888 = 1: bytes B,G,R,A. Anything else is taken as R,G,B,A.
                         let swap = matches!(format, 0 | 1);
-                        let ahb = Arc::new(ahb);
                         state.dmabufs.add(&fd, &ahb);
                         let buffer = init.init(id, BoxBufferData { ahb, swap, alpha: matches!(format, 0 | 0x3432_4241) });
                         resource.buffer_fd(&buffer, fd.as_fd(), stride, size);
@@ -160,5 +198,11 @@ impl Dispatch<BoxBuffersV1, ()> for State {
 }
 
 impl Dispatch<wl_buffer::WlBuffer, BoxBufferData> for State {
-    fn request(_: &mut State, _: &Client, _: &wl_buffer::WlBuffer, _: wl_buffer::Request, _: &BoxBufferData, _: &DisplayHandle, _: &mut DataInit<'_, State>) {}
+    fn request(_: &mut State, _: &Client, _: &wl_buffer::WlBuffer, request: wl_buffer::Request, data: &BoxBufferData, _: &DisplayHandle, _: &mut DataInit<'_, State>) {
+        if let wl_buffer::Request::Destroy = request {
+            // The client is done with this buffer object: its memory can serve a later frame. The compositor
+            // holds its own reference while it shows the buffer; both then point at the same pixels.
+            recycle(data.ahb.clone());
+        }
+    }
 }

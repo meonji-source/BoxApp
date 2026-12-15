@@ -126,6 +126,9 @@ impl Content {
     fn drop_hw(&mut self) {
         if let Some(old) = self.hw.take() {
             old.buffer.release();
+            // The client got the release event and may draw into it again: queue the memory so the next
+            // create_buffer of this size reuses it instead of allocating a fresh one.
+            hw::recycle(old.ahb.clone());
         }
     }
 
