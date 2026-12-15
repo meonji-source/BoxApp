@@ -280,8 +280,11 @@ void drmFreeDevice(drmDevicePtr *device) {
  * then asks libva for a display. On Box the node is a descriptor the loader stands in for, and glxtest can name it as the
  * path this library gives Zink (/dev/shm/box-gpu-node) or as nothing at all (Zink's kopper display has no DRM device to
  * describe). Neither name can be opened, so the probe gave up with "failed to open renderDeviceFD" and all of VA-API looked
- * absent. The descriptor is never used: libbox's VA driver talks to the app over a socket, not to DRM. In the probe only, an
- * unopenable DRM name is answered with /dev/null. The probe runs as a child of Firefox, so it inherits LD_PRELOAD. */
+ * absent. The descriptor is barely used: libbox's VA driver talks to the app over a socket, not to DRM, but
+ * vaGetDisplayDRM runs DRM_IOCTL_VERSION on it, so /dev/null is not enough (it answers "vaGetDisplayDRM failed"). With the
+ * stand-in GPU on, boxld's open trap hands /dev/dri/renderD128 out as the DRM_MAGIC memfd that answers the DRM ioctls, so the
+ * probe opens that first; /dev/null stays the fallback for when there is no stand-in. The probe runs as a child of Firefox,
+ * so it inherits LD_PRELOAD. */
 #define VA_PROBE_NAME "vaapitest"
 static int va_probe(void) {
     static int cached;
@@ -306,10 +309,16 @@ static int open_maybe_probe(const char *path, int flags, va_list ap) {
     if (flags & O_CREAT) mode = (mode_t)va_arg(ap, int);
     int fd = open_real(path, flags, mode);
     if (fd < 0 && va_probe() && va_probe_drm_name(path)) {
-        fd = open_real("/dev/null", O_RDWR | O_CLOEXEC, 0);
+        const char *via = NULL;
+        fd = open_real("/dev/dri/renderD128", O_RDWR | O_CLOEXEC, 0);
+        if (fd >= 0) via = "/dev/dri/renderD128 (the DRM stand-in)";
+        else {
+            fd = open_real("/dev/null", O_RDWR | O_CLOEXEC, 0);
+            if (fd >= 0) via = "/dev/null";
+        }
         if (fd >= 0 && getenv("BOX_DRM_LOG"))
-            fprintf(stderr, "boxgbm: %s: %s is not openable; using the DRM stand-in's descriptor for the VA-API probe\n",
-                    VA_PROBE_NAME, path && *path ? path : "(empty path)");
+            fprintf(stderr, "boxgbm: %s: %s is not openable; probing with %s\n",
+                    VA_PROBE_NAME, path && *path ? path : "(empty path)", via);
     }
     return fd;
 }
