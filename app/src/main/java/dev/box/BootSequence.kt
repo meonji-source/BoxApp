@@ -20,7 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -45,7 +45,7 @@ fun BootSequence(onDone: () -> Unit, onSetup: () -> Unit, modifier: Modifier = M
         onDone()
     }
     Box(modifier
-        .onGloballyPositioned { origin = it.positionOnScreen() }
+        .onGloballyPositioned { origin = it.positionInWindow() }
         .pointerInput(Unit) { detectTapGestures(onLongPress = { onSetup() }) }) {
         Canvas(Modifier.fillMaxSize()) {
             drawRect(Color.Black)
