@@ -172,9 +172,17 @@ impl Dispatch<BoxBuffersV1, ()> for State {
             box_buffers_v1::Request::CreateBuffer { id, width, height, format } => {
                 let (w, h) = (width.max(0) as usize, height.max(0) as usize);
                 // A buffer the client released comes back first; fresh allocation only when the queue is empty.
-                let made = take(w, h)
-                    .or_else(|| Ahb::alloc(w, h).map(Arc::new))
-                    .and_then(|a| a.dma_buf().map(|fd: OwnedFd| (a, fd)));
+                let made = match take(w, h) {
+                    Some(a) => {
+                        crate::metrics::POOL_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Some(a)
+                    }
+                    None => {
+                        crate::metrics::POOL_FRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Ahb::alloc(w, h).map(Arc::new)
+                    }
+                }
+                .and_then(|a| a.dma_buf().map(|fd: OwnedFd| (a, fd)));
                 match made {
                     Some((ahb, fd)) => {
                         let (stride, size) = ((ahb.stride_px * 4) as i32, (ahb.stride_px * 4 * ahb.height) as i32);

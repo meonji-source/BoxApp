@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="zwlr_screencopy_manager_v1">
+
+  <interface name="zwlr_screencopy_manager_v1" version="3">
+    <description summary="capture images of compositor outputs">
+      This interface offers ways to capture the content of compositor outputs,
+      either the whole output or a region of it.
+
+      Warning! The protocol described in this file is currently in the testing
+      phase. Backward compatible changes may be added together with the
+      corresponding interface version bump. Backward incompatible changes can
+      only be done by creating a new major version of the extension.
+    </description>
+
+    <request name="capture_output">
+      <description summary="create a screencopy of an output">
+        Copy the content of an output. The compositor offers one or more wl_buffer
+        formats for the captured image; the client creates a wl_buffer of one of
+        them and requests the copy.
+      </description>
+      <arg name="frame" type="new_id" interface="zwlr_screencopy_frame_v1"/>
+      <arg name="cursor" type="int" summary="whether to capture the software cursor"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+
+    <request name="capture_output_region">
+      <description summary="create a screencopy of an output region">
+        Same as capture_output, but only a region of the output is captured.
+      </description>
+      <arg name="frame" type="new_id" interface="zwlr_screencopy_frame_v1"/>
+      <arg name="cursor" type="int" summary="whether to capture the software cursor"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="zwlr_screencopy_frame_v1" version="3">
+    <description summary="result of a screencopy">
+      This object is an opaque request response. It receives buffer events
+      describing the images it can hold, then a ready event once the copy is
+      done, or a failed event.
+    </description>
+
+    <event name="buffer">
+      <description summary="screencopy buffer metadata">
+        Indicates the frame is ready to be copied into a wl_buffer. Several
+        buffer events may arrive, each describing one format.
+      </description>
+      <arg name="format" type="uint" summary="buffer pixel format"/>
+      <arg name="width" type="uint" summary="width of the capture in pixels"/>
+      <arg name="height" type="uint" summary="height of the capture in pixels"/>
+      <arg name="stride" type="uint" summary="buffer stride in bytes"/>
+    </event>
+
+    <event name="buffer_damage" since="2">
+      <description summary="damage for the buffer in the previous buffer event">
+        Sent for each buffer event; the damaged region of that buffer.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="buffer_done">
+      <description summary="all buffer events have been sent">
+        Sent once after the last buffer event. The client should now pick a
+        format, create a wl_buffer and request the copy.
+      </description>
+    </event>
+
+    <event name="ready">
+      <description summary="frame is ready to copy">
+        All data has been received and can be copied. The timestamp is the time
+        of the last screen refresh before the copy happened. The *_hi parts were
+        added in version 3.
+      </description>
+      <arg name="tv_sec" type="uint"/>
+      <arg name="tv_nsec" type="uint"/>
+      <arg name="tv_sec_hi" type="uint" summary="upper 32 bits of tv_sec, since version 3"/>
+      <arg name="tv_nsec_hi" type="uint" summary="upper 32 bits of tv_nsec, since version 3"/>
+    </event>
+
+    <event name="failed">
+      <description summary="frame copy failed">
+        Indicates the screencopy attempt failed.
+      </description>
+    </event>
+
+    <request name="copy">
+      <description summary="copy the frame">
+        Copy the frame content to the wl_buffer.
+      </description>
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+    </request>
+
+    <request name="destroy" type="destructor"/>
+
+    <enum name="error">
+      <entry name="already_used" value="0" summary="buffer already used in this frame"/>
+      <entry name="buffer_damage" value="1" summary="invalid buffer damage"/>
+    </enum>
+  </interface>
+</protocol>

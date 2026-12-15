@@ -436,6 +436,9 @@ impl Server {
         }
         let changed = self.state.dirty || before != self.state.windows.len();
         self.state.dirty = false;
+        if changed {
+            metrics::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let time = self.started.elapsed().as_millis() as u32;
         metrics::TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for callback in self.state.frame_callbacks.drain(..) {
@@ -765,6 +768,11 @@ fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0:
     let locked = c.hw.as_ref().and_then(|f| f.ahb.lock());
     if c.hw.is_some() && locked.is_none() && !LOCK_FAIL_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
         crate::log("a hardware buffer could not be locked for the CPU blit; that window shows nothing");
+    }
+    if c.hw.is_some() {
+        metrics::BLIT_ZC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        metrics::BLIT_SHM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     for row in 0..c.height {
         let y = y0 + row as isize;
@@ -1436,6 +1444,11 @@ pub mod metrics {
     pub static DRAW_US: AtomicU64 = AtomicU64::new(0);
     pub static SWAP_US: AtomicU64 = AtomicU64::new(0);
     pub static DRAW_MAX_US: AtomicU64 = AtomicU64::new(0);
+    pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+    pub static POOL_HITS: AtomicU64 = AtomicU64::new(0);
+    pub static POOL_FRESH: AtomicU64 = AtomicU64::new(0);
+    pub static BLIT_ZC: AtomicU64 = AtomicU64::new(0);
+    pub static BLIT_SHM: AtomicU64 = AtomicU64::new(0);
 
     pub fn take(counter: &AtomicU64) -> u64 {
         counter.swap(0, Relaxed)
@@ -1446,11 +1459,12 @@ pub mod metrics {
         let per = |c: &AtomicU64| take(c) as f64 / secs;
         let draws = DRAWS.load(Relaxed).max(1) as f64;
         let line = format!(
-            "frames: commits {:.0}/s ({:.0}/s with a buffer), frame callbacks {:.0}/s, loop turns {:.0}/s, draws {:.0}/s, draw {:.1} ms avg ({:.1} in swap), {:.1} ms max",
+            "frames: commits {:.0}/s ({:.0}/s with a buffer), frame callbacks {:.0}/s, loop turns {:.0}/s, draws {:.0}/s, draw {:.1} ms avg ({:.1} in swap), {:.1} ms max, shown {:.0}/s, buffers {:.0}/s from the queue ({:.0}/s fresh), blits {:.0}/s zero-copy ({:.0}/s from shm)",
             per(&COMMITS), per(&COMMITS_WITH_BUFFER), per(&CALLBACKS), per(&TICKS), DRAWS.load(Relaxed) as f64 / secs,
             DRAW_US.load(Relaxed) as f64 / draws / 1000.0, SWAP_US.load(Relaxed) as f64 / draws / 1000.0, DRAW_MAX_US.load(Relaxed) as f64 / 1000.0,
+            per(&FRAMES), per(&POOL_HITS), per(&POOL_FRESH), per(&BLIT_ZC), per(&BLIT_SHM),
         );
-        for c in [&DRAWS, &DRAW_US, &SWAP_US, &DRAW_MAX_US] {
+        for c in [&DRAWS, &DRAW_US, &SWAP_US, &DRAW_MAX_US, &FRAMES, &POOL_HITS, &POOL_FRESH, &BLIT_ZC, &BLIT_SHM] {
             take(c);
         }
         line
