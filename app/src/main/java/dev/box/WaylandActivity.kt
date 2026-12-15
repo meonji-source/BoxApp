@@ -55,6 +55,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int, scale: Int, fullscreen: Boolean): Long
         @JvmStatic private external fun nativeStop(handle: Long)
         @JvmStatic private external fun nativeRenderer(handle: Long): Boolean
+        @JvmStatic private external fun nativeFps(handle: Long): Int
         @JvmStatic private external fun nativeMotion(handle: Long, x: Float, y: Float)
         @JvmStatic private external fun nativeButton(handle: Long, code: Int, pressed: Boolean)
         @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
@@ -88,7 +89,17 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var diagRunning = false
     private var diagMarks = 0
     private lateinit var inputInfo: TextView
+    /** The frames-per-second counter, switched in System Diagnostics > Graphics. */
+    private lateinit var fpsView: TextView
     private val lines = ArrayDeque<String>()
+
+    /** Updates the frame-rate counter twice a second while the desktop runs. */
+    private val fpsTick = object : Runnable {
+        override fun run() {
+            if (compositor != 0L && fpsView.visibility == View.VISIBLE) fpsView.text = "fps: ${nativeFps(compositor)}"
+            window.decorView.postDelayed(this, 500)
+        }
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -105,6 +116,11 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             setTextColor(Color.parseColor("#9FE8A8")); textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE
             setPadding(dp(12), dp(8), dp(12), dp(8)); text = "Input: move the mouse or press a key"
         }
+        fpsView = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f; typeface = android.graphics.Typeface.MONOSPACE
+            setBackgroundColor(Color.parseColor("#AA000000"))
+            setPadding(dp(10), dp(4), dp(10), dp(4)); text = "fps: –"
+        }
         setContentView(FrameLayout(this).apply {
             // Captured mouse events go to whichever view has focus: keep the focus on this root, never on a child.
             deskRoot = this
@@ -113,6 +129,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             addView(screen)
             addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            // Below the input-info bar (shown by Ctrl+Alt+D), at the top-left corner.
+            addView(fpsView, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(44), 0, 0) })
             diagButton = Button(this@WaylandActivity).apply {
                 text = "Run diagnostics"; setAllCaps(false); alpha = 0.85f
                 setOnClickListener { diagClick() }
@@ -122,6 +140,8 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         // The debug overlay is Android UI on top of the desktop: it would hide part of the screen and take the mouse there.
         // It stays out of the way until Ctrl+Alt+D (or three fingers are not needed: a key is enough).
         setOverlay(false)
+        // The frame-rate counter is a setting of its own (System Diagnostics > Graphics), shown wherever it was left.
+        fpsView.visibility = if (getSharedPreferences("box", MODE_PRIVATE).getBoolean("fps_overlay", false)) View.VISIBLE else View.GONE
         say("Back is sent to the desktop as Esc; press Back twice quickly to close. Ctrl+Alt+D hides this overlay.")
     }
 
@@ -162,6 +182,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         super.onResume()
         hideSystemBars()
         if (PIN_SCREEN) runCatching { startLockTask() } else runCatching { stopLockTask() }   // an older version pinned the screen
+        // The counter may have been switched in System Diagnostics while the desktop was away.
+        fpsView.visibility = if (getSharedPreferences("box", MODE_PRIVATE).getBoolean("fps_overlay", false)) View.VISIBLE else View.GONE
+        window.decorView.removeCallbacks(fpsTick)
+        window.decorView.postDelayed(fpsTick, 500)
     }
 
     // ---- diagnostics: runs /usr/local/bin/box-diag in the guest next to the running desktop (see assets/box/diag.sh) ----

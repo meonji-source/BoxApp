@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity(), BoxController {
     private var rootBytes: Long? = null
     private var password = ""              // typed in Setup, used once, never stored
     private val prefs by lazy { getSharedPreferences("box", MODE_PRIVATE) }
+
+    init { state.fpsOverlay = prefs.getBoolean("fps_overlay", false) }
     private var counting = false
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
@@ -333,6 +335,12 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun runCheck(command: String) = task("Running...") { requireSystem(); say("$ $command"); run(command) }
 
     override fun testGpu() = task("Testing the GPU...") { gpuTest() }
+
+    /** The frame-rate counter is a setting, not a session thing: it survives restarts. */
+    override fun toggleFpsOverlay() {
+        state.fpsOverlay = !state.fpsOverlay
+        prefs.edit().putBoolean("fps_overlay", state.fpsOverlay).apply()
+    }
 
     override fun servicesToggle() {
         if (!installed()) { toast("Install a system first"); return }
