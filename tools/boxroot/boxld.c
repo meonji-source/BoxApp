@@ -488,25 +488,25 @@ static int drm_fd_is_node(long fd) {
     if (s2(N_fstat, fd, (long)st) != 0) return 0;
     return (*(u32 *)(st + 16) & 0170000) == 0100000 && *(i64 *)(st + 48) == (i64)DRM_MAGIC;
 }
-/* Every guest program sees 0:0 through an open fd; lookups by path stay 226:128. Mesa's Zink matches the node it is
- * handed to one of the Vulkan GPUs by device number; Turnip on KGSL has no DRM identity, so for 226:128 nothing matches
- * ("ZINK: failed to choose pdev") and EGL fails. With 0:0 through the fd, Zink takes the first Vulkan GPU — for KWin and
- * for every Qt client alike. KWin then advertises 0:0 in its dmabuf feedback, so Chromium's drmGetDeviceFromDevId(0:0)
- * finds nothing and it composites without dmabuf: the price of a clean desktop. Giving kwin_wayland the real 226:128
- * through its fd (tried in 5ff4414) made KWin advertise 226:128, the Qt clients' Zink failed to choose a device and
- * plasmashell drew nothing — trails and a black wallpaper (reverted in 358d538). */
-static int drm_fd0 = 1;                                                /* stat through the fd says 0:0 */
+/* Everyone sees the real 226:128 through an open fd and through a path alike. libva-drm's vaGetDisplayDRM(fd) gates on
+ * drmGetNodeTypeFromFd(fd), which needs maj==226 and S_ISCHR on the fd's stat: with 0:0 through the fd the display came
+ * out NULL and Firefox VA-API never initialized (empty boxmedia logcat). With 226:128 everywhere the picture is
+ * self-consistent: libdrm's drmGetDevice2(fd) fstats to 226:128 and finds its node in the /dev/dri scan (the path stat
+ * of the same node says 226:128 too), KWin advertises 226:128 in its dmabuf feedback and the Qt clients match it, and
+ * Zink keeps working: with the single Turnip ICD its choose_pdev fallback takes the first pdev whatever the device
+ * number is (zink_screen.c). The old split — 0:0 through fds so Zink's "failed to choose pdev" stayed away — is what
+ * broke VA-API; 5ff4414's Qt breakage was the mismatch (KWin said 226:128, the clients' Zink saw 0:0), not 226:128. */
 /* a memfd made to look like the character device */
 static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
     char *c = (char *)st;
-    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = (byfd && drm_fd0) ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
 }
 static void drm_fix_statx(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st) return;
     char *c = (char *)st;
     if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
-    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = (byfd && drm_fd0) ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = (byfd && drm_fd0) ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = DRM_MAJOR; *(u32 *)(c + 132) = DRM_MINOR; *(u64 *)(c + 40) = 0;
 }
 
 /* Prefixes served from the tree. A path under one of them goes to <dir>/<rel>. */
