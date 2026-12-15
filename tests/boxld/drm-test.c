@@ -12,7 +12,7 @@
 #include <sys/ioctl.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
-#include <drm/drm_fourcc.h>
+#include <drm_fourcc.h>
 
 static int bad;
 #define CHECK(c, ...) do { if (c) printf("ok    " __VA_ARGS__); else { printf("FAIL  " __VA_ARGS__); bad++; } printf("\n"); } while (0)
