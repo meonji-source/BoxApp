@@ -63,6 +63,9 @@ exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
 /etc/apk/commit_hooks.d/box-chromium post-commit
+# GPU state for this session: whether the stand-in render node exists decides Chromium's compositing flag above. Recorded here so it
+# can be read after the fact (cat ~/.box-gpu-status) when GPU support is questioned.
+{ echo "BOX_DRM=${BOX_DRM:-unset}"; if [ -e /dev/dri/renderD128 ]; then echo "renderD128: present (Chromium keeps GPU compositing)"; else echo "renderD128: absent (Chromium disables GPU compositing)"; fi; } > "$HOME/.box-gpu-status"
 
 # KWin gives its privileged Wayland interfaces (the task manager's window list, the lock screen overlay, key state, fake input) only to
 # programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
