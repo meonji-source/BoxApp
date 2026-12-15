@@ -59,6 +59,86 @@ pub fn recycle(ahb: Arc<Ahb>) {
 fn take(width: usize, height: usize) -> Option<Arc<Ahb>> {
     POOL.lock().unwrap().get_mut(&(width, height)).and_then(|v| v.pop())
 }
+
+/// Hardware buffers handed to clients, with the resource the client holds. A client that holds buffers it
+/// never shows and never destroys costs memory Box cannot reuse; the tracker lets the compositor reclaim them.
+struct Tracked {
+    buffer: wl_buffer::WlBuffer,
+    ahb: Arc<Ahb>,
+    /// The last time the client committed this buffer to a surface.
+    last: std::time::Instant,
+}
+static OUT: LazyLock<Mutex<Vec<Tracked>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// How long a buffer may sit unused (shown by no surface, committed by no client) before it is reclaimed.
+const LEAK_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn track(buffer: wl_buffer::WlBuffer, ahb: Arc<Ahb>) {
+    OUT.lock().unwrap().push(Tracked { buffer, ahb, last: std::time::Instant::now() });
+}
+
+/// The client destroyed its buffer object: it is no longer outstanding.
+fn untrack(serial: u64) {
+    OUT.lock().unwrap().retain(|t| t.ahb.serial != serial);
+}
+
+/// The client committed this buffer to a surface: it is in use, so reclaiming must not touch it.
+pub fn touch(serial: u64) {
+    let now = std::time::Instant::now();
+    for t in OUT.lock().unwrap().iter_mut() {
+        if t.ahb.serial == serial {
+            t.last = now;
+        }
+    }
+}
+
+/// Serials of hardware buffers a surface currently shows, counted: a buffer shown by several surfaces is
+/// reclaimed only when none of them shows it.
+static SHOWN: LazyLock<Mutex<HashMap<u64, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn mark_shown(serial: u64) {
+    *SHOWN.lock().unwrap().entry(serial).or_default() += 1;
+}
+
+pub fn unmark_shown(serial: u64) {
+    let mut shown = SHOWN.lock().unwrap();
+    if let Some(n) = shown.get_mut(&serial) {
+        *n -= 1;
+        if *n == 0 {
+            shown.remove(&serial);
+        }
+    }
+}
+
+/// Reclaims hardware buffers a client holds without showing or destroying them: ones no surface shows, none
+/// has committed for a while, and neither the pool nor any surface needs their memory (the buffer's resource
+/// data and this tracker are their only holders). The wl_buffer resource is destroyed server side, so the
+/// client's proxy dies with it and its dma-buf fd closes, returning the memory to the system.
+pub fn evict_leaked(dh: &DisplayHandle) -> usize {
+    let mut out = OUT.lock().unwrap();
+    let mut evicted = 0;
+    out.retain(|t| {
+        // Two holders means the resource data and this tracker: no surface shows it and the pool does not
+        // need it, so the client is only holding it.
+        if SHOWN.lock().unwrap().contains_key(&t.ahb.serial) || Arc::strong_count(&t.ahb) > 2 || t.last.elapsed() < LEAK_GRACE {
+            return true;
+        }
+        match dh.backend_handle().destroy_object::<BoxBufferData>(&t.buffer.id()) {
+            Ok(()) => {
+                evicted += 1;
+                false
+            }
+            // The resource is already gone (the client disconnected): drop the stale tracker entry; the
+            // buffer itself lives on in the pool if anything still needs it.
+            Err(_) => false,
+        }
+    });
+    if evicted > 0 {
+        crate::metrics::EVICTED.fetch_add(evicted as u64, std::sync::atomic::Ordering::Relaxed);
+        crate::log(&format!("reclaimed {evicted} leaked hardware buffers ({} live)", live_buffers()));
+    }
+    evicted
+}
 pub fn next_serial() -> u64 {
     let live = LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if live >= MAX_LIVE && !PRESSURE_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -189,7 +269,8 @@ impl Dispatch<BoxBuffersV1, ()> for State {
                         // wl_shm Argb8888 = 0, Xrgb8888 = 1: bytes B,G,R,A. Anything else is taken as R,G,B,A.
                         let swap = matches!(format, 0 | 1);
                         state.dmabufs.add(&fd, &ahb);
-                        let buffer = init.init(id, BoxBufferData { ahb, swap, alpha: matches!(format, 0 | 0x3432_4241) });
+                        let buffer = init.init(id, BoxBufferData { ahb: ahb.clone(), swap, alpha: matches!(format, 0 | 0x3432_4241) });
+                        track(buffer.clone(), ahb);
                         resource.buffer_fd(&buffer, fd.as_fd(), stride, size);
                     }
                     None => {
@@ -211,6 +292,7 @@ impl Dispatch<wl_buffer::WlBuffer, BoxBufferData> for State {
             // The client is done with this buffer object: its memory can serve a later frame. The compositor
             // holds its own reference while it shows the buffer; both then point at the same pixels.
             recycle(data.ahb.clone());
+            untrack(data.ahb.serial);
         }
     }
 }

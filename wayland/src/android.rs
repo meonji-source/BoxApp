@@ -183,6 +183,7 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
             if stats.elapsed().as_secs() >= 5 {
                 crate::log(&crate::metrics::report(stats.elapsed().as_secs_f64()));
                 stats = Instant::now();
+                server.evict_leaked();
                 let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0);
                 let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
                 crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));

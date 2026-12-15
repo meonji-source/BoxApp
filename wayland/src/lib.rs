@@ -126,6 +126,7 @@ impl Content {
     fn drop_hw(&mut self) {
         if let Some(old) = self.hw.take() {
             old.buffer.release();
+            hw::unmark_shown(old.ahb.serial);
             // The client got the release event and may draw into it again: queue the memory so the next
             // create_buffer of this size reuses it instead of allocating a fresh one.
             hw::recycle(old.ahb.clone());
@@ -146,6 +147,8 @@ impl Content {
             (self.width, self.height) = (data.ahb.width / scale, data.ahb.height / scale);
             self.pixels = Vec::new();
             self.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap, alpha: data.alpha });
+            hw::mark_shown(data.ahb.serial);
+            hw::touch(data.ahb.serial);
             self.generation += 1;
             return;
         }
@@ -505,6 +508,11 @@ impl Server {
     /// Logical size of the screen (real pixels / scale).
     pub fn logical_size(&self) -> (usize, usize) {
         self.state.size
+    }
+
+    /// Reclaims hardware buffers a client holds without showing or destroying them.
+    pub fn evict_leaked(&self) -> usize {
+        hw::evict_leaked(&self.state.display_handle)
     }
 
     /// The surfaces to draw, bottom to top: each window, then its subsurfaces in stacking order.
@@ -1449,6 +1457,7 @@ pub mod metrics {
     pub static POOL_FRESH: AtomicU64 = AtomicU64::new(0);
     pub static BLIT_ZC: AtomicU64 = AtomicU64::new(0);
     pub static BLIT_SHM: AtomicU64 = AtomicU64::new(0);
+    pub static EVICTED: AtomicU64 = AtomicU64::new(0);
 
     pub fn take(counter: &AtomicU64) -> u64 {
         counter.swap(0, Relaxed)
