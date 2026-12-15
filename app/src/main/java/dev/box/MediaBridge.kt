@@ -1,5 +1,6 @@
 package dev.box
 
+import android.util.Log
 import java.io.File
 
 /**
@@ -9,6 +10,13 @@ import java.io.File
  * decoder, and no gralloc tiling can leak into the guest.
  */
 object MediaBridge {
+    /** Whether libboxmedia.so loaded. An APK built before the native library was packaged made the class
+     * initializer throw an UnsatisfiedLinkError inside surfaceChanged, which killed WaylandActivity and with
+     * it the whole session (and its clipboard bridge). Hardware video decode now just stays off instead:
+     * the guest's VA-API driver finds no socket, Firefox falls back to software decoding. */
+    val available: Boolean = runCatching { System.loadLibrary("boxmedia") }.isSuccess
+        .also { if (!it) Log.e("boxmedia", "libboxmedia.so could not be loaded; hardware video decode is off") }
+
     private var started = false
 
     @JvmStatic
@@ -16,7 +24,7 @@ object MediaBridge {
 
     @Synchronized
     fun start(root: File) {
-        if (started) return
+        if (started || !available) return
         started = true
         runCatching {
             val sock = File(root, "tmp/box-media.sock")
@@ -24,9 +32,5 @@ object MediaBridge {
             sock.delete()   // a stale socket would make bind() fail
             nativeStart(sock.absolutePath)
         }
-    }
-
-    init {
-        System.loadLibrary("boxmedia")
     }
 }
