@@ -141,6 +141,13 @@ pub struct Gl {
     frame: u64,
 }
 
+impl Gl {
+    /// Whether windows can show hardware buffers directly (the extensions are there).
+    pub fn has_hw_buffers(&self) -> bool {
+        self.hw.is_some()
+    }
+}
+
 fn load_ext() -> Option<HwExt> {
     // SAFETY: eglGetProcAddress returns the function with the signature of the extension, or null.
     unsafe {
@@ -267,6 +274,8 @@ impl Gl {
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                         if !image.is_null() {
                             (ext.target)(GL_TEXTURE_2D, image);
+                        } else {
+                            crate::log(&format!("hardware buffer {serial} could not be imported as an EGLImage; trying again next frame"));
                         }
                         HwTexture { image, id, seen: frame }
                     });
@@ -319,7 +328,8 @@ impl Gl {
                 let display = self.display;
                 self.hw_textures.retain(|_, t| {
                     // KWin cycles through a few buffers; importing one is slow, so keep each for a while after it was last shown.
-                    let keep = frame - t.seen < 300;
+                    // An entry whose import failed is dropped at once so the next frame tries again.
+                    let keep = frame - t.seen < 300 && !t.image.is_null();
                     if !keep {
                         glDeleteTextures(1, &t.id);
                         if !t.image.is_null() {

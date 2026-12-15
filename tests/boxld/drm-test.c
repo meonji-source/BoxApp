@@ -1,7 +1,7 @@
 /* What a program that looks for a GPU sees under boxld with BOX_DRM: libdrm's own lookups, the raw node, and the widened
  * ioctl surface (mode objects, dumb buffers, prime, syncobjs). Exit 0 = all good.
- * The device number seen through an open fd depends on the guest program's basename (boxld's decision table):
- * kwin_wayland keeps 226:128; every other program gets 0:0 so Zink takes the first Vulkan GPU. */
+ * The device number seen through an open fd is 0:0 for every guest program, so Zink takes the first Vulkan GPU; lookups
+ * by path stay 226:128. */
 #include <stdio.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -20,7 +20,7 @@ static int bad;
 int main(int argc, char **argv) {
     struct stat st;
     const char *b = argv[0] ? argv[0] : "?"; const char *q = strrchr(b, '/'); if (q) b = q + 1;
-    int fdmaj = strcmp(b, "kwin_wayland") ? 0 : 226, fdmin = strcmp(b, "kwin_wayland") ? 0 : 128;
+    int fdmaj = 0, fdmin = 0;                                       /* every program sees 0:0 through the fd */
 
     CHECK(stat("/dev/dri/renderD128", &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 226 && minor(st.st_rdev) == 128, "stat /dev/dri/renderD128 is char 226:128");
     int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);

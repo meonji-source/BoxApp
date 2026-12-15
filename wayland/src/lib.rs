@@ -753,12 +753,16 @@ impl Server {
 
 /// Draws one surface's pixels onto the frame at (x0, y0), blending by its (premultiplied) alpha.
 /// A hardware buffer is locked in place and blitted straight from the client's memory: zero copy.
+static LOCK_FAIL_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0: isize) {
     if c.pixels.is_empty() && c.hw.is_none() {
         return;
     }
     // The client's buffer, mapped for CPU reads. Its pixels never leave the place the client drew them.
     let locked = c.hw.as_ref().and_then(|f| f.ahb.lock());
+    if c.hw.is_some() && locked.is_none() && !LOCK_FAIL_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::log("a hardware buffer could not be locked for the CPU blit; that window shows nothing");
+    }
     for row in 0..c.height {
         let y = y0 + row as isize;
         if y < 0 || y >= sh as isize {

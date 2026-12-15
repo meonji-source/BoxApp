@@ -143,13 +143,18 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
         // smaller logical size (the old way) and let the system enlarge it.
         let mut gl = Gl::new(window.0).ok();
         gpu_flag.store(gl.is_some(), Ordering::Relaxed);
-        // Offer the compositor's hardware buffers to every client. With a GPU renderer they are sampled in place;
-        // without one, the CPU locks each buffer and blits straight from the client's memory. Either way, zero copy.
+        // Offer the compositor's hardware buffers to every client. With a GPU renderer they are sampled in place, but only
+        // when the image extensions are there — without them a hardware frame would draw as nothing at all. Without a GPU
+        // renderer the CPU locks each buffer and blits straight from the client's memory. Either way, zero copy.
         if std::env::var_os("BOXWL_NO_HW_BUFFERS").is_none() {
-            if gl.is_none() {
-                crate::log("offering hardware buffers without a GPU renderer: frames are locked in place and blitted by the CPU");
+            match gl.as_ref() {
+                Some(g) if g.has_hw_buffers() => server.enable_hw_buffers(),
+                Some(_) => crate::log("the GPU renderer lacks the buffer image extensions; clients draw into shared memory instead"),
+                None => {
+                    crate::log("offering hardware buffers without a GPU renderer: frames are locked in place and blitted by the CPU");
+                    server.enable_hw_buffers();
+                }
             }
-            server.enable_hw_buffers();
         }
         let (logical_w, logical_h) = server.logical_size();
         if gl.is_none() {

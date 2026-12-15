@@ -484,19 +484,14 @@ static int drm_fd_is_node(long fd) {
     if (s2(N_fstat, fd, (long)st) != 0) return 0;
     return (*(u32 *)(st + 16) & 0170000) == 0100000 && *(i64 *)(st + 48) == (i64)DRM_MAGIC;
 }
-/* Per-guest device numbers, decided from the guest program's basename (each guest program gets its own boxld instance, so
- * EXE is the key). Mesa's Zink matches the node it is handed to one of the Vulkan GPUs by device number; Turnip on KGSL has
- * no DRM identity, so for 226:128 nothing matches ("ZINK: failed to choose pdev") and EGL fails. KWin (kwin_wayland) reports
- * the node's device number to Chromium through dmabuf feedback, and Chromium resolves that by path/sysfs, not by fd, so KWin
- * alone sees 226:128 through an open fd. Everything else (Zink-using Qt clients like plasmashell and foot) gets 0:0 through
- * an fd, and Zink takes the first Vulkan GPU. Lookups by path (KWin, Chromium, libdrm's device list) stay 226:128. */
-static int drm_fd0 = 1;                                                /* 1: stat through the fd says 0:0, the common case */
-static void drm_fd_decide(void) {
-    if (!DRM[0]) return;
-    const char *b = EXE, *q = b;
-    for (; *q; q++) if (*q == '/') b = q + 1;
-    drm_fd0 = (sncmp(b, "kwin_wayland", 12) || b[12]) ? 1 : 0;         /* only kwin_wayland keeps the real number through the fd */
-}
+/* Every guest program sees 0:0 through an open fd; lookups by path stay 226:128. Mesa's Zink matches the node it is
+ * handed to one of the Vulkan GPUs by device number; Turnip on KGSL has no DRM identity, so for 226:128 nothing matches
+ * ("ZINK: failed to choose pdev") and EGL fails. With 0:0 through the fd, Zink takes the first Vulkan GPU — for KWin and
+ * for every Qt client alike. KWin then advertises 0:0 in its dmabuf feedback, so Chromium's drmGetDeviceFromDevId(0:0)
+ * finds nothing and it composites without dmabuf: the price of a clean desktop. Giving kwin_wayland the real 226:128
+ * through its fd (tried in 5ff4414) made KWin advertise 226:128, the Qt clients' Zink failed to choose a device and
+ * plasmashell drew nothing — trails and a black wallpaper (reverted in 358d538). */
+static int drm_fd0 = 1;                                                /* stat through the fd says 0:0 */
 /* a memfd made to look like the character device */
 static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
@@ -1303,7 +1298,6 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
         char gb[600]; int r = guest_abs(gb, sizeof gb, AT_FDCWD, EXE);
         if (r > 0) scpy(EXE, gb, sizeof EXE);
     }
-    drm_fd_decide();                                                 /* the DRM device number this guest sees through an open fd */
     struct img prog, interp;
     long r = map_elf((int)fd, &prog);
     s1(N_close, fd);
