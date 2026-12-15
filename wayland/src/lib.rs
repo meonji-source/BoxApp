@@ -288,9 +288,27 @@ static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// A copy of the compositor's log where it can be read from outside the app (Termux reads it at
 /// ~/storage/shared/Box/output/box-wl.log); the app targets SDK 28, so legacy storage access is granted.
 const SHARED_LOG: &str = "/sdcard/Box/output/box-wl.log";
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(prio: i32, tag: *const std::os::raw::c_char, msg: *const std::os::raw::c_char) -> i32;
+}
+
+/// The app's stderr goes to /dev/null, so eprintln alone is invisible: every line also goes to
+/// logcat under the tag "boxwl" (readable with Shizuku: rish -c 'logcat -s boxwl').
+#[cfg(target_os = "android")]
+fn logcat(line: &str) {
+    if let Ok(msg) = std::ffi::CString::new(line) {
+        unsafe { __android_log_write(4 /* INFO */, b"boxwl\0".as_ptr().cast(), msg.as_ptr()); }
+    }
+}
+
 /// Appends a line to the compositor's log file (next to its socket, so the guest can read it), if one was set.
 pub fn log(line: &str) {
     eprintln!("boxwl: {line}");
+    #[cfg(target_os = "android")]
+    logcat(line);
     let stamp = format!("{:>9}ms", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
     if let Some(path) = LOG.get() {
         append_log(path, &stamp, line);

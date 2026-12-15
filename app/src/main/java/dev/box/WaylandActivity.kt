@@ -109,6 +109,9 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         hideSystemBars()
+        // Stay in the foreground oom-adj class: MIUI's freezer suspends and kills the process
+        // otherwise, which looks exactly like a hung desktop.
+        DesktopService.start(this)
         val screen = SurfaceView(this).apply { holder.addCallback(this@WaylandActivity) }
         screenView = screen
         messages = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8)) }
@@ -711,6 +714,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        DesktopService.stop(this)
         if (active === this) active = null
         runCatching { stopLockTask() }
         super.onDestroy()

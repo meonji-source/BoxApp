@@ -2,6 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
     <application android:label="Box" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.Box" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true"
@@ -16,6 +17,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density|fontScale"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <service android:name=".ServicesService" android:exported="false"/>
+        <service android:name=".DesktopService" android:exported="false"/>
         <service android:name=".BoxKeyService" android:exported="true" android:label="@string/key_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
