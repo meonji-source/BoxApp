@@ -679,8 +679,13 @@ static int ctx_recv_one(BoxContext *c, uint32_t *type, uint8_t **payload,
                 close(fd);
             free(p);
             /* frames and acks can arrive in any order relative to the picture
-             * being waited for; hand frames to their surfaces and keep looking */
-            continue;
+             * being waited for; hand frames to their surfaces, then return to
+             * the caller so it can re-check its state — a delivered frame may
+             * satisfy the wait without any further message ever arriving. */
+            *type = MSG_FRAME;
+            *payload = NULL;
+            *len = 0;
+            return 0;
         }
         *type = t;
         *payload = p;
