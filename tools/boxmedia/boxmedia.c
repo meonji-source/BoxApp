@@ -222,6 +222,14 @@ static const char *mime_from_profile(int profile)
     }
 }
 
+/* H.264 slices travel with their AnnexB start code on the wire; the other
+ * codecs do not.  The slice parser below has to account for those 4 bytes. */
+static int profile_is_h264(int profile)
+{
+    return profile == PROFILE_H264_BASELINE || profile == PROFILE_H264_MAIN ||
+           profile == PROFILE_H264_HIGH || profile == PROFILE_H264_CBASELINE;
+}
+
 static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
 {
     FrameMsg m;
@@ -618,26 +626,36 @@ static void *session_main(void *arg)
                 off += 4;
             }
             if (!s->failed) {
+                int h264 = profile_is_h264((int)profile);
                 size_t o = off, total = 0;
                 uint32_t i;
                 uint8_t *frame = NULL;
                 int fed = 0;
 
-                for (i = 0; i < n && o + 4 <= hdr.len; i++) {
+                /* Per slice: [AnnexB start code if H.264][u32 len][data] */
+                for (i = 0; i < n && o + 8 + (h264 ? 4 : 0) <= hdr.len; i++) {
                     uint32_t l;
+                    if (h264)
+                        o += 4;
                     memcpy(&l, payload + o, 4);
                     o += 4;
                     if (l > hdr.len - o)
                         break;
-                    total += l;
+                    total += l + (h264 ? 4 : 0);
                     o += l;
                 }
                 if (total && o <= hdr.len) {
                     frame = malloc(total);
                     if (frame) {
                         size_t q = off, w2 = 0;
-                        for (i = 0; i < n && q + 4 <= hdr.len; i++) {
+                        for (i = 0; i < n && q + 8 + (h264 ? 4 : 0) <= hdr.len;
+                             i++) {
                             uint32_t l;
+                            if (h264) {
+                                memcpy(frame + w2, payload + q, 4);
+                                w2 += 4;
+                                q += 4;
+                            }
                             memcpy(&l, payload + q, 4);
                             q += 4;
                             if (l > hdr.len - q || w2 + l > total)
