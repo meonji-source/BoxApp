@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -167,10 +168,9 @@ struct fake { drmDevice dev; char *nodes[3]; char path[64]; platform_bus bus; pl
 static struct fake *fakes;
 #define NODE_DEV makedev(226, 128)
 
-static struct fake *new_fake(void) {
+static struct fake *new_fake_path(const char *path) {
     struct fake *f = calloc(1, sizeof *f);
-    const char *path = getenv("BOX_RENDER_NODE");
-    snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
+    snprintf(f->path, sizeof f->path, "%s", path);
     f->nodes[2] = f->path;
     f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
     snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
@@ -179,23 +179,66 @@ static struct fake *new_fake(void) {
     pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
     return f;
 }
+static struct fake *new_fake(void) {
+    const char *p = getenv("BOX_RENDER_NODE");
+    return new_fake_path(p && *p ? p : "/dev/null");
+}
 /* KWin asks its EGL device for the DRM node it draws on (EGL_EXT_device_drm_render_node) and tells its clients that device in the dmabuf
  * feedback. Zink on Turnip (KGSL) has no DRM device, so Mesa answers with nothing and KWin advertises no usable GPU ("Failed to open drm
- * node"; Chromium then finds none). With BOX_RENDER_NODE set (boxld's stand-in node), an empty answer becomes that node. Both the call
- * by name and the one through eglGetProcAddress are covered. Without BOX_RENDER_NODE nothing changes. */
+ * node"; Chromium then finds none). With BOX_RENDER_NODE set (boxld's stand-in node), the device lists the extension and an empty answer
+ * becomes that node. Both the call by name and the one through eglGetProcAddress are covered. Without BOX_RENDER_NODE nothing changes. */
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#define EGL_EXTENSIONS_ 0x3055
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
-    if ((!r || !*r) && node && *node && (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT)) return node;
+    if (!node || !*node) return r;
+    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r ? r : node;
+    if (name == EGL_EXTENSIONS_) {
+        /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. */
+        static char *list;
+        if (!list) {
+            static const char add[] = " EGL_EXT_device_drm_render_node EGL_EXT_device_drm";
+            unsigned long n = (r ? strlen(r) : 0) + sizeof add;
+            list = malloc(n);
+            if (!list) return r;
+            snprintf(list, n, "%s%s", r ? r : "", add);
+        }
+        return list;
+    }
     return r;
 }
 void (*eglGetProcAddress(const char *name))(void) {
     void (*(*real)(const char *))(void) = dlsym(RTLD_NEXT, "eglGetProcAddress");
     if (name && !strcmp(name, "eglQueryDeviceStringEXT")) return (void (*)(void))eglQueryDeviceStringEXT;
     return real ? real(name) : 0;
+}
+/* Zink chooses the Vulkan device by the DRM device number it reads from the descriptor: drmGetDevice2(fd), then stat() of
+ * the render node that device names. boxld's stand-in node is a memfd whose fstat says 226:128, and Turnip reports no DRM
+ * numbers, so no physical device matches and Zink refuses to make a screen ("failed to choose pdev", no OpenGL anywhere).
+ * Answering for that descriptor with a device whose node has no device number (0:0) makes Zink take the one GPU there is.
+ * The node itself stays 226:128 for everyone else (KWin's dmabuf feedback, libdrm's lookups). */
+#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"
+static int boxld_node(int fd) {
+    char link[32], path[256];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
+}
+int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
+    if (device && boxld_node(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
+    return real ? real(fd, flags, device) : -ENODEV;
+}
+int stat(const char *path, struct stat *st) {
+    if (path && st && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    static int (*real)(const char *, struct stat *);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
+    return real ? real(path, st) : -1;
 }
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     int r;
