@@ -67,14 +67,17 @@ struct Tracked {
     ahb: Arc<Ahb>,
     /// The last time the client committed this buffer to a surface.
     last: std::time::Instant,
+    /// Whether the client ever committed this buffer: a compositor holds buffers it has used for later
+    /// reuse (kwin's swapchain), so only buffers that were never attached are safe to reclaim.
+    ever_attached: bool,
 }
 static OUT: LazyLock<Mutex<Vec<Tracked>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// How long a buffer may sit unused (shown by no surface, committed by no client) before it is reclaimed.
-const LEAK_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a buffer may sit unused before it is reclaimed.
+const LEAK_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn track(buffer: wl_buffer::WlBuffer, ahb: Arc<Ahb>) {
-    OUT.lock().unwrap().push(Tracked { buffer, ahb, last: std::time::Instant::now() });
+    OUT.lock().unwrap().push(Tracked { buffer, ahb, last: std::time::Instant::now(), ever_attached: false });
 }
 
 /// The client destroyed its buffer object: it is no longer outstanding.
@@ -88,6 +91,7 @@ pub fn touch(serial: u64) {
     for t in OUT.lock().unwrap().iter_mut() {
         if t.ahb.serial == serial {
             t.last = now;
+            t.ever_attached = true;
         }
     }
 }
@@ -110,22 +114,28 @@ pub fn unmark_shown(serial: u64) {
     }
 }
 
-/// Reclaims hardware buffers a client holds without showing or destroying them: ones no surface shows, none
-/// has committed for a while, and neither the pool nor any surface needs their memory (the buffer's resource
-/// data and this tracker are their only holders). The wl_buffer resource is destroyed server side, so the
-/// client's proxy dies with it and its dma-buf fd closes, returning the memory to the system.
+/// Reclaims hardware buffers a client created and then abandoned without ever showing them: ones no surface
+/// shows, the client never committed once, and neither the pool nor any surface needs their memory (the
+/// buffer's resource data and this tracker are their only holders). The wl_buffer resource is destroyed
+/// server side, so the client's proxy dies with it and its dma-buf fd closes, returning the memory to the
+/// system. Compositors hold used buffers for later reuse, so anything ever attached is left alone.
+/// Set BOX_WL_NO_EVICT, or create /data/data/dev.box/files/no-evict, to disable this entirely.
 pub fn evict_leaked(dh: &DisplayHandle) -> usize {
+    if std::env::var_os("BOX_WL_NO_EVICT").is_some() || std::path::Path::new("/data/data/dev.box/files/no-evict").exists() {
+        return 0;
+    }
     let mut out = OUT.lock().unwrap();
     let mut evicted = 0;
     out.retain(|t| {
-        // Two holders means the resource data and this tracker: no surface shows it and the pool does not
-        // need it, so the client is only holding it.
-        if SHOWN.lock().unwrap().contains_key(&t.ahb.serial) || Arc::strong_count(&t.ahb) > 2 || t.last.elapsed() < LEAK_GRACE {
+        // Never attached: the client made it and threw it away. Two holders means the resource data and this
+        // tracker: no surface shows it and the pool does not need it, so the client is only holding it.
+        if t.ever_attached || SHOWN.lock().unwrap().contains_key(&t.ahb.serial) || Arc::strong_count(&t.ahb) > 2 || t.last.elapsed() < LEAK_GRACE {
             return true;
         }
         match dh.backend_handle().destroy_object::<BoxBufferData>(&t.buffer.id()) {
             Ok(()) => {
                 evicted += 1;
+                crate::log(&format!("reclaimed a leaked hardware buffer ({})", live_buffers()));
                 false
             }
             // The resource is already gone (the client disconnected): drop the stale tracker entry; the
@@ -135,7 +145,6 @@ pub fn evict_leaked(dh: &DisplayHandle) -> usize {
     });
     if evicted > 0 {
         crate::metrics::EVICTED.fetch_add(evicted as u64, std::sync::atomic::Ordering::Relaxed);
-        crate::log(&format!("reclaimed {evicted} leaked hardware buffers ({} live)", live_buffers()));
     }
     evicted
 }
