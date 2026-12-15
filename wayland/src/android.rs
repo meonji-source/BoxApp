@@ -129,6 +129,7 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) -> Option<i32> {
 fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize, fullscreen: bool) -> std::io::Result<Running> {
     // Bind before returning, so the client can connect as soon as it is launched.
     let _ = std::fs::remove_file(socket.with_file_name("box-wl.log"));
+    let _ = std::fs::remove_file(crate::SHARED_LOG);
     crate::set_log(socket.with_file_name("box-wl.log"));
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);

@@ -285,14 +285,23 @@ impl ClientData for ClientState {
 }
 
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// A copy of the compositor's log where it can be read from outside the app (Termux reads it at
+/// ~/storage/shared/Box/output/box-wl.log); the app targets SDK 28, so legacy storage access is granted.
+const SHARED_LOG: &str = "/sdcard/Box/output/box-wl.log";
 /// Appends a line to the compositor's log file (next to its socket, so the guest can read it), if one was set.
 pub fn log(line: &str) {
     eprintln!("boxwl: {line}");
+    let stamp = format!("{:>9}ms", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
     if let Some(path) = LOG.get() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            use std::io::Write;
-            let _ = writeln!(f, "{:>9}ms {line}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
-        }
+        append_log(path, &stamp, line);
+    }
+    append_log(std::path::Path::new(SHARED_LOG), &stamp, line);
+}
+
+fn append_log(path: &std::path::Path, stamp: &str, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{stamp} {line}");
     }
 }
 pub fn live_hw_buffers() -> i64 {
