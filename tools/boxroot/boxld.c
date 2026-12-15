@@ -41,6 +41,7 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 #define ENOSYS 38
 #define ENOSPC 28
 #define ENOTTY 25
+#define EFAULT 14
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define PROT_EXEC 4
@@ -106,6 +107,7 @@ static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
 static int trace_all;
 static int nogpu;
+static char FB[400];                        /* BOX_FB=<host dir>: the stand-in framebuffer /dev/fb0 (a shared file, fbdev ioctls) and the firmware logo under /sys/firmware/acpi/bgrt are on */
 static char DRM[400];                       /* BOX_DRM=<host dir>: the stand-in GPU (render node, sysfs overlay, DRM ioctls) is on */
 static int trace = -1; static char TRACE[400]; static unsigned long traced;
 static char **g_env;                        /* kept so a re-exec without BOX_* in its environment still gets them */
@@ -209,6 +211,7 @@ static int guest_abs(char *out, unsigned long cap, int dfd, const char *p) {
  * which descriptor or cwd it is evaluated against. */
 struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; };
 static int drm_overlay(struct tp *t, const char *p);
+static int fb_overlay(struct tp *t, const char *p);
 static void classify(struct tp *t, int dfd, const char *p) {
     t->kind = 0; t->dfd = dfd; t->path = p;
     if (!p || !p[0]) return;
@@ -220,6 +223,7 @@ static void classify(struct tp *t, int dfd, const char *p) {
         p = t->gbuf;
     }
     if (DRM[0] && drm_overlay(t, p)) return;
+    if (FB[0] && fb_overlay(t, p)) return;
     int best = -1; unsigned bl = 0;
     for (int i = 0; i < nbinds; i++) {
         unsigned gl = binds[i].gl;
@@ -527,6 +531,90 @@ static int drm_overlay(struct tp *t, const char *p) {
     return 0;
 }
 
+/* ---- stand-in framebuffer (BOX_FB) ----
+ * Plymouth (a distro's own boot splash) draws into /dev/fb0 through its frame-buffer renderer. There is no such device in an app, so with
+ * BOX_FB=<dir> this loader answers for it: opening /dev/fb0 opens the real file <dir>/fb0 (pixels, 32 bits each, W*H*4 bytes; W and H are in
+ * <dir>/fb0.geom), which the guest maps like a framebuffer and the app maps too, to put the pictures on the screen. stat says character device
+ * 29:0, and the fbdev ioctls (type 'F') are answered here. The file is recognised by its device and inode, found once at start.
+ * <dir>/bgrt is served as /sys/firmware/acpi/bgrt: the firmware's boot logo, which Plymouth's bgrt theme draws first and puts a spinner under. */
+static u64 fb_dev, fb_ino; static u32 fbw, fbh; static char FBFILE[420];
+static const char FB_NODE[] = "/dev/fb0";
+static int fb_is_node(const char *p) { return p && seq(p, FB_NODE); }
+
+static void fb_init(void) {
+    unsigned long dl = slen(FB);
+    if (dl + 12 >= sizeof FBFILE) { FB[0] = 0; return; }
+    char g[420]; memcpy(g, FB, dl); memcpy(g + dl, "/fb0.geom", 10);
+    char buf[40]; long fd = s4(N_openat, AT_FDCWD, (long)g, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) { FB[0] = 0; return; }
+    long n = s3(N_read, fd, (long)buf, sizeof buf - 1); s1(N_close, fd);
+    if (n <= 0) { FB[0] = 0; return; }
+    buf[n] = 0;
+    u32 v[2] = {0, 0}; int k = 0;
+    for (long i = 0; i < n && k < 2; i++) {
+        if (buf[i] >= '0' && buf[i] <= '9') v[k] = v[k] * 10 + (u32)(buf[i] - '0');
+        else if (v[k]) k++;
+    }
+    fbw = v[0]; fbh = v[1];
+    memcpy(FBFILE, FB, dl); memcpy(FBFILE + dl, "/fb0", 5);
+    char st[128];
+    if (!fbw || !fbh || s4(N_newfstatat, AT_FDCWD, (long)FBFILE, (long)st, 0) != 0) { FB[0] = 0; return; }
+    fb_dev = *(u64 *)st; fb_ino = *(u64 *)(st + 8);
+}
+static long fb_open(u64 flags) { return s4(N_openat, AT_FDCWD, (long)FBFILE, (long)(flags & ~(u64)(O_CREAT | 0x200 /* O_TRUNC */ | 0x400 /* O_APPEND */)), 0); }
+static int fb_fd_is(long fd) {
+    char st[128];
+    if (s2(N_fstat, fd, (long)st) != 0) return 0;
+    return *(u64 *)st == fb_dev && *(u64 *)(st + 8) == fb_ino;
+}
+static void fb_fix_stat(long fd, long r, void *st) {
+    if (r != 0 || !st || !fb_fd_is(fd)) return;
+    char *c = (char *)st;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = (29UL << 8); *(i64 *)(c + 48) = 0;
+}
+static void fb_fix_statx(long r, void *st) {
+    if (r != 0 || !st) return;
+    char *c = (char *)st;
+    if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 32) != fb_ino || *(u64 *)(c + 40) != (u64)fbw * fbh * 4) return;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = 29; *(u32 *)(c + 132) = 0; *(u64 *)(c + 40) = 0;
+}
+static int fb_overlay(struct tp *t, const char *p) {
+    static const char g[] = "/sys/firmware/acpi/bgrt";
+    if (!FB[0] || p[0] != '/' || p[1] != 's') return 0;
+    unsigned long gl = sizeof g - 1;
+    if (sncmp(p, g, gl) || (p[gl] && p[gl] != '/')) return 0;
+    unsigned long dl = slen(FB), pl = slen(p + gl);
+    if (dl + 5 + pl + 1 > sizeof t->buf) { t->kind = -ENAMETOOLONG; return 1; }
+    memcpy(t->buf, FB, dl); memcpy(t->buf + dl, "/bgrt", 5); memcpy(t->buf + dl + 5, p + gl, pl + 1);
+    t->kind = 0; t->dfd = AT_FDCWD; t->path = t->buf;
+    return 1;
+}
+/* struct fb_var_screeninfo is 40 u32s, struct fb_fix_screeninfo 80 bytes (LP64). The pixels are R, G, B, A bytes, so the app can copy them straight into an ARGB_8888 bitmap. */
+static void fb_var(u32 *v) {
+    for (int i = 0; i < 40; i++) v[i] = 0;
+    v[0] = fbw; v[1] = fbh; v[2] = fbw; v[3] = fbh;                  /* xres, yres, xres_virtual, yres_virtual (no panning room) */
+    v[6] = 32;                                                       /* bits_per_pixel */
+    v[8] = 0; v[9] = 8; v[11] = 8; v[12] = 8; v[14] = 16; v[15] = 8; v[17] = 24; v[18] = 8;   /* red at bit 0, green 8, blue 16, alpha 24: the bytes are R, G, B, A in memory, which is what an Android bitmap holds */
+    v[22] = 0xffffffffu; v[23] = 0xffffffffu;                        /* height, width in mm: unknown */
+}
+static long fb_ioctl(unsigned long req, void *arg) {
+    switch (req & 0xff) {
+    case 0x00: case 0x01: if (!arg) return -EFAULT; fb_var((u32 *)arg); return 0;   /* FBIOGET_VSCREENINFO, FBIOPUT_VSCREENINFO: the mode is fixed, so a request to set one gets the one mode back */
+    case 0x02: {                                                     /* FBIOGET_FSCREENINFO */
+        if (!arg) return -EFAULT;
+        char *c = (char *)arg;
+        for (int i = 0; i < 80; i++) c[i] = 0;
+        memcpy(c, "BoxFB", 6);
+        *(u32 *)(c + 24) = fbw * fbh * 4;                            /* smem_len */
+        *(u32 *)(c + 36) = 2;                                        /* visual: FB_VISUAL_TRUECOLOR */
+        *(u32 *)(c + 48) = fbw * 4;                                  /* line_length */
+        return 0;
+    }
+    case 0x04: case 0x05: case 0x06: case 0x11: return 0;            /* FBIOGETCMAP, PUTCMAP, PAN_DISPLAY, BLANK: nothing to do */
+    }
+    return -ENOTTY;
+}
+
 struct drm_version { i32 major, minor, patch; u32 pad; u64 name_len; u64 name; u64 date_len; u64 date; u64 desc_len; u64 desc; };
 static void drm_str(u64 *len, u64 buf, const char *v) {               /* libdrm asks twice: lengths first, then with buffers */
     u64 n = slen(v), room = *len; *len = n;
@@ -781,6 +869,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             if (same) return s4(N_openat, -100 /* AT_FDCWD */, (long)"/dev/null", a[2] & ~(long)(O_CREAT | 0x200 /* O_TRUNC */), 0);
         }
         if (DRM[0] && drm_is_node((const char *)a[1])) return drm_open((u64)a[2]);
+        if (FB[0] && fb_is_node((const char *)a[1])) return fb_open((u64)a[2]);
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
@@ -814,6 +903,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (!p || !p[0]) {                                           /* AT_EMPTY_PATH on a descriptor: no path to translate */
             long r = isx ? s5(nr, a[0], a[1], a[2], a[3], a[4]) : s4(nr, a[0], a[1], a[2], a[3]);
             if (DRM[0]) { if (isx) drm_fix_statx(a[0], r, (void *)a[4], 1); else drm_fix_stat(a[0], r, (void *)a[2], 1); }
+            if (FB[0]) { if (isx) fb_fix_statx(r, (void *)a[4]); else fb_fix_stat(a[0], r, (void *)a[2]); }
             if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
             return r;
         }
@@ -821,6 +911,12 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             long fd = drm_open(O_CLOEXEC); if (fd < 0) return fd;
             long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
             if (isx) drm_fix_statx(fd, r, (void *)a[4], 0); else drm_fix_stat(fd, r, (void *)a[2], 0);
+            s1(N_close, fd); return r;
+        }
+        if (FB[0] && fb_is_node(p)) {
+            long fd = fb_open(O_RDONLY | O_CLOEXEC); if (fd < 0) return fd;
+            long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
+            if (isx) fb_fix_statx(r, (void *)a[4]); else fb_fix_stat(fd, r, (void *)a[2]);
             s1(N_close, fd); return r;
         }
         classify(&t, (int)a[0], p);
@@ -837,13 +933,17 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
         return r;
     }
-    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1], 1); fix_stat(r, (void *)a[1]); return r; }
-    case N_ioctl:                                                    /* only DRM requests (type 'd') are trapped, and only when BOX_DRM is on */
-        if (DRM[0] && drm_fd_is_node(a[0])) return drm_ioctl((unsigned long)a[1], (void *)a[2]);
+    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1], 1); if (FB[0]) fb_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_ioctl: {                                                  /* trapped: DRM requests (type 'd') with BOX_DRM, fbdev ones ('F') with BOX_FB; with both the filter also lets 'D' and 'f' in, which pass through */
+        unsigned ty = (unsigned)(a[1] >> 8) & 0xff;
+        if (DRM[0] && ty == 0x64 && drm_fd_is_node(a[0])) return drm_ioctl((unsigned long)a[1], (void *)a[2]);
+        if (FB[0] && ty == 0x46 && fb_fd_is(a[0])) return fb_ioctl((unsigned long)a[1], (void *)a[2]);
         return s3(nr, a[0], a[1], a[2]);
+    }
     case N_faccessat: case N_faccessat2: {
         long flags = nr == N_faccessat2 ? a[3] : 0;
         if (DRM[0] && drm_is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;      /* readable and writable, never executable */
+        if (FB[0] && fb_is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_faccessat2, t.dfd, (long)t.path, a[2], flags);
@@ -1087,6 +1187,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
         strneed = 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
         if (TRACE[0]) strneed += 10 + slen(TRACE) + 1;
         if (DRM[0]) strneed += 9 + slen(DRM) + 1;
+        if (FB[0]) strneed += 8 + slen(FB) + 1;
         for (int i = 0; i < nbinds; i++) {
             strneed += (i ? 1 : 0) + slen(binds[i].g);
             if (!seq(binds[i].g, binds[i].h)) strneed += 1 + slen(binds[i].h);
@@ -1120,6 +1221,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
         nenv[k++] = p; memcpy(p, "BOX_LD=", 7); scpy(p + 7, LD, 400); p += 7 + slen(LD) + 1;
         if (TRACE[0]) { nenv[k++] = p; memcpy(p, "BOX_TRACE=", 10); scpy(p + 10, TRACE, 400); p += 10 + slen(TRACE) + 1; }
         if (DRM[0]) { nenv[k++] = p; memcpy(p, "BOX_DRM=", 8); scpy(p + 8, DRM, 400); p += 8 + slen(DRM) + 1; }
+        if (FB[0]) { nenv[k++] = p; memcpy(p, "BOX_FB=", 7); scpy(p + 7, FB, 400); p += 7 + slen(FB) + 1; }
         nenv[k++] = p; memcpy(p, "BOX_BINDS=", 10);
         { char *q = p + 10; for (int i = 0; i < nbinds; i++) {
             if (i) *q++ = ':';
@@ -1154,7 +1256,9 @@ static void install(void) {
     enum { NN = sizeof nrs / sizeof nrs[0] };
     static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
     int NC = 1;
-    if (DRM[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xff00, 0x6400 };   /* ioctl: trap DRM requests only, type 'd' in bits 8-15 of the request */
+    if (DRM[0] && FB[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xdd00, 0x4400 };   /* ioctl: types 'd' (DRM) and 'F' (fbdev) are 0x64 and 0x46, which differ in bits 1 and 5 only; with those bits ignored 'D' and 'f' are trapped too and pass through */
+    else if (DRM[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xff00, 0x6400 };   /* ioctl: trap DRM requests only, type 'd' in bits 8-15 of the request */
+    else if (FB[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xff00, 0x4600 };
     static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
     const u16 LD_ = 0x20, JEQ = 0x15, JGE = 0x35, RET = 0x06;
@@ -1355,9 +1459,15 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_TRACE=", 10) == 0) scpy(TRACE, *v + 10, sizeof TRACE);
         else if (sncmp(*v, "BOX_TRACE_ALL=", 14) == 0) trace_all = 1;
         else if (sncmp(*v, "BOX_DRM=", 8) == 0) scpy(DRM, *v + 8, sizeof DRM);
+        else if (sncmp(*v, "BOX_FB=", 7) == 0) scpy(FB, *v + 7, sizeof FB);
         else if (sncmp(*v, "BOX_NO_GPU=", 11) == 0) nogpu = 1;
     }
     if (nogpu) DRM[0] = 0;
+    if (FB[0]) fb_init();
+    if (DRM[0]) {                                                    /* the experiment's marker file in the tree */
+        char m[420]; unsigned long dl = slen(DRM);
+        if (dl + 10 < sizeof m) { memcpy(m, DRM, dl); memcpy(m + dl, "/fd-rdev0", 10); drm_fd0 = s3(N_faccessat, AT_FDCWD, (long)m, 0) == 0; }
+    }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;
