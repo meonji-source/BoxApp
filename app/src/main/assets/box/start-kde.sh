@@ -4,6 +4,31 @@
 # Plasma runs inside KWin. Logs: /tmp/dbus.log /tmp/kwin.log /tmp/sycoca.log /tmp/plasma.log
 RT="${XDG_RUNTIME_DIR:-/tmp}"
 HOST="$WAYLAND_DISPLAY"
+# The boot splash: the distro's own Plymouth, drawing into boxld's stand-in /dev/fb0 (BOX_FB; the app shows that picture), with the Xiaomi
+# logo from /sys/firmware/acpi/bgrt where the app's own start-up screen had it. Only when Plymouth is installed and the stand-in exists.
+# The distro's theme is used if it has one (a plymouthd.conf); Alpine has none, so bgrt (the firmware logo with a spinner under it).
+rm -f /tmp/box-wayland/splash-done
+if [ -e /dev/fb0 ] && command -v plymouthd >/dev/null 2>&1 && command -v plymouth >/dev/null 2>&1; then
+  pkill -KILL plymouthd 2>/dev/null
+  mkdir -p /run/plymouth /etc/plymouth /var/lib/plymouth
+  if ! grep -qs '^Theme=' /etc/plymouth/plymouthd.conf /usr/share/plymouth/plymouthd.defaults 2>/dev/null; then
+    T=spinner; [ -d /usr/share/plymouth/themes/bgrt ] && T=bgrt
+    printf '[Daemon]\nTheme=%s\nShowDelay=0\nDeviceTimeout=2\n' "$T" > /etc/plymouth/plymouthd.conf
+  fi
+  # No udev, no virtual terminal here: Plymouth is told to go straight to the framebuffer. It forks into the background.
+  plymouthd --mode=boot --pid-file=/run/plymouth/pid --kernel-command-line="plymouth.ignore-udev splash" >/tmp/plymouthd.log 2>&1
+  plymouth show-splash >>/tmp/plymouthd.log 2>&1
+  plymouth update --status="starting the session" >>/tmp/plymouthd.log 2>&1
+  # When the desktop is up (KWin and Plasma both running, and a moment for the first picture) the app is told, and dissolves to it.
+  ( i=0
+    while [ $i -lt 240 ]; do
+      pidof kwin_wayland >/dev/null 2>&1 && pidof plasmashell >/dev/null 2>&1 && break
+      sleep 1; i=$((i + 1))
+    done
+    [ $i -ge 240 ] || sleep 3
+    plymouth quit --retain-splash >>/tmp/plymouthd.log 2>&1
+    : > /tmp/box-wayland/splash-done ) >/dev/null 2>&1 &
+fi
 # Starting KDE again inside the same Box leaves the previous session's programs alive. They hold its old D-Bus and Wayland sockets:
 # Klipper kept answering on a dead bus (so the clipboard bridge talked to it and nothing arrived), and a second Plasma stacks up
 # behind the new one. End them, the old bus included, before anything new starts. (pkill -f on the command line: names are cut to

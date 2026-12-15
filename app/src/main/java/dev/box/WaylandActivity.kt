@@ -118,6 +118,7 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
                 setOnClickListener { diagClick() }
             }
             addView(diagButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
+            splash = startSplash(this)
         })
         // The debug overlay is Android UI on top of the desktop: it would hide part of the screen and take the mouse there.
         // It stays out of the way until Ctrl+Alt+D (or three fingers are not needed: a key is enough).
@@ -686,7 +687,32 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         super.onPause()
     }
 
+    /** The start-up splash over the desktop that is starting (see Splash.kt): only for KDE, and only if the guest has Plymouth. */
+    private var splash: SplashView? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun startSplash(root: FrameLayout): SplashView? {
+        val wanted = intent.getBooleanExtra(FULLSCREEN, false) && (intent.getStringExtra(COMMAND) ?: "").contains("start-kde") && Splash.available(this)
+        val g = Splash.geometry(this)
+        val dir = if (wanted) Splash.prepare(this, g) else null
+        if (dir == null) { Splash.dir(this).deleteRecursively(); return null }     // no BOX_FB for this session
+        val v = SplashView(this, g, dir)
+        v.onGone = { (v.parent as? ViewGroup)?.removeView(v); splash = null }
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        val started = android.os.SystemClock.elapsedRealtime()
+        // The desktop says it is up by making a file; if it never does (the session failed), the picture does not stay over the error.
+        handler.post(object : Runnable {
+            override fun run() {
+                val sv = splash ?: return
+                if (sv.readyToLeave(this@WaylandActivity) || android.os.SystemClock.elapsedRealtime() - started > 120_000) sv.fadeOut()
+                else handler.postDelayed(this, 200)
+            }
+        })
+        return v
+    }
+
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         if (active === this) active = null
         runCatching { stopLockTask() }
         super.onDestroy()

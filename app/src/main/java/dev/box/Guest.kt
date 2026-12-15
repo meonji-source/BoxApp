@@ -21,7 +21,9 @@ object Guest {
         // Debugging aid, off by default: create files/box-trace to log failed path calls and execs to /tmp/boxld-trace.txt in the guest.
         (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList()) +
         // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM): on unless ~/.box-no-drm exists in the guest.
-        (drmTree(c)?.let { listOf("BOX_DRM=${it.path}") } ?: emptyList())
+        (drmTree(c)?.let { listOf("BOX_DRM=${it.path}") } ?: emptyList()) +
+        // The stand-in framebuffer and firmware logo for Plymouth (see Splash.kt); there only when the desktop's start-up has made them.
+        (Splash.dir(c).takeIf { File(it, "fb0.geom").exists() }?.let { listOf("BOX_FB=${it.path}") } ?: emptyList())
 
     /**
      * The sysfs tree boxld serves for its stand-in render node (same content as tools/boxroot/drmtree.sh), made fresh each start.
