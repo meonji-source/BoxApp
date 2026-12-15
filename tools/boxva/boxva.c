@@ -16,6 +16,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,24 @@
 #include <va/va_drmcommon.h>
 
 #define BOX_SOCK_PATH   "/tmp/box-media.sock"
+
+/* Trace file in the guest's /tmp (= <rootfs>/tmp), so the app side and the
+ * host can see where the tunnel stops without attaching a debugger. */
+static void trace(const char *fmt, ...)
+{
+    static FILE *f;
+    va_list ap;
+    if (!f) {
+        f = fopen("/tmp/boxva-trace", "ae");
+        if (!f)
+            return;
+    }
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fflush(f);
+}
 
 #define MSG_DECODE      1   /* guest -> app: picture buffers */
 #define MSG_ACK         2   /* app -> guest: decode request accepted */
@@ -546,9 +565,11 @@ static int ctx_open_socket(BoxContext *c)
     sa.sun_family = AF_UNIX;
     strncpy(sa.sun_path, BOX_SOCK_PATH, sizeof(sa.sun_path) - 1);
     if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        trace("connect %s failed: %s", BOX_SOCK_PATH, strerror(errno));
         close(fd);
         return -1;
     }
+    trace("connect %s ok", BOX_SOCK_PATH);
     c->sock = fd;
     return 0;
 }
@@ -813,8 +834,10 @@ static VAStatus box_EndPicture(VADriverContextP ctx, VAContextID context)
 
     if (!c)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
-    if (c->sock < 0 && ctx_open_socket(c))
+    if (c->sock < 0 && ctx_open_socket(c)) {
+        trace("EndPicture: no socket, picture %llu dropped", (unsigned long long)c->next_pts);
         return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
 
     if (!c->have_extradata && profile_is_h264(c->profile) && c->pic &&
         c->pic_len >= sizeof(VAPictureParameterBufferH264)) {
@@ -824,6 +847,9 @@ static VAStatus box_EndPicture(VADriverContextP ctx, VAContextID context)
     }
 
     pts = c->next_pts++;
+    trace("EndPicture: pts=%llu profile=%d %dx%d slices=%d extradata=%zu",
+          (unsigned long long)pts, c->profile, c->width, c->height,
+          c->nslices, extradata_len);
     buf_u32(&b, (uint32_t)c->profile);
     buf_u32(&b, (uint32_t)c->width);
     buf_u32(&b, (uint32_t)c->height);
@@ -846,9 +872,11 @@ static VAStatus box_EndPicture(VADriverContextP ctx, VAContextID context)
     r = send_msg(c->sock, MSG_DECODE, b.p, (uint32_t)b.len, -1);
     free(b.p);
     if (r || ctx_wait_ack(c)) {
+        trace("EndPicture: send/ack failed (send=%d), dropping context socket", r);
         ctx_close_socket(c);
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
+    trace("EndPicture: acked pts=%llu", (unsigned long long)pts);
     ctx_reset_picture(c);
     return VA_STATUS_SUCCESS;
 }
@@ -910,6 +938,7 @@ static VAStatus box_CreateConfig(VADriverContextP ctx, VAProfile profile,
 {
     int i, slot = -1;
     (void)ctx;
+    trace("CreateConfig: profile=%d entrypoint=%d", profile, entrypoint);
     if (!profile_supported(profile))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (entrypoint != VAEntrypointVLD)
@@ -1087,6 +1116,8 @@ static VAStatus box_CreateContext(VADriverContextP ctx, VAConfigID config_id,
     g_contexts[slot].sock = -1;
     g_contexts[slot].target = -1;
     *context = g_contexts[slot].id;
+    trace("CreateContext: ctx=%d profile=%d %dx%d", (int)g_contexts[slot].id,
+          g_contexts[slot].profile, picture_width, picture_height);
     return VA_STATUS_SUCCESS;
 }
 
@@ -1192,10 +1223,14 @@ static VAStatus box_SyncSurface(VADriverContextP ctx, VASurfaceID surface)
         return failed ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS;
     }
     c = ctx_by_id(s->ctx);
-    if (!c || c->sock < 0)
+    if (!c || c->sock < 0) {
+        trace("SyncSurface: surface %d ctx=%d sock missing", surface, s->ctx);
         return VA_STATUS_ERROR_INVALID_CONTEXT;
-    if (ctx_wait_surface(c, surface))
+    }
+    if (ctx_wait_surface(c, surface)) {
+        trace("SyncSurface: wait failed for surface %d", surface);
         return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
     s->failed = 0;
     return VA_STATUS_SUCCESS;
 }
@@ -1242,11 +1277,16 @@ static VAStatus box_ExportSurfaceHandle(VADriverContextP ctx,
     if (mem_type != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2)
         return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
     s = surface_by_id(surface_id);
-    if (!s || !s->have_frame || s->fd < 0)
+    if (!s || !s->have_frame || s->fd < 0) {
+        trace("ExportSurface: surface %d not ready (s=%p have=%d fd=%d)",
+              surface_id, (void *)s, s ? s->have_frame : -1, s ? s->fd : -1);
         return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
     fd = dup(s->fd);
     if (fd < 0)
         return VA_STATUS_ERROR_OPERATION_FAILED;
+    trace("ExportSurface: surface %d fd=%d %dx%d", surface_id, fd,
+          s->fwidth, s->fheight);
 
     memset(d, 0, sizeof(*d));
     d->fourcc = VA_FOURCC_NV12;
@@ -1507,6 +1547,7 @@ static VAStatus box_init(VADriverContextP ctx)
 {
     struct VADriverVTable *vt = ctx->vtable;
 
+    trace("box_init: driver loaded");
     if (!vt)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     ctx->max_profiles = 8;
