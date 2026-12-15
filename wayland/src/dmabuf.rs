@@ -109,14 +109,22 @@ fn send_feedback(fb: &ZwpLinuxDmabufFeedbackV1) {
     }
     let device = DEVICE.to_ne_bytes().to_vec();
     let indices: Vec<u8> = (0..FORMATS.len() as u16).flat_map(|i| i.to_ne_bytes()).collect();
+    let v = fb.version();
+    crate::log(&format!(
+        "dmabuf feedback: client at version {}, {} formats, tranche {}{}",
+        v,
+        FORMATS.len(),
+        if v >= 6 { "sampling" } else { "no flags" },
+        if v < 6 { ", main device event" } else { "" }
+    ));
     // Older clients need the main device event; version 6 clients read the device from the tranches instead.
-    if fb.version() < 6 {
+    if v < 6 {
         fb.main_device(device.clone());
     }
     fb.format_table(fd.as_fd(), table.len() as u32);
     fb.tranche_target_device(device);
     fb.tranche_formats(indices);
-    if fb.version() >= 6 {
+    if v >= 6 {
         // Version 6 requires at least one flag per tranche. Box samples the client's buffers as EGL textures,
         // which is what the sampling flag describes.
         fb.tranche_flags(TrancheFlags::Sampling);
