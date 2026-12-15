@@ -524,6 +524,49 @@ static void session_send_empty(Session *s, uint64_t pts)
     send_msg(s->fd, MSG_FRAME, &m, sizeof(m), -1);
 }
 
+/* MediaCodec produces output asynchronously, so a single non-blocking drain
+ * right after feeding usually finds nothing.  Poll until the frame with this
+ * picture's timestamp shows up (or the stream ends / we give up) so every
+ * picture gets exactly one answer and vaSyncSurface() cannot hang. */
+static void session_wait_frame(Session *s, JNIEnv *env, uint64_t pts)
+{
+    int64_t waited_us = 0;
+    int done = 0;
+
+    while (!done && waited_us < 4000000) {
+        AMediaCodecBufferInfo info;
+        ssize_t idx = AMediaCodec_dequeueOutputBuffer(s->codec, &info, 5000);
+
+        if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+            waited_us += 5000;
+            continue;
+        }
+        if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
+            idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
+            continue;
+        if (idx < 0) {
+            LOGW("decoder error while waiting for pts %llu",
+                 (unsigned long long)pts);
+            s->failed = 1;
+            session_send_empty(s, pts);
+            return;
+        }
+        if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+            AMediaCodec_releaseOutputBuffer(s->codec, (size_t)idx, false);
+            session_send_empty(s, pts);
+            return;
+        }
+        AMediaCodec_releaseOutputBuffer(s->codec, (size_t)idx, true);
+        session_send_frame(s, env, (uint64_t)info.presentationTimeUs);
+        if ((uint64_t)info.presentationTimeUs == pts)
+            done = 1;
+    }
+    if (!done) {
+        LOGW("no output for pts %llu in 4s", (unsigned long long)pts);
+        session_send_empty(s, pts);
+    }
+}
+
 static void *session_main(void *arg)
 {
     Session *s = arg;
@@ -622,7 +665,7 @@ static void *session_main(void *arg)
             if (s->failed)
                 session_send_empty(s, pts);
             else
-                session_drain(s, env);
+                session_wait_frame(s, env, pts);
         } else if (hdr.type == MSG_EOS) {
             if (s->configured && !s->failed) {
                 ssize_t idx = AMediaCodec_dequeueInputBuffer(s->codec, 20000);
