@@ -132,7 +132,9 @@ pub fn evict_leaked(dh: &DisplayHandle) -> usize {
         if t.ever_attached || SHOWN.lock().unwrap().contains_key(&t.ahb.serial) || Arc::strong_count(&t.ahb) > 2 || t.last.elapsed() < LEAK_GRACE {
             return true;
         }
-        match dh.backend_handle().destroy_object::<BoxBufferData>(&t.buffer.id()) {
+        // The backend handle's type parameter is the server's state type (the display is Display<State>),
+        // not the object's data type: destroy_object downcasts the erased server state to State<D>.
+        match dh.backend_handle().destroy_object::<State>(&t.buffer.id()) {
             Ok(()) => {
                 evicted += 1;
                 crate::log(&format!("reclaimed a leaked hardware buffer ({})", live_buffers()));
