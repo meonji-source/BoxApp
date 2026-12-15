@@ -57,7 +57,7 @@ enum {
     N_fchmodat = 53, N_fchownat = 54, N_fchown = 55, N_openat = 56, N_close = 57, N_read = 63, N_pread64 = 67, N_readlinkat = 78,
     N_newfstatat = 79, N_fstat = 80, N_utimensat = 88, N_exit = 93, N_exit_group = 94, N_sigaction = 134, N_sigprocmask = 135,
     N_setregid = 143, N_setgid = 144, N_setreuid = 145, N_setuid = 146, N_setresuid = 147, N_getresuid = 148,
-    N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
+    N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_getsockopt = 209, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
     N_ioctl = 29, N_ftruncate = 46, N_memfd_create = 279, N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
@@ -1129,6 +1129,13 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
      * X11 clients then hung forever, ksmserver among them) got SIGSYS and, from here, ENOSYS. accept4 with no flags is the same call. */
     case N_accept: return s4(N_accept4, a[0], a[1], a[2], 0);
     case N_getuid: case N_geteuid: case N_getgid: case N_getegid: return 0;
+    case N_getsockopt: {                                             /* SO_PEERCRED: the peer is root too (plymouthd turns every non-root client away) */
+        long r = s5(nr, a[0], a[1], a[2], a[3], a[4]);
+        if (r == 0 && a[1] == 1 && a[2] == 17 && a[3] && a[4] && *(u32 *)a[4] >= 12) {
+            u32 *c = (u32 *)a[3]; if (c[1] == myuid) { c[1] = 0; c[2] = 0; }
+        }
+        return r;
+    }
     case N_getresuid: case N_getresgid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = 0; return 0;
     case N_setuid: case N_setgid: case N_setreuid: case N_setregid: case N_setresuid: case N_setresgid: case N_setgroups: return 0;
     }
@@ -1251,7 +1258,7 @@ static void install(void) {
         N_getcwd, N_bind, N_connect, N_sigaction, N_sigprocmask, N_sigsuspend, N_prctl, N_seccomp, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_openat2, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
-        N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
+        N_getgid, N_getegid, N_getsockopt, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
         N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
     enum { NN = sizeof nrs / sizeof nrs[0] };
     static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
