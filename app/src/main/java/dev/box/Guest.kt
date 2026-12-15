@@ -88,6 +88,9 @@ object Guest {
         put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
             "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/dri/renderD128}\" MOZ_GFX_SPOOF_GL_VERSION=\"\${MOZ_GFX_SPOOF_GL_VERSION:-OpenGL ES 3.2 (zink Vulkan) 25.1.9}\"\n" +
             "[ -f /nb/libva.so ] && export LIBVA_DRIVER_NAME=\"\${LIBVA_DRIVER_NAME:-libbox}\" LIBVA_DRIVERS_PATH=\"\${LIBVA_DRIVERS_PATH:-/nb}\" LD_LIBRARY_PATH=\"/nb\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"\n" +
+            // Firefox's VA-API probe is handed a render node by glxtest; with the stand-in GPU that only resolves when the
+            // node is named (libboxgbm answers the queries that have no answer otherwise). See tools/boxgbm.
+            "[ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=\"\${BOX_RENDER_NODE:-/dev/dri/renderD128}\"\n" +
             "exec /usr/bin/firefox \"\$@\"\n", true)
         // Sound: ALSA's default device is libboxalsa, which hands raw PCM to a pipe that AudioBridge plays (see AudioBridge.kt).
         // It keeps its own time: a write only copies into a ring and the position it reports is what has really been delivered.
@@ -153,6 +156,8 @@ if [ -f /nb/libva.so ]; then
   export LIBVA_DRIVERS_PATH=/nb
   export LD_LIBRARY_PATH=/nb${'$'}{LD_LIBRARY_PATH:+:${'$'}LD_LIBRARY_PATH}
 fi
+# The node glxtest names for the VA-API probe (libboxgbm's stand-in GPU; see tools/boxgbm).
+[ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=${'$'}{BOX_RENDER_NODE:-/dev/dri/renderD128}
 """
 
     /** [env] entries are NAME=value, added to the guest's clean environment. */

@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <unwind.h>
 #include <errno.h>
 #include <pthread.h>
@@ -273,6 +274,56 @@ void drmFreeDevice(drmDevicePtr *device) {
     }
     void (*real)(drmDevicePtr *) = dlsym(RTLD_NEXT, "drmFreeDevice");
     if (real) real(device);
+}
+
+/* Firefox decides whether VA-API exists with a small program, vaapitest: it is handed a render node name by glxtest, and only
+ * then asks libva for a display. On Box the node is a descriptor the loader stands in for, and glxtest can name it as the
+ * path this library gives Zink (/dev/shm/box-gpu-node) or as nothing at all (Zink's kopper display has no DRM device to
+ * describe). Neither name can be opened, so the probe gave up with "failed to open renderDeviceFD" and all of VA-API looked
+ * absent. The descriptor is never used: libbox's VA driver talks to the app over a socket, not to DRM. In the probe only, an
+ * unopenable DRM name is answered with /dev/null. The probe runs as a child of Firefox, so it inherits LD_PRELOAD. */
+#define VA_PROBE_NAME "vaapitest"
+static int va_probe(void) {
+    static int cached;
+    if (!cached) {
+        char comm[32] = "";
+        FILE *f = fopen("/proc/self/comm", "r");
+        if (f) { if (!fgets(comm, sizeof comm, f)) comm[0] = 0; fclose(f); comm[strcspn(comm, "\n")] = 0; }
+        cached = !strcmp(comm, VA_PROBE_NAME) ? 1 : -1;
+    }
+    return cached > 0;
+}
+static int va_probe_drm_name(const char *p) {
+    return !p || !*p || !strcmp(p, NODE_FOR_ZINK) || !strncmp(p, "/dev/dri/", 9);
+}
+static int open_real(const char *path, int flags, mode_t mode) {
+    static int (*real)(const char *, int, ...);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "open");
+    return real ? real(path, flags, mode) : -1;
+}
+static int open_maybe_probe(const char *path, int flags, va_list ap) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) mode = (mode_t)va_arg(ap, int);
+    int fd = open_real(path, flags, mode);
+    if (fd < 0 && va_probe() && va_probe_drm_name(path)) {
+        fd = open_real("/dev/null", O_RDWR | O_CLOEXEC, 0);
+        if (fd >= 0 && getenv("BOX_DRM_LOG"))
+            fprintf(stderr, "boxgbm: %s: %s is not openable; using the DRM stand-in's descriptor for the VA-API probe\n",
+                    VA_PROBE_NAME, path && *path ? path : "(empty path)");
+    }
+    return fd;
+}
+int open(const char *path, int flags, ...) {
+    va_list ap; va_start(ap, flags);
+    int fd = open_maybe_probe(path, flags, ap);
+    va_end(ap);
+    return fd;
+}
+int open64(const char *path, int flags, ...) {
+    va_list ap; va_start(ap, flags);
+    int fd = open_maybe_probe(path, flags, ap);
+    va_end(ap);
+    return fd;
 }
 
 /* ---- a note on where a crash happened (musl has no backtrace()) ---- */
