@@ -54,21 +54,26 @@ fn identity(fd: i32) -> Option<(u64, u64)> {
 }
 
 pub fn create_global(dh: &DisplayHandle) {
-    dh.create_global::<State, ZwpLinuxDmabufV1, ()>(4, ());
+    dh.create_global::<State, ZwpLinuxDmabufV1, ()>(6, ());
 }
 
 impl GlobalDispatch<ZwpLinuxDmabufV1, ()> for State {
     fn bind(_: &mut State, _: &DisplayHandle, _: &Client, resource: New<ZwpLinuxDmabufV1>, _: &(), init: &mut DataInit<'_, State>) {
         let dmabuf = init.init(resource, ());
-        // Versions before 4 learn the formats from events; newer ones also get them through feedback.
-        if dmabuf.version() >= 3 {
-            for f in FORMATS {
-                dmabuf.modifier(f, (LINEAR >> 32) as u32, LINEAR as u32);
+        // Version 3 learns the formats from modifier events, older versions from format events; version 4 and
+        // above get them through feedback instead, and must not receive the deprecated events.
+        match dmabuf.version() {
+            0..=2 => {
+                for f in FORMATS {
+                    dmabuf.format(f);
+                }
             }
-        } else {
-            for f in FORMATS {
-                dmabuf.format(f);
+            3 => {
+                for f in FORMATS {
+                    dmabuf.modifier(f, (LINEAR >> 32) as u32, LINEAR as u32);
+                }
             }
+            _ => {}
         }
     }
 }
@@ -104,11 +109,18 @@ fn send_feedback(fb: &ZwpLinuxDmabufFeedbackV1) {
     }
     let device = DEVICE.to_ne_bytes().to_vec();
     let indices: Vec<u8> = (0..FORMATS.len() as u16).flat_map(|i| i.to_ne_bytes()).collect();
-    fb.main_device(device.clone());
+    // Older clients need the main device event; version 6 clients read the device from the tranches instead.
+    if fb.version() < 6 {
+        fb.main_device(device.clone());
+    }
     fb.format_table(fd.as_fd(), table.len() as u32);
     fb.tranche_target_device(device);
     fb.tranche_formats(indices);
-    fb.tranche_flags(TrancheFlags::empty());
+    if fb.version() >= 6 {
+        // Version 6 requires at least one flag per tranche. Box samples the client's buffers as EGL textures,
+        // which is what the sampling flag describes.
+        fb.tranche_flags(TrancheFlags::Sampling);
+    }
     fb.tranche_done();
     fb.done();
 }
