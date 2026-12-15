@@ -39,6 +39,7 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 #define EACCES 13
 #define ENAMETOOLONG 36
 #define ENOSYS 38
+#define ENOSPC 28
 #define ENOTTY 25
 #define PROT_READ 1
 #define PROT_WRITE 2
@@ -483,10 +484,19 @@ static int drm_fd_is_node(long fd) {
     if (s2(N_fstat, fd, (long)st) != 0) return 0;
     return (*(u32 *)(st + 16) & 0170000) == 0100000 && *(i64 *)(st + 48) == (i64)DRM_MAGIC;
 }
-/* Experiment (<BOX_DRM>/fd-rdev0 exists): a stat through the open descriptor says device 0:0. Mesa's Zink matches the node it is handed to one
- * of the Vulkan GPUs by device number; Turnip on KGSL has no DRM identity, so for 226:128 nothing matches ("ZINK: failed to choose pdev") and
- * EGL fails. 0 means "no particular device": Zink takes the first GPU. Lookups by path (KWin, Chromium, libdrm's device list) stay 226:128. */
-static int drm_fd0;
+/* Per-guest device numbers, decided from the guest program's basename (each guest program gets its own boxld instance, so
+ * EXE is the key). Mesa's Zink matches the node it is handed to one of the Vulkan GPUs by device number; Turnip on KGSL has
+ * no DRM identity, so for 226:128 nothing matches ("ZINK: failed to choose pdev") and EGL fails. KWin (kwin_wayland) reports
+ * the node's device number to Chromium through dmabuf feedback, and Chromium resolves that by path/sysfs, not by fd, so KWin
+ * alone sees 226:128 through an open fd. Everything else (Zink-using Qt clients like plasmashell and foot) gets 0:0 through
+ * an fd, and Zink takes the first Vulkan GPU. Lookups by path (KWin, Chromium, libdrm's device list) stay 226:128. */
+static int drm_fd0 = 1;                                                /* 1: stat through the fd says 0:0, the common case */
+static void drm_fd_decide(void) {
+    if (!DRM[0]) return;
+    const char *b = EXE, *q = b;
+    for (; *q; q++) if (*q == '/') b = q + 1;
+    drm_fd0 = (sncmp(b, "kwin_wayland", 12) || b[12]) ? 1 : 0;         /* only kwin_wayland keeps the real number through the fd */
+}
 /* a memfd made to look like the character device */
 static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
@@ -527,6 +537,45 @@ static void drm_str(u64 *len, u64 buf, const char *v) {               /* libdrm 
     u64 n = slen(v), room = *len; *len = n;
     if (buf && room) { if (room < n) n = room; memcpy((void *)buf, v, n); }
 }
+/* The fake device's shape: 1 CRTC, 1 connected DisplayPort connector, 1 encoder, 1 primary plane, one 1920x1080@60 mode.
+ * Structures are the upstream uapi layouts (include/uapi/drm/drm.h and drm_mode.h). */
+struct drm_mode_modeinfo { u32 clock; u16 hdisplay, hsync_start, hsync_end, htotal, hskew, vdisplay, vsync_start, vsync_end, vtotal, vscan; u32 vrefresh, flags, type; char name[32]; };
+struct drm_mode_card_res { u64 fb_id_ptr, crtc_id_ptr, connector_id_ptr, encoder_id_ptr; u32 count_fbs, count_crtcs, count_connectors, count_encoders, min_width, max_width, min_height, max_height; };
+struct drm_mode_crtc { u64 set_connectors_ptr; u32 count_connectors, crtc_id, fb_id, x, y, gamma_size, mode_valid; struct drm_mode_modeinfo mode; };
+struct drm_mode_get_encoder { u32 encoder_id, encoder_type, crtc_id, possible_crtcs, possible_clones; };
+struct drm_mode_get_connector { u64 encoders_ptr, modes_ptr, props_ptr, prop_values_ptr; u32 count_modes, count_props, count_encoders, encoder_id, connector_id, connector_type, connector_type_id, connection, mm_width, mm_height, subpixel, pad; };
+struct drm_mode_get_plane_res { u64 plane_id_ptr; u32 count_planes; };
+struct drm_mode_get_plane { u32 plane_id, crtc_id, fb_id, possible_crtcs, gamma_size, count_format_types; u64 format_type_ptr; };
+struct drm_mode_get_property { u64 values_ptr, enum_blob_ptr; u32 prop_id, flags; char name[32]; u32 count_values, count_enum_blobs; };
+struct drm_mode_obj_get_properties { u64 props_ptr, prop_values_ptr; u32 count_props, obj_id, obj_type; };
+struct drm_mode_fb_cmd { u32 fb_id, width, height, handle, pitch; };
+struct drm_mode_fb_cmd2 { u32 fb_id, width, height, pixel_format, flags; u32 handles[4], pitches[4], offsets[4]; u64 modifier[4]; };
+struct drm_mode_create_dumb { u32 height, width, bpp, flags; u32 handle, pitch; u64 size; };
+struct drm_mode_map_dumb { u32 handle, pad; u64 offset; };
+struct drm_mode_destroy_dumb { u32 handle; };
+struct drm_mode_atomic { u32 flags, count_objs; u64 objs_ptr, count_props_ptr, props_ptr, prop_values_ptr, reserved, user_data; };
+struct drm_prime_handle { u32 handle, flags; i32 fd; u32 pad; };
+struct drm_gem_flink { u32 handle, name; };
+struct drm_gem_open { u32 name, handle; u64 size; };
+struct drm_syncobj_create { u32 handle, flags; };
+struct drm_syncobj_handle { u32 handle, flags; i32 fd; u32 pad; u64 point; };
+struct drm_syncobj_timeline_array { u64 handles, points; u32 count_handles, flags; };
+struct drm_syncobj_eventfd { u32 handle, flags; u64 point; i32 fd; u32 pad; };
+
+static const u32 drm_fmts[3] = { 0x34325258u /* XRGB8888 = 'XR24' */, 0x34325241u /* ARGB8888 = 'AR24' */, 0x3231564eu /* NV12 */ };
+static void drm_fill_mode(struct drm_mode_modeinfo *m) {
+    m->clock = 148500;
+    m->hdisplay = 1920; m->hsync_start = 2008; m->hsync_end = 2052; m->htotal = 2200; m->hskew = 0;
+    m->vdisplay = 1080; m->vsync_start = 1084; m->vsync_end = 1089; m->vtotal = 1125; m->vscan = 0;
+    m->vrefresh = 60000; m->flags = 0; m->type = 0; scpy(m->name, "1920x1080", sizeof m->name);
+}
+struct drm_bo { u32 handle; long fd; u64 size; u32 pitch; };
+static struct drm_bo drm_bo[128]; static unsigned drm_nbo;
+static u32 drm_hfind(u32 h) { for (unsigned i = 0; i < drm_nbo; i++) if (drm_bo[i].handle == h) return i + 1; return 0; }
+struct drm_fb { u32 id, w, h, fmt; };
+static struct drm_fb drm_fb[512]; static unsigned drm_nfb; static u32 drm_fbn = 65;   /* fb ids start at 65, as real drivers do */
+static u32 drm_sbn = 1;                                                              /* syncobj handle counter */
+
 static long drm_ioctl(unsigned long req, void *arg) {
     unsigned nr = req & 0xff;
     if (nr == 0x00 && arg) {                                         /* DRM_IOCTL_VERSION: an msm node */
@@ -551,6 +600,176 @@ static long drm_ioctl(unsigned long req, void *arg) {
     if (nr == 0x02 && arg) { static u32 magic; *(u32 *)arg = ++magic + 41; return 0; }   /* DRM_IOCTL_GET_MAGIC: Mesa's Wayland EGL asks for a token to authenticate */
     if (nr == 0x11 || nr == 0x09) return 0;                          /* DRM_IOCTL_AUTH_MAGIC, GEM_CLOSE: accepted */
     if (nr == 0x1e || nr == 0x1f) return -EINVAL;                    /* SET_MASTER/DROP_MASTER: a render node is never master */
+    if (nr == 0x0a && arg) { struct drm_gem_flink *g = arg; g->name = g->handle; return 0; }   /* GEM_FLINK: names are handles */
+    if (nr == 0x0b && arg) {                                         /* GEM_OPEN */
+        struct drm_gem_open *g = arg;
+        u32 s = drm_hfind(g->name);
+        g->handle = g->name; g->size = s ? drm_bo[s - 1].size : 0;
+        return 0;
+    }
+    if (nr == 0x2d && arg) {                                         /* PRIME_HANDLE_TO_FD: export a BO as an fd */
+        struct drm_prime_handle *p = arg;
+        u32 s = drm_hfind(p->handle);
+        if (!s) return -ENOENT;
+        p->fd = (i32)drm_bo[s - 1].fd; p->pad = 0;
+        return 0;
+    }
+    if (nr == 0x2e && arg) {                                         /* PRIME_FD_TO_HANDLE: import an fd as a BO */
+        struct drm_prime_handle *p = arg;
+        if (p->fd < 0) return -EINVAL;
+        char st[128]; u64 sz = 0;
+        if (s2(N_fstat, p->fd, (long)st) == 0) sz = *(i64 *)(st + 40);
+        unsigned slot = 0; while (slot < sizeof drm_bo / sizeof drm_bo[0] && drm_bo[slot].handle) slot++;
+        if (slot >= sizeof drm_bo / sizeof drm_bo[0]) return -ENOSPC;
+        drm_bo[slot].handle = slot + 1; drm_bo[slot].fd = (long)p->fd; drm_bo[slot].size = sz; drm_bo[slot].pitch = 0;
+        if (slot + 1 > drm_nbo) drm_nbo = slot + 1;
+        p->handle = drm_bo[slot].handle; p->pad = 0;
+        return 0;
+    }
+    if (nr == 0xa0 && arg) {                                         /* MODE_GETRESOURCES: 1 CRTC, 1 connector, 1 encoder, no fbs */
+        struct drm_mode_card_res *r = arg;
+        r->count_fbs = 0; r->count_crtcs = 1; r->count_connectors = 1; r->count_encoders = 1;
+        r->min_width = 0; r->max_width = 1920; r->min_height = 0; r->max_height = 1080;
+        if (r->crtc_id_ptr) *(u32 *)r->crtc_id_ptr = 1;
+        if (r->connector_id_ptr) *(u32 *)r->connector_id_ptr = 1;
+        if (r->encoder_id_ptr) *(u32 *)r->encoder_id_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xa1 && arg) {                                         /* MODE_GETCRTC */
+        struct drm_mode_crtc *c = arg;
+        c->crtc_id = 1; c->fb_id = 0; c->x = 0; c->y = 0; c->gamma_size = 256; c->mode_valid = 1; c->count_connectors = 1;
+        drm_fill_mode(&c->mode);
+        if (c->set_connectors_ptr) *(u32 *)c->set_connectors_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xa2) return 0;                                        /* MODE_SETCRTC */
+    if (nr == 0xa6 && arg) {                                         /* MODE_GETENCODER */
+        struct drm_mode_get_encoder *e = arg;
+        e->encoder_id = 1; e->encoder_type = 2; e->crtc_id = 1; e->possible_crtcs = 1; e->possible_clones = 0;
+        return 0;
+    }
+    if (nr == 0xa7 && arg) {                                         /* MODE_GETCONNECTOR: a connected DisplayPort with one mode */
+        struct drm_mode_get_connector *g = arg;
+        g->connector_type = 9; g->connector_type_id = 0; g->connection = 1;
+        g->mm_width = 597; g->mm_height = 336; g->subpixel = 0; g->pad = 0;
+        g->count_encoders = 1; g->encoder_id = 1; g->connector_id = 1;
+        g->count_modes = 1; g->count_props = 1;
+        if (g->encoders_ptr) *(u32 *)g->encoders_ptr = 1;
+        if (g->modes_ptr) drm_fill_mode((struct drm_mode_modeinfo *)g->modes_ptr);
+        if (g->props_ptr) *(u32 *)g->props_ptr = 1;                  /* DPMS */
+        if (g->prop_values_ptr) *(u32 *)g->prop_values_ptr = 1;      /* DPMS_ON */
+        return 0;
+    }
+    if (nr == 0xaa && arg) {                                         /* MODE_GETPROPERTY: DPMS */
+        struct drm_mode_get_property *p = arg;
+        if (p->prop_id != 1) return -EINVAL;
+        p->flags = (1 << 3) | (1 << 11);                             /* ENUM | ATOMIC */
+        scpy(p->name, "DPMS", sizeof p->name);
+        p->count_values = 1; p->count_enum_blobs = 0;
+        if (p->values_ptr) *(u32 *)p->values_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xab) return 0;                                        /* MODE_SETPROPERTY */
+    if (nr == 0xb9 && arg) {                                         /* MODE_OBJ_GETPROPERTIES: the connector's DPMS */
+        struct drm_mode_obj_get_properties *o = arg;
+        o->count_props = 1;
+        if (o->props_ptr) *(u32 *)o->props_ptr = 1;
+        if (o->prop_values_ptr) *(u32 *)o->prop_values_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xba) return 0;                                        /* MODE_OBJ_SETPROPERTY */
+    if (nr == 0xb5 && arg) {                                         /* MODE_GETPLANERESOURCES */
+        struct drm_mode_get_plane_res *p = arg;
+        p->count_planes = 1;
+        if (p->plane_id_ptr) *(u32 *)p->plane_id_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xb6 && arg) {                                         /* MODE_GETPLANE: XRGB8888, ARGB8888 and NV12 */
+        struct drm_mode_get_plane *p = arg;
+        p->plane_id = 1; p->crtc_id = 1; p->fb_id = 0; p->possible_crtcs = 1; p->gamma_size = 256; p->count_format_types = 3;
+        if (p->format_type_ptr) { u32 *f = (u32 *)p->format_type_ptr; f[0] = drm_fmts[0]; f[1] = drm_fmts[1]; f[2] = drm_fmts[2]; }
+        return 0;
+    }
+    if (nr == 0xb7) return 0;                                        /* MODE_SETPLANE */
+    if (nr == 0xae && arg) {                                         /* MODE_ADDFB */
+        struct drm_mode_fb_cmd *f = arg;
+        if (drm_nfb >= sizeof drm_fb / sizeof drm_fb[0]) return -ENOSPC;
+        struct drm_fb *e = &drm_fb[drm_nfb++];
+        e->id = drm_fbn++; e->w = f->width; e->h = f->height; e->fmt = 0;
+        f->fb_id = e->id; f->handle = 0; f->pitch = e->w * 4;
+        return 0;
+    }
+    if (nr == 0xb8 && arg) {                                         /* MODE_ADDFB2 */
+        struct drm_mode_fb_cmd2 *f = arg;
+        if (drm_nfb >= sizeof drm_fb / sizeof drm_fb[0]) return -ENOSPC;
+        struct drm_fb *e = &drm_fb[drm_nfb++];
+        e->id = drm_fbn++; e->w = f->width; e->h = f->height; e->fmt = f->pixel_format;
+        f->fb_id = e->id;
+        for (int i = 0; i < 4; i++) f->handles[i] = 0;
+        return 0;
+    }
+    if ((nr == 0xad || nr == 0xce) && arg) {                         /* MODE_GETFB / MODE_GETFB2 */
+        u32 id = *(u32 *)arg;
+        for (unsigned i = 0; i < drm_nfb; i++) if (drm_fb[i].id == id) {
+            if (nr == 0xad) { struct drm_mode_fb_cmd *f = arg; f->width = drm_fb[i].w; f->height = drm_fb[i].h; f->handle = 0; f->pitch = drm_fb[i].w * 4; }
+            else { struct drm_mode_fb_cmd2 *f = arg; f->width = drm_fb[i].w; f->height = drm_fb[i].h; f->pixel_format = drm_fb[i].fmt; }
+            return 0;
+        }
+        return -ENOENT;
+    }
+    if (nr == 0xaf) return 0;                                        /* MODE_RMFB */
+    if (nr == 0xb0 || nr == 0xb1) return 0;                          /* MODE_PAGE_FLIP, MODE_DIRTYFB */
+    if (nr == 0xbc) return 0;                                        /* MODE_ATOMIC */
+    if (nr == 0xb2 && arg) {                                         /* MODE_CREATE_DUMB: a real memfd behind the handle */
+        struct drm_mode_create_dumb *d = arg;
+        u32 pitch = (d->width * d->bpp + 63) / 64 * 8;
+        u64 size = (u64)pitch * d->height;
+        long fd = s2(N_memfd_create, (long)"box-dumb", 1);
+        if (fd < 0) return fd;
+        if (s2(N_ftruncate, fd, (long)size) < 0) { s1(N_close, fd); return -12; }
+        unsigned slot = 0; while (slot < sizeof drm_bo / sizeof drm_bo[0] && drm_bo[slot].handle) slot++;
+        if (slot >= sizeof drm_bo / sizeof drm_bo[0]) { s1(N_close, fd); return -ENOSPC; }
+        drm_bo[slot].handle = slot + 1; drm_bo[slot].fd = fd; drm_bo[slot].size = size; drm_bo[slot].pitch = pitch;
+        if (slot + 1 > drm_nbo) drm_nbo = slot + 1;
+        d->handle = drm_bo[slot].handle; d->pitch = pitch; d->size = size;
+        return 0;
+    }
+    if (nr == 0xb3 && arg) {                                         /* MODE_MAP_DUMB: offset 0, every BO has its own mmap */
+        struct drm_mode_map_dumb *d = arg;
+        if (!drm_hfind(d->handle)) return -ENOENT;
+        d->offset = 0; d->pad = 0;
+        return 0;
+    }
+    if (nr == 0xb4 && arg) {                                         /* MODE_DESTROY_DUMB */
+        struct drm_mode_destroy_dumb *d = arg;
+        u32 s = drm_hfind(d->handle);
+        if (!s) return -ENOENT;
+        s1(N_close, drm_bo[s - 1].fd); drm_bo[s - 1].handle = 0;
+        return 0;
+    }
+    if (nr == 0xbf && arg) { struct drm_syncobj_create *s = arg; s->handle = drm_sbn++; return 0; }   /* SYNCOBJ_CREATE */
+    if (nr == 0xc0) return 0;                                        /* SYNCOBJ_DESTROY */
+    if (nr == 0xc1 && arg) {                                         /* SYNCOBJ_HANDLE_TO_FD: export as a memfd */
+        struct drm_syncobj_handle *s = arg;
+        long fd = s2(N_memfd_create, (long)"box-syncobj", 1);
+        if (fd < 0) return fd;
+        s->fd = (i32)fd; s->pad = 0; s->point = 0;
+        return 0;
+    }
+    if (nr == 0xc2 && arg) { struct drm_syncobj_handle *s = arg; s->handle = drm_sbn++; s->fd = -1; return 0; }   /* SYNCOBJ_FD_TO_HANDLE */
+    if (nr == 0xc3 || nr == 0xca) return 0;                          /* SYNCOBJ_WAIT, SYNCOBJ_TIMELINE_WAIT: everything is signalled */
+    if (nr == 0xc4 || nr == 0xc5 || nr == 0xcc || nr == 0xcd) return 0; /* SYNCOBJ_RESET, SIGNAL, TRANSFER, TIMELINE_SIGNAL */
+    if (nr == 0xcb && arg) {                                         /* SYNCOBJ_QUERY: every timeline point is signalled */
+        struct drm_syncobj_timeline_array *q = arg;
+        if (q->points) { u64 *p = (u64 *)q->points; for (u32 i = 0; i < q->count_handles; i++) p[i] = 1; }
+        return 0;
+    }
+    if (nr == 0xcf && arg) {                                         /* SYNCOBJ_EVENTFD: signal the eventfd */
+        struct drm_syncobj_eventfd *e = arg;
+        static const char one = 1;
+        if (e->fd >= 0) s3(64 /* write */, e->fd, (long)&one, 1);
+        return 0;
+    }
     return -ENOTTY;
 }
 
@@ -1084,6 +1303,7 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
         char gb[600]; int r = guest_abs(gb, sizeof gb, AT_FDCWD, EXE);
         if (r > 0) scpy(EXE, gb, sizeof EXE);
     }
+    drm_fd_decide();                                                 /* the DRM device number this guest sees through an open fd */
     struct img prog, interp;
     long r = map_elf((int)fd, &prog);
     s1(N_close, fd);
@@ -1144,10 +1364,6 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_NO_GPU=", 11) == 0) nogpu = 1;
     }
     if (nogpu) DRM[0] = 0;
-    if (DRM[0]) {                                                    /* the experiment's marker file in the tree */
-        char m[420]; unsigned long dl = slen(DRM);
-        if (dl + 10 < sizeof m) { memcpy(m, DRM, dl); memcpy(m + dl, "/fd-rdev0", 10); drm_fd0 = s3(N_faccessat, AT_FDCWD, (long)m, 0) == 0; }
-    }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;
