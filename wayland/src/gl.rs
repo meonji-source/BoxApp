@@ -141,13 +141,6 @@ pub struct Gl {
     frame: u64,
 }
 
-impl Gl {
-    /// Whether windows can show hardware buffers directly (the extensions are there).
-    pub fn has_hw_buffers(&self) -> bool {
-        self.hw.is_some()
-    }
-}
-
 fn load_ext() -> Option<HwExt> {
     // SAFETY: eglGetProcAddress returns the function with the signature of the extension, or null.
     unsafe {

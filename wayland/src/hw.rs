@@ -20,13 +20,37 @@ static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0)
 pub fn live_buffers() -> i64 {
     LIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// Above this many live buffers at once, say so once: a client is holding buffers it never shows (a leak),
+/// and every one of them is memory Box cannot reuse.
+const MAX_LIVE: i64 = 96;
+static PRESSURE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn next_serial() -> u64 {
-    LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let live = LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if live >= MAX_LIVE && !PRESSURE_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::log(&format!("hardware buffer pressure: {live} live buffers; a client may be holding buffers it never shows"));
+    }
     SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 // SAFETY: AHardwareBuffer is reference counted and thread safe.
 unsafe impl Send for Ahb {}
 unsafe impl Sync for Ahb {}
+
+/// The client's hardware buffer locked in place for CPU reads: its pixels stay where the client drew them,
+/// so the CPU fallback composes straight from them (zero copy). Unlocked when dropped.
+pub struct Lock<'a> {
+    /// Base of the pixel data (RGBA8888, linear).
+    pub ptr: *const u8,
+    /// Row length in bytes; can exceed `width * 4` when the allocator pads rows.
+    pub stride: usize,
+    ahb: &'a Ahb,
+}
+
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        ffi::unlock(self.ahb.ptr);
+    }
+}
 
 /// The buffer a window currently shows, held (unreleased) until the client attaches another.
 pub struct HwFrame {
@@ -60,6 +84,9 @@ mod ffi {
             None
         }
         pub fn dma_buf(&self) -> Option<OwnedFd> {
+            None
+        }
+        pub fn lock(&self) -> Option<Lock<'_>> {
             None
         }
     }

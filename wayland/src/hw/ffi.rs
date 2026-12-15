@@ -14,12 +14,23 @@ struct Desc {
     rfu1: u64,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Rect {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
 #[link(name = "android")]
 extern "C" {
     fn AHardwareBuffer_allocate(desc: *const Desc, out: *mut *mut c_void) -> i32;
     fn AHardwareBuffer_describe(buffer: *const c_void, desc: *mut Desc);
     fn AHardwareBuffer_release(buffer: *mut c_void);
     fn AHardwareBuffer_sendHandleToUnixSocket(buffer: *const c_void, socket: i32) -> i32;
+    fn AHardwareBuffer_lock(buffer: *mut c_void, usage: u64, fence_fd: i32, rect: *const Rect, out: *mut *mut c_void) -> i32;
+    fn AHardwareBuffer_unlock(buffer: *mut c_void, fence: *mut i32) -> i32;
 }
 
 const FORMAT_R8G8B8A8_UNORM: u32 = 1;
@@ -41,6 +52,20 @@ impl Ahb {
         // SAFETY: `ptr` is the buffer just allocated.
         unsafe { AHardwareBuffer_describe(ptr, &mut got) };
         Some(Ahb { ptr, width, height, stride_px: got.stride as usize, serial: super::next_serial() })
+    }
+
+    /// Locks the whole buffer for CPU reads. The client's pixels stay where they were drawn: no copy.
+    pub fn lock(&self) -> Option<super::Lock<'_>> {
+        let mut out = std::ptr::null_mut();
+        let mut got = Desc::default();
+        // SAFETY: valid descriptor pointers; a null rect locks the whole buffer. The fence is unknown
+        // (the protocol carries no fence), so none is waited on.
+        if unsafe { AHardwareBuffer_lock(self.ptr, USAGE, -1, std::ptr::null(), &mut out) } != 0 || out.is_null() {
+            return None;
+        }
+        // SAFETY: `self.ptr` is the buffer just locked.
+        unsafe { AHardwareBuffer_describe(self.ptr, &mut got) };
+        Some(super::Lock { ptr: out as *const u8, stride: got.stride as usize, ahb: self })
     }
 
     /// The dma-buf behind the buffer. The public API only sends a handle over a socket, so send it to ourselves.
@@ -91,4 +116,10 @@ impl Ahb {
 pub fn release(ptr: *mut c_void) {
     // SAFETY: we own one reference.
     unsafe { AHardwareBuffer_release(ptr) };
+}
+
+pub fn unlock(ptr: *mut c_void) {
+    // SAFETY: the buffer is locked and we hold the lock. A null fence pointer discards any implicit fence.
+    let mut fence = 0i32;
+    unsafe { AHardwareBuffer_unlock(ptr, &mut fence) };
 }

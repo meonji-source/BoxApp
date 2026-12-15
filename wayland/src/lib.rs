@@ -456,8 +456,8 @@ impl Server {
 
     /// Windows opened from now on are told to fill the whole screen. Used to run a desktop session
     /// (a compositor of its own) as the only window.
-    /// Offers clients buffers allocated by the compositor (box_buffers_v1). Only call when a GPU renderer draws the
-    /// scene: those buffers are sampled by the GPU and cannot be drawn by the CPU renderer.
+    /// Offers clients buffers allocated by the compositor (box_buffers_v1). The GPU renderer samples them in place;
+    /// the CPU renderer locks them and blits straight from the client's memory. Either way, no pixel is copied.
     pub fn enable_hw_buffers(&mut self) {
         hw::create_global(&self.display.handle());
         dmabuf::create_global(&self.display.handle());
@@ -752,11 +752,13 @@ impl Server {
 }
 
 /// Draws one surface's pixels onto the frame at (x0, y0), blending by its (premultiplied) alpha.
-/// Surfaces held in hardware buffers are only drawn by the GPU renderer.
+/// A hardware buffer is locked in place and blitted straight from the client's memory: zero copy.
 fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0: isize) {
-    if c.pixels.is_empty() {
+    if c.pixels.is_empty() && c.hw.is_none() {
         return;
     }
+    // The client's buffer, mapped for CPU reads. Its pixels never leave the place the client drew them.
+    let locked = c.hw.as_ref().and_then(|f| f.ahb.lock());
     for row in 0..c.height {
         let y = y0 + row as isize;
         if y < 0 || y >= sh as isize {
@@ -770,11 +772,23 @@ fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0:
         let len = (c.width - skip).min(sw - left);
         let target = y as usize * sw + left;
         // A picture drawn at a higher scale: take every scale-th pixel.
-        let source = row * c.scale * c.px_width;
-        for i in 0..len {
-            let src = c.pixels[source + (skip + i) * c.scale];
-            let alpha = src >> 24;
-            frame[target + i] = if alpha == 255 { src } else { over(src, frame[target + i], alpha) };
+        if !c.pixels.is_empty() {
+            let source = row * c.scale * c.px_width;
+            for i in 0..len {
+                let src = c.pixels[source + (skip + i) * c.scale];
+                let alpha = src >> 24;
+                frame[target + i] = if alpha == 255 { src } else { over(src, frame[target + i], alpha) };
+            }
+        } else if let (Some(f), Some(l)) = (&c.hw, &locked) {
+            for i in 0..len {
+                let off = row * c.scale * l.stride + (skip + i) * c.scale * 4;
+                // SAFETY: the buffer is locked and mapped; the range is inside it (rows are padded, pixels are 4-byte).
+                let v = unsafe { (l.ptr.add(off) as *const u32).read_unaligned() }.to_le();
+                // The client drew wl_shm-style bytes (B, G, R, A) when `swap` is set; the buffer holds R, G, B, A.
+                let src = if f.swap { (v & 0xFF00FF00) | ((v & 0x000000FF) << 16) | ((v & 0x00FF0000) >> 16) } else { v };
+                let alpha = if f.alpha { src >> 24 } else { 255 };
+                frame[target + i] = if alpha == 255 { src | 0xFF00_0000 } else { over(src, frame[target + i], alpha) };
+            }
         }
     }
 }
