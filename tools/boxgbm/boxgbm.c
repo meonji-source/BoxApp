@@ -11,6 +11,7 @@
  * with drmGetDeviceFromDevId(); this answers with /dev/null (Mesa GBM refuses a regular file but accepts a character device). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <unwind.h>
 #include <errno.h>
@@ -102,8 +103,18 @@ static struct gbm_bo *make(struct gbm_device *dev, uint32_t w, uint32_t h, uint3
     }
     pthread_mutex_unlock(&lock);
     if (!bo) {
-        static int said;
-        if (!said++) fprintf(stderr, "boxgbm: Box could not provide a buffer; using the driver's own allocation (it will not be shown)\n");
+        /* Counted, not just said once: a window that never appears or stays stale is this fallback, and the count
+         * (also in /tmp/boxgbm-fallbacks, for diag.sh) tells how often it happened. */
+        static int n;
+        n++;
+        fprintf(stderr, "boxgbm: fallback #%d: Box could not provide a buffer; using the driver's own allocation (it will not be shown)\n", n);
+        int fd = open("/tmp/boxgbm-fallbacks", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            char count[16];
+            int len = snprintf(count, sizeof count, "%d\n", n);
+            if (len > 0 && write(fd, count, (size_t)len) < 0) { /* ignore */ }
+            close(fd);
+        }
         bo = real_create(dev, w, h, format, flags);
     }
     return bo;
