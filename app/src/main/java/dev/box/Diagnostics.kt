@@ -150,6 +150,7 @@ private fun Content(c: BoxController, page: Page, modifier: Modifier) {
                 Result(s)
             }
             Page.GFX -> {
+                Toggle("Frame-rate counter", "Shows the desktop's frames per second in the top-left corner of the screen. Takes effect the next time the desktop runs.", s.fpsOverlay) { c.toggleFpsOverlay() }
                 Test("GPU test: Vulkan and OpenGL", "A Vulkan compute job and an off-screen OpenGL ES draw through Zink. Prints PASS or FAIL for each.", idle && h.system) { c.testGpu() }
                 Test("Vulkan device summary", "Runs vulkaninfo inside the system and lists the GPU and driver.", idle && h.system) { c.runCheck("vulkaninfo --summary") }
                 Test("Android EGL extensions", "Which buffer-sharing extensions Android's EGL offers.", idle) { c.diagnostics(4) }
@@ -199,6 +200,20 @@ private fun Test(title: String, about: String, enabled: Boolean, run: () -> Unit
                 Text(about, color = DgMuted, fontSize = 13.sp)
             }
             Button(onClick = run, enabled = enabled, shape = RoundedCornerShape(50)) { Text("Run") }
+        }
+    }
+}
+
+/** A setting that stays on between visits: the button shows its current state and the next tap flips it. */
+@Composable
+private fun Toggle(title: String, about: String, on: Boolean, toggle: () -> Unit) {
+    Surface(shape = RoundedCornerShape(14.dp), color = DgCard, border = BorderStroke(1.dp, DgRule), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text(about, color = DgMuted, fontSize = 13.sp)
+            }
+            Button(onClick = toggle, shape = RoundedCornerShape(50)) { Text(if (on) "On" else "Off") }
         }
     }
 }

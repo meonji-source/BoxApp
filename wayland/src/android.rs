@@ -10,7 +10,7 @@ use std::{
     ffi::c_void,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{channel, Receiver, Sender},
         Arc,
     },
@@ -94,6 +94,10 @@ struct Running {
     input: Sender<Input>,
 }
 
+/// Frames per second the compositor drew over the last half-second, updated by the loop and read by the
+/// on-screen counter (System Diagnostics > Graphics). Zero while the desktop is still.
+static FPS: AtomicU32 = AtomicU32::new(0);
+
 /// Applies queued input; returns a new refresh rate (millihertz) if the output changed.
 fn apply(server: &mut Server, queue: &Receiver<Input>) -> Option<i32> {
     let mut refresh = None;
@@ -125,6 +129,7 @@ fn apply(server: &mut Server, queue: &Receiver<Input>) -> Option<i32> {
 fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: usize, fullscreen: bool) -> std::io::Result<Running> {
     // Bind before returning, so the client can connect as soon as it is launched.
     let _ = std::fs::remove_file(socket.with_file_name("box-wl.log"));
+    let _ = std::fs::remove_file(crate::SHARED_LOG);
     crate::set_log(socket.with_file_name("box-wl.log"));
     let mut server = Server::with_scale(&socket, width, height, scale)?;
     server.set_fullscreen(fullscreen);
@@ -143,9 +148,18 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
         // smaller logical size (the old way) and let the system enlarge it.
         let mut gl = Gl::new(window.0).ok();
         gpu_flag.store(gl.is_some(), Ordering::Relaxed);
-        // Hardware buffers are sampled by the GPU, so only offer them when it draws the scene (and has the extensions).
-        if gl.as_ref().map(|g| g.has_hw_buffers()).unwrap_or(false) && std::env::var_os("BOXWL_NO_HW_BUFFERS").is_none() {
-            server.enable_hw_buffers();
+        // Offer the compositor's hardware buffers to every client. With a GPU renderer they are sampled in place, but only
+        // when the image extensions are there — without them a hardware frame would draw as nothing at all. Without a GPU
+        // renderer the CPU locks each buffer and blits straight from the client's memory. Either way, zero copy.
+        if std::env::var_os("BOXWL_NO_HW_BUFFERS").is_none() {
+            match gl.as_ref() {
+                Some(g) if g.has_hw_buffers() => server.enable_hw_buffers(),
+                Some(_) => crate::log("the GPU renderer lacks the buffer image extensions; clients draw into shared memory instead"),
+                None => {
+                    crate::log("offering hardware buffers without a GPU renderer: frames are locked in place and blitted by the CPU");
+                    server.enable_hw_buffers();
+                }
+            }
         }
         let (logical_w, logical_h) = server.logical_size();
         if gl.is_none() {
@@ -157,6 +171,9 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
         let mut last_turn = Instant::now();
         let mut reported = Instant::now();
         let mut stats = Instant::now();
+        let mut fps_at = Instant::now();
+        let mut fps_frames = 0u64;
+        FPS.store(0, Ordering::Relaxed);
         while !stopped.load(Ordering::Relaxed) {
             let gap = last_turn.elapsed();
             last_turn = Instant::now();
@@ -167,9 +184,16 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
             if stats.elapsed().as_secs() >= 5 {
                 crate::log(&crate::metrics::report(stats.elapsed().as_secs_f64()));
                 stats = Instant::now();
+                server.evict_leaked();
                 let fds = std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0);
                 let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).unwrap_or(0) * 4 / 1024;
                 crate::log(&format!("stats: {fds} open fds, {} hardware buffers, {rss} MB resident", crate::live_hw_buffers()));
+            }
+            if fps_at.elapsed() >= Duration::from_millis(500) {
+                let secs = fps_at.elapsed().as_secs_f32();
+                FPS.store((fps_frames as f32 / secs).round() as u32, Ordering::Relaxed);
+                fps_frames = 0;
+                fps_at = Instant::now();
             }
             if let Some(mhz) = apply(&mut server, &queue) {
                 frame_time = Duration::from_micros((1_000_000_000u64 / mhz.max(1000) as u64).max(4000));
@@ -186,10 +210,14 @@ fn start(socket: PathBuf, window: Window, width: usize, height: usize, scale: us
                     Some(gl) => {
                         if let Ok(true) = server.tick() {
                             gl.draw(server.logical_size(), BACKGROUND_RGB, &server.scene());
+                            fps_frames += 1;
                         }
                     }
                     None => match server.present() {
-                        Ok(Some(frame)) => window.show(frame, logical_w, logical_h),
+                        Ok(Some(frame)) => {
+                            window.show(frame, logical_w, logical_h);
+                            fps_frames += 1;
+                        }
                         Ok(None) => {}
                         // A client that went away mid-write must not stop the compositor.
                         Err(_) => {}
@@ -235,6 +263,12 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
             0
         }
     }
+}
+
+/// The frames-per-second rate the compositor drew over the last half-second, for the on-screen counter.
+#[no_mangle]
+pub extern "system" fn Java_dev_box_WaylandActivity_nativeFps<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, _handle: jlong) -> jint {
+    FPS.load(Ordering::Relaxed) as jint
 }
 
 #[no_mangle]

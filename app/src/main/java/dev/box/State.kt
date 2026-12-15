@@ -72,6 +72,8 @@ class BoxState {
     /** How the last install ended: 0 running or not started, 1 finished, -1 failed. Set by the job, not guessed from the log. */
     var installResult by mutableIntStateOf(0)
     var driverUrl by mutableStateOf("")
+    /** Show the desktop's frames-per-second counter in the top-left corner (System Diagnostics > Graphics). */
+    var fpsOverlay by mutableStateOf(false)
     var profile by mutableStateOf(Profile())
     /** True while a password is waiting to be applied; the password itself is never kept in the UI state. */
     var passwordSet by mutableStateOf(false)
@@ -115,6 +117,8 @@ interface BoxController {
     /** 0 probe, 1 seccomp trap speed, 2 proot syscall bench, 3 native vs proot, 4 Android EGL, 5 Android Vulkan, 6 zero-copy buffer test, 7 Linux buffer on Android, 8 seccomp path translation prototype. Output goes to the terminal. */
     fun diagnostics(kind: Int)
     fun testGpu()
+    /** Turns the on-screen frame-rate counter on or off; the desktop picks it up when it runs. */
+    fun toggleFpsOverlay()
     /** Runs one command in the installed system and logs its output (the test log in System Diagnostics). */
     fun runCheck(command: String)
     fun startDesktop()

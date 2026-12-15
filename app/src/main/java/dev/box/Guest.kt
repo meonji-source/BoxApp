@@ -85,12 +85,29 @@ object Guest {
         // Mesa driver as a broken driver (2022 Zink bugs), which would copy widget frames through wl_shm. The
         // spoof keeps the blocklist from matching, so frames are exported as dma-bufs instead (Zink renders
         // them, KWin imports them); the version still parses as GL 3.2 with driver version 25.1.9.
+        // Video: the guest's VA-API driver (box_drv_video.so in /nb) hands pictures to the app, which decodes them
+        // with MediaCodec. It talks to libva from /nb and needs the stand-in render node for vaGetDisplayDRM().
         put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
-            "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/null}\" MOZ_GFX_SPOOF_GL_VERSION=\"\${MOZ_GFX_SPOOF_GL_VERSION:-OpenGL ES 3.2 (zink Vulkan) 25.1.9}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
+            "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/dri/renderD128}\" MOZ_GFX_SPOOF_GL_VERSION=\"\${MOZ_GFX_SPOOF_GL_VERSION:-OpenGL ES 3.2 (zink Vulkan) 25.1.9}\"\n" +
+            "[ -f /nb/libva.so ] && export LIBVA_DRIVER_NAME=\"\${LIBVA_DRIVER_NAME:-libbox}\" LIBVA_DRIVERS_PATH=\"\${LIBVA_DRIVERS_PATH:-/nb}\" LD_LIBRARY_PATH=\"/nb\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"\n" +
+            // Firefox's VA-API probe is handed a render node by glxtest; with the stand-in GPU that only resolves when the
+            // node is named (libboxgbm answers the queries that have no answer otherwise). See tools/boxgbm.
+            "[ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=\"\${BOX_RENDER_NODE:-/dev/dri/renderD128}\"\n" +
+            "exec /usr/bin/firefox \"\$@\"\n", true)
         // Sound: ALSA's default device is libboxalsa, which hands raw PCM to a pipe that AudioBridge plays (see AudioBridge.kt).
         // It keeps its own time: a write only copies into a ring and the position it reports is what has really been delivered.
         // (ALSA's file plugin with a null slave blocked the program's write behind a lock that Firefox's audio clock needs.)
         put("etc/asound.conf", "pcm_type.box {\n  lib \"/nb/libboxalsa.so\"\n}\npcm.!default {\n  type box\n  file \"/tmp/box-audio.pcm\"\n}\n", true)
+        // libva is opened by its versioned name, but Android only installs *.so files, so /nb carries the libraries
+        // under plain names and /usr/lib (a default search path of the guest loader) links to them.
+        listOf("libva.so.2" to "libva.so", "libva-drm.so.2" to "libva-drm.so", "libdrm.so.2" to "libdrm.so").forEach { (name, real) ->
+            runCatching {
+                val link = File(root, "usr/lib/$name")
+                link.parentFile?.mkdirs()
+                if (java.nio.file.Files.exists(link.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return@runCatching
+                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/nb/$real"))
+            }
+        }
         put("etc/profile.d/box.sh", ". /etc/box/env.sh\n", true)
         put("root/.profile", ". /etc/box/env.sh\n")
         // Firefox starts without asking questions when a default profile already exists.
@@ -110,6 +127,15 @@ object Guest {
                 else if (text.contains(key + "30);")) f.writeText(text.replace(key + "30);", key + "60);"))
             }
         }
+        // VA-API video decoding is off by default in Firefox; the guest driver in /nb makes it worth having.
+        File(root, "root/.mozilla/firefox/box.default/user.js").takeIf { it.isFile }?.let { f ->
+            runCatching {
+                val text = f.readText()
+                if (!text.contains("media.ffmpeg.vaapi.enabled"))
+                    f.appendText((if (text.isEmpty() || text.endsWith("\n")) "" else "\n") +
+                        "user_pref(\"media.ffmpeg.vaapi.enabled\", true);\n")
+            }
+        }
     }
 
     /** Variables for graphical programs. Sourced by login shells, and by interactive ones through ENV. */
@@ -127,6 +153,13 @@ if [ -f /opt/mesa/lib/libEGL.so.1 ]; then
   export MESA_LOADER_DRIVER_OVERRIDE=zink
   export MESA_VK_WSI_DEBUG=sw
 fi
+if [ -f /nb/libva.so ]; then
+  export LIBVA_DRIVER_NAME=libbox
+  export LIBVA_DRIVERS_PATH=/nb
+  export LD_LIBRARY_PATH=/nb${'$'}{LD_LIBRARY_PATH:+:${'$'}LD_LIBRARY_PATH}
+fi
+# The node glxtest names for the VA-API probe (libboxgbm's stand-in GPU; see tools/boxgbm).
+[ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=${'$'}{BOX_RENDER_NODE:-/dev/dri/renderD128}
 """
 
     /** [env] entries are NAME=value, added to the guest's clean environment. */

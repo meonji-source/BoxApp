@@ -126,6 +126,10 @@ impl Content {
     fn drop_hw(&mut self) {
         if let Some(old) = self.hw.take() {
             old.buffer.release();
+            hw::unmark_shown(old.ahb.serial);
+            // The client got the release event and may draw into it again: queue the memory so the next
+            // create_buffer of this size reuses it instead of allocating a fresh one.
+            hw::recycle(old.ahb.clone());
         }
     }
 
@@ -143,6 +147,8 @@ impl Content {
             (self.width, self.height) = (data.ahb.width / scale, data.ahb.height / scale);
             self.pixels = Vec::new();
             self.hw = Some(hw::HwFrame { buffer: buffer.clone(), ahb: data.ahb.clone(), swap: data.swap, alpha: data.alpha });
+            hw::mark_shown(data.ahb.serial);
+            hw::touch(data.ahb.serial);
             self.generation += 1;
             return;
         }
@@ -279,14 +285,41 @@ impl ClientData for ClientState {
 }
 
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// A copy of the compositor's log where it can be read from outside the app (Termux reads it at
+/// ~/storage/shared/Box/output/box-wl.log); the app targets SDK 28, so legacy storage access is granted.
+const SHARED_LOG: &str = "/sdcard/Box/output/box-wl.log";
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(prio: i32, tag: *const std::os::raw::c_char, msg: *const std::os::raw::c_char) -> i32;
+}
+
+/// The app's stderr goes to /dev/null, so eprintln alone is invisible: every line also goes to
+/// logcat under the tag "boxwl" (readable with Shizuku: rish -c 'logcat -s boxwl').
+#[cfg(target_os = "android")]
+fn logcat(line: &str) {
+    if let Ok(msg) = std::ffi::CString::new(line) {
+        unsafe { __android_log_write(4 /* INFO */, b"boxwl\0".as_ptr().cast(), msg.as_ptr()); }
+    }
+}
+
 /// Appends a line to the compositor's log file (next to its socket, so the guest can read it), if one was set.
 pub fn log(line: &str) {
     eprintln!("boxwl: {line}");
+    #[cfg(target_os = "android")]
+    logcat(line);
+    let stamp = format!("{:>9}ms", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
     if let Some(path) = LOG.get() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            use std::io::Write;
-            let _ = writeln!(f, "{:>9}ms {line}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000_000).unwrap_or(0));
-        }
+        append_log(path, &stamp, line);
+    }
+    append_log(std::path::Path::new(SHARED_LOG), &stamp, line);
+}
+
+fn append_log(path: &std::path::Path, stamp: &str, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{stamp} {line}");
     }
 }
 pub fn live_hw_buffers() -> i64 {
@@ -433,6 +466,9 @@ impl Server {
         }
         let changed = self.state.dirty || before != self.state.windows.len();
         self.state.dirty = false;
+        if changed {
+            metrics::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let time = self.started.elapsed().as_millis() as u32;
         metrics::TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for callback in self.state.frame_callbacks.drain(..) {
@@ -456,8 +492,8 @@ impl Server {
 
     /// Windows opened from now on are told to fill the whole screen. Used to run a desktop session
     /// (a compositor of its own) as the only window.
-    /// Offers clients buffers allocated by the compositor (box_buffers_v1). Only call when a GPU renderer draws the
-    /// scene: those buffers are sampled by the GPU and cannot be drawn by the CPU renderer.
+    /// Offers clients buffers allocated by the compositor (box_buffers_v1). The GPU renderer samples them in place;
+    /// the CPU renderer locks them and blits straight from the client's memory. Either way, no pixel is copied.
     pub fn enable_hw_buffers(&mut self) {
         hw::create_global(&self.display.handle());
         dmabuf::create_global(&self.display.handle());
@@ -499,6 +535,11 @@ impl Server {
     /// Logical size of the screen (real pixels / scale).
     pub fn logical_size(&self) -> (usize, usize) {
         self.state.size
+    }
+
+    /// Reclaims hardware buffers a client holds without showing or destroying them.
+    pub fn evict_leaked(&self) -> usize {
+        hw::evict_leaked(&self.state.display_handle)
     }
 
     /// The surfaces to draw, bottom to top: each window, then its subsurfaces in stacking order.
@@ -752,10 +793,21 @@ impl Server {
 }
 
 /// Draws one surface's pixels onto the frame at (x0, y0), blending by its (premultiplied) alpha.
-/// Surfaces held in hardware buffers are only drawn by the GPU renderer.
+/// A hardware buffer is locked in place and blitted straight from the client's memory: zero copy.
+static LOCK_FAIL_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0: isize) {
-    if c.pixels.is_empty() {
+    if c.pixels.is_empty() && c.hw.is_none() {
         return;
+    }
+    // The client's buffer, mapped for CPU reads. Its pixels never leave the place the client drew them.
+    let locked = c.hw.as_ref().and_then(|f| f.ahb.lock());
+    if c.hw.is_some() && locked.is_none() && !LOCK_FAIL_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::log("a hardware buffer could not be locked for the CPU blit; that window shows nothing");
+    }
+    if c.hw.is_some() {
+        metrics::BLIT_ZC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        metrics::BLIT_SHM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     for row in 0..c.height {
         let y = y0 + row as isize;
@@ -770,11 +822,23 @@ fn blit(frame: &mut [u32], (sw, sh): (usize, usize), c: &Content, x0: isize, y0:
         let len = (c.width - skip).min(sw - left);
         let target = y as usize * sw + left;
         // A picture drawn at a higher scale: take every scale-th pixel.
-        let source = row * c.scale * c.px_width;
-        for i in 0..len {
-            let src = c.pixels[source + (skip + i) * c.scale];
-            let alpha = src >> 24;
-            frame[target + i] = if alpha == 255 { src } else { over(src, frame[target + i], alpha) };
+        if !c.pixels.is_empty() {
+            let source = row * c.scale * c.px_width;
+            for i in 0..len {
+                let src = c.pixels[source + (skip + i) * c.scale];
+                let alpha = src >> 24;
+                frame[target + i] = if alpha == 255 { src } else { over(src, frame[target + i], alpha) };
+            }
+        } else if let (Some(f), Some(l)) = (&c.hw, &locked) {
+            for i in 0..len {
+                let off = row * c.scale * l.stride + (skip + i) * c.scale * 4;
+                // SAFETY: the buffer is locked and mapped; the range is inside it (rows are padded, pixels are 4-byte).
+                let v = unsafe { (l.ptr.add(off) as *const u32).read_unaligned() }.to_le();
+                // The client drew wl_shm-style bytes (B, G, R, A) when `swap` is set; the buffer holds R, G, B, A.
+                let src = if f.swap { (v & 0xFF00FF00) | ((v & 0x000000FF) << 16) | ((v & 0x00FF0000) >> 16) } else { v };
+                let alpha = if f.alpha { src >> 24 } else { 255 };
+                frame[target + i] = if alpha == 255 { src | 0xFF00_0000 } else { over(src, frame[target + i], alpha) };
+            }
         }
     }
 }
@@ -1415,6 +1479,12 @@ pub mod metrics {
     pub static DRAW_US: AtomicU64 = AtomicU64::new(0);
     pub static SWAP_US: AtomicU64 = AtomicU64::new(0);
     pub static DRAW_MAX_US: AtomicU64 = AtomicU64::new(0);
+    pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+    pub static POOL_HITS: AtomicU64 = AtomicU64::new(0);
+    pub static POOL_FRESH: AtomicU64 = AtomicU64::new(0);
+    pub static BLIT_ZC: AtomicU64 = AtomicU64::new(0);
+    pub static BLIT_SHM: AtomicU64 = AtomicU64::new(0);
+    pub static EVICTED: AtomicU64 = AtomicU64::new(0);
 
     pub fn take(counter: &AtomicU64) -> u64 {
         counter.swap(0, Relaxed)
@@ -1425,11 +1495,12 @@ pub mod metrics {
         let per = |c: &AtomicU64| take(c) as f64 / secs;
         let draws = DRAWS.load(Relaxed).max(1) as f64;
         let line = format!(
-            "frames: commits {:.0}/s ({:.0}/s with a buffer), frame callbacks {:.0}/s, loop turns {:.0}/s, draws {:.0}/s, draw {:.1} ms avg ({:.1} in swap), {:.1} ms max",
+            "frames: commits {:.0}/s ({:.0}/s with a buffer), frame callbacks {:.0}/s, loop turns {:.0}/s, draws {:.0}/s, draw {:.1} ms avg ({:.1} in swap), {:.1} ms max, shown {:.0}/s, buffers {:.0}/s from the queue ({:.0}/s fresh), blits {:.0}/s zero-copy ({:.0}/s from shm)",
             per(&COMMITS), per(&COMMITS_WITH_BUFFER), per(&CALLBACKS), per(&TICKS), DRAWS.load(Relaxed) as f64 / secs,
             DRAW_US.load(Relaxed) as f64 / draws / 1000.0, SWAP_US.load(Relaxed) as f64 / draws / 1000.0, DRAW_MAX_US.load(Relaxed) as f64 / 1000.0,
+            per(&FRAMES), per(&POOL_HITS), per(&POOL_FRESH), per(&BLIT_ZC), per(&BLIT_SHM),
         );
-        for c in [&DRAWS, &DRAW_US, &SWAP_US, &DRAW_MAX_US] {
+        for c in [&DRAWS, &DRAW_US, &SWAP_US, &DRAW_MAX_US, &FRAMES, &POOL_HITS, &POOL_FRESH, &BLIT_ZC, &BLIT_SHM] {
             take(c);
         }
         line

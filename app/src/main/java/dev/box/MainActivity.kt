@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity(), BoxController {
         state.profile = ProfileRules.clean(Profile(
             prefs.getString("hostname", "") ?: "", prefs.getString("username", "") ?: "",
             prefs.getString("timezone", "") ?: "", prefs.getString("keyboard", "") ?: ""))
+        state.fpsOverlay = prefs.getBoolean("fps_overlay", false)
         refreshStatus()
         refreshInfo()
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
@@ -333,6 +334,12 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun runCheck(command: String) = task("Running...") { requireSystem(); say("$ $command"); run(command) }
 
     override fun testGpu() = task("Testing the GPU...") { gpuTest() }
+
+    /** The frame-rate counter is a setting, not a session thing: it survives restarts. */
+    override fun toggleFpsOverlay() {
+        state.fpsOverlay = !state.fpsOverlay
+        prefs.edit().putBoolean("fps_overlay", state.fpsOverlay).apply()
+    }
 
     override fun servicesToggle() {
         if (!installed()) { toast("Install a system first"); return }

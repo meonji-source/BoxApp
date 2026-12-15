@@ -8,7 +8,7 @@ Self-contained Linux userland for the Xiaomi Pad 8, unrooted. It runs Alpine thr
 2. GPU acceleration on the Adreno 825: Vulkan through Turnip (KGSL), then OpenGL through Zink, then output on screen.
 3. A systemd-compatible service supervisor (real systemd as PID 1 needs root).
 
-## Current state (2026-12-11)
+## Current state (2026-12-15)
 Checked on the device (kernel 6.6.118, Android 15 base):
 - [x] Alpine 3.22 installs, runs commands and installs packages with `apk`
 - [x] GPU driver add-on installs from a downloaded file
@@ -22,13 +22,18 @@ Not done or not tested:
 - [x] Display surface: Box's own Wayland compositor (Smithay), with KDE Plasma running nested on it (KWin and Plasma drawn by the GPU through Zink and Turnip)
 - [x] `boxld` replaces proot: path translation in the process itself with seccomp, no ptrace tracer, so the Plasma stalls of 2.5 to 3 seconds are gone (`stat` about 10 us, was 156 us)
 - [x] Desktop apps: foot, Konsole, Dolphin and Firefox start; Firefox's GPU probe now reports the Adreno 825 (WebRender and accelerated canvas on)
+- [x] Zero-copy frames: clients export their frames as dma-bufs from Android hardware buffers (box-buffers-v1); the compositor samples them as EGL textures, no pixel is copied, and hardware buffers are pooled and reused instead of allocated fresh per frame
+- [x] Leaked hardware buffers are reclaimed: a client that holds buffers it never shows and never destroys costs memory Box cannot reuse; after 30 s they are destroyed server side (`BOX_WL_NO_EVICT` disables this)
+- [x] `boxld` presents a DRM device (0:0, 1920x1080@60, atomic with syncobjs, dumb buffers and prime fds through memfds), so guests that require a DRM node run
+- [x] The desktop survives MIUI's freezer: a foreground service keeps the app in the foreground oom-adj class, so the system stops suspending (which looked like a hung desktop) and killing it
+- [x] FPS overlay: a frame-rate counter in the top-left corner of the desktop, switched in System Diagnostics > Graphics
 - [x] Service supervisor (`boxd`: reads systemd unit files, provides `systemctl` and `journalctl`, runs as an Android foreground service; see boxd/README.md)
 - [ ] Debian trixie and the glibc driver on the device
 - [x] Sound: Box's own ALSA device (`libboxalsa`, `tools/boxalsa`) writes into the app's AudioTrack; Firefox video and audio stay in step
 - [x] Mouse: the app captures the Android mouse, so KWin owns the pointer (no Android cursor, no edge gestures); KWin's own cursor is drawn by Box, by name from the Breeze theme (cursor-shape) or from KWin's picture; pointer lock (games) and relative motion are supported
 - [x] Screen: the refresh rate follows the panel (144 Hz here): Box answers `wp_presentation`, which KWin 6.3+ uses to learn the rate; resolution and refresh rate can be changed while running (Display (Box) in the launcher)
 - [x] KDE apps: System Settings, Dolphin, Konsole, Kate and more are installed with the desktop
-- [ ] Firefox: hardware video decoding (no VA-API) is off, and widget frames used to be copied through wl_shm (fullscreen WebGL about 27 fps) because GfxInfo blocklists DMABUF surface export on every Mesa driver as a "broken driver"; the launcher now spoofs the GL version to one without the word "Mesa" (`MOZ_GFX_SPOOF_GL_VERSION`), so the blocklist misses and frames are exported as dma-bufs
+- [ ] Firefox: hardware video decoding (no VA-API) is off, and widget frames used to be copied through wl_shm (fullscreen WebGL about 27 fps) because GfxInfo blocklists DMABUF surface export on every Mesa driver as a "broken driver"; the launcher now spoofs the GL version to one without the word "Mesa" (`MOZ_GFX_SPOOF_GL_VERSION`), so the blocklist misses and frames are exported as dma-bufs (zero-copy since the box-buffers work)
 - [ ] vel.gg/bsz (Kino der Toten) loads but stays at the intro: the game's own asset gate takes minutes and the pointer lock has not been confirmed to reach the game
 - [ ] KDE's own Display page shows one fixed resolution (a nested KWin has a single mode); choosing one needs the Display (Box) tool or a patched KWin
 - [x] Touch: fingers and the pen tip are real touch points (`wl_touch`): taps, swipe-scrolling and pinch-to-zoom work in apps. Dragging a window by its title bar worked after a session restart but not always before one; this needs more testing
@@ -105,15 +110,15 @@ the line at the top shows what Android delivered.
 buttons, wheel, all keys with Shift/Ctrl/Alt). Fingers and the pen tip are sent as real touch points. Back, Home, volume and power keys stay
 with Android. On-screen keyboard text is not done yet.
 
-Works only with software-drawn (`wl_shm`) windows, at half the screen resolution, with the orientation locked.
-Leaving the screen stops the program. There is no popup menu, on-screen keyboard text or GPU support yet.
+Works with software-drawn (`wl_shm`) and GPU-drawn windows, at the screen's full resolution (output scale 2), with
+the orientation locked. Leaving the screen stops the program. There is no popup menu or on-screen keyboard text yet.
 
 Plan:
 - [x] 1. A software-drawn window on screen (**Moving shapes** and **Flower** both work on the Xiaomi Pad 8)
 - [x] 2a. Mouse and keyboard (work on the Xiaomi Pad 8 with its keyboard case and a Bluetooth mouse)
 - [x] 2b. Touch: real touch points, with taps, scrolling and pinch-to-zoom (dragging a window by its title bar needs more testing)
 - [ ] 2c. The on-screen keyboard
-- [x] 3. Turnip built with Wayland support, GPU-drawn windows. Vulkan (`vkcube`) and OpenGL through Zink (`weston-simple-egl`) both work on the device. The compositor draws with OpenGL ES at the screen's full resolution (output scale 2, CPU fallback if OpenGL fails). Client frames still arrive through shared memory, not zero-copy. OpenGL needs the `mesa-zink-musl-aarch64.tar.gz` add-on (our Mesa 25.1.9 with a small EGL patch, see `tools/mesa/`) added in step 2.
+- [x] 3. Turnip built with Wayland support, GPU-drawn windows. Vulkan (`vkcube`) and OpenGL through Zink (`weston-simple-egl`) both work on the device. The compositor draws with OpenGL ES at the screen's full resolution (output scale 2, CPU fallback if OpenGL fails). Client frames arrive zero-copy: clients export Android hardware buffers as dma-bufs (box-buffers-v1), which the compositor samples as EGL textures. OpenGL needs the `mesa-zink-musl-aarch64.tar.gz` add-on (our Mesa 25.1.9 with a small EGL patch, see `tools/mesa/`) added in step 2.
 - [x] 4. A lightweight desktop session (labwc with a foot terminal, run as one full-screen window; drawn in software, so expect it to be slower than the GPU demos. Works with an external mouse and keyboard; touch is step 2b, done)
 
 The plan allows adapting code from [Local Desktop](https://github.com/localdesktop/localdesktop) (GPL-3.0). None has
@@ -133,8 +138,9 @@ Switch back to proot by creating `files/use-proot` in the app's data folder. Tra
 
 ## Display, mouse and sound
 - **Display (Box)** (application launcher, or `box-display`): lists resolutions (the panel's size and fractions of it) and the panel's refresh rates, then applies the choice within a second. The app resizes its drawing surface (Android scales it to the panel), asks Android for the display mode, and tells the compositor, which updates the output mode and resizes full-screen windows. The Ctrl+Alt+D key shows or hides the debug overlay (hidden by default, so no Android view covers the desktop).
-- **Frame rate report:** every 5 seconds `/tmp/box-wayland/box-wl.log` gets a `frames:` line (commits, frame callbacks, draws, draw and swap time). It shows which stage limits the frame rate.
-- **Logs:** `/tmp/box-wayland/box-wl.log` (compositor), `/tmp/kwin.log`, `/tmp/plasma.log`.
+- **Frame rate report:** every 5 seconds `/tmp/box-wayland/box-wl.log` gets a `frames:` line (commits, frame callbacks, draws, draw and swap time) and a `stats:` line (open fds, live hardware buffers, resident memory). It shows which stage limits the frame rate.
+- **FPS overlay:** a frame-rate counter in the top-left corner of the desktop, switched in System Diagnostics > Graphics.
+- **Logs:** `/tmp/box-wayland/box-wl.log` (compositor), `/tmp/kwin.log`, `/tmp/plasma.log`. The compositor log is also mirrored to `/sdcard/Box/output/box-wl.log` and logcat (tag `boxwl`), so it can be read from outside the app.
 - **Cursor shapes:** if KWin asks by name, `cursor shape NAME` lines in the compositor log say whether the theme had it.
 
 ## Known issues

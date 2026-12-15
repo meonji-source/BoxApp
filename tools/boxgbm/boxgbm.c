@@ -11,7 +11,9 @@
  * with drmGetDeviceFromDevId(); this answers with /dev/null (Mesa GBM refuses a regular file but accepts a character device). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <unwind.h>
 #include <errno.h>
 #include <pthread.h>
@@ -20,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -102,8 +105,18 @@ static struct gbm_bo *make(struct gbm_device *dev, uint32_t w, uint32_t h, uint3
     }
     pthread_mutex_unlock(&lock);
     if (!bo) {
-        static int said;
-        if (!said++) fprintf(stderr, "boxgbm: Box could not provide a buffer; using the driver's own allocation (it will not be shown)\n");
+        /* Counted, not just said once: a window that never appears or stays stale is this fallback, and the count
+         * (also in /tmp/boxgbm-fallbacks, for diag.sh) tells how often it happened. */
+        static int n;
+        n++;
+        fprintf(stderr, "boxgbm: fallback #%d: Box could not provide a buffer; using the driver's own allocation (it will not be shown)\n", n);
+        int fd = open("/tmp/boxgbm-fallbacks", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            char count[16];
+            int len = snprintf(count, sizeof count, "%d\n", n);
+            if (len > 0 && write(fd, count, (size_t)len) < 0) { /* ignore */ }
+            close(fd);
+        }
         bo = real_create(dev, w, h, format, flags);
     }
     return bo;
@@ -156,10 +169,9 @@ struct fake { drmDevice dev; char *nodes[3]; char path[64]; platform_bus bus; pl
 static struct fake *fakes;
 #define NODE_DEV makedev(226, 128)
 
-static struct fake *new_fake(void) {
+static struct fake *new_fake_path(const char *path) {
     struct fake *f = calloc(1, sizeof *f);
-    const char *path = getenv("BOX_RENDER_NODE");
-    snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
+    snprintf(f->path, sizeof f->path, "%s", path);
     f->nodes[2] = f->path;
     f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
     snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
@@ -168,23 +180,66 @@ static struct fake *new_fake(void) {
     pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
     return f;
 }
+static struct fake *new_fake(void) {
+    const char *p = getenv("BOX_RENDER_NODE");
+    return new_fake_path(p && *p ? p : "/dev/null");
+}
 /* KWin asks its EGL device for the DRM node it draws on (EGL_EXT_device_drm_render_node) and tells its clients that device in the dmabuf
  * feedback. Zink on Turnip (KGSL) has no DRM device, so Mesa answers with nothing and KWin advertises no usable GPU ("Failed to open drm
- * node"; Chromium then finds none). With BOX_RENDER_NODE set (boxld's stand-in node), an empty answer becomes that node. Both the call
- * by name and the one through eglGetProcAddress are covered. Without BOX_RENDER_NODE nothing changes. */
+ * node"; Chromium then finds none). With BOX_RENDER_NODE set (boxld's stand-in node), the device lists the extension and an empty answer
+ * becomes that node. Both the call by name and the one through eglGetProcAddress are covered. Without BOX_RENDER_NODE nothing changes. */
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#define EGL_EXTENSIONS_ 0x3055
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
-    if ((!r || !*r) && node && *node && (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT)) return node;
+    if (!node || !*node) return r;
+    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r ? r : node;
+    if (name == EGL_EXTENSIONS_) {
+        /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. */
+        static char *list;
+        if (!list) {
+            static const char add[] = " EGL_EXT_device_drm_render_node EGL_EXT_device_drm";
+            unsigned long n = (r ? strlen(r) : 0) + sizeof add;
+            list = malloc(n);
+            if (!list) return r;
+            snprintf(list, n, "%s%s", r ? r : "", add);
+        }
+        return list;
+    }
     return r;
 }
 void (*eglGetProcAddress(const char *name))(void) {
     void (*(*real)(const char *))(void) = dlsym(RTLD_NEXT, "eglGetProcAddress");
     if (name && !strcmp(name, "eglQueryDeviceStringEXT")) return (void (*)(void))eglQueryDeviceStringEXT;
     return real ? real(name) : 0;
+}
+/* Zink chooses the Vulkan device by the DRM device number it reads from the descriptor: drmGetDevice2(fd), then stat() of
+ * the render node that device names. boxld's stand-in node is a memfd whose fstat says 226:128, and Turnip reports no DRM
+ * numbers, so no physical device matches and Zink refuses to make a screen ("failed to choose pdev", no OpenGL anywhere).
+ * Answering for that descriptor with a device whose node has no device number (0:0) makes Zink take the one GPU there is.
+ * The node itself stays 226:128 for everyone else (KWin's dmabuf feedback, libdrm's lookups). */
+#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"
+static int boxld_node(int fd) {
+    char link[32], path[256];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
+}
+int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
+    if (device && boxld_node(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
+    return real ? real(fd, flags, device) : -ENODEV;
+}
+int stat(const char *path, struct stat *st) {
+    if (path && st && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    static int (*real)(const char *, struct stat *);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
+    return real ? real(path, st) : -1;
 }
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     int r;
@@ -219,6 +274,56 @@ void drmFreeDevice(drmDevicePtr *device) {
     }
     void (*real)(drmDevicePtr *) = dlsym(RTLD_NEXT, "drmFreeDevice");
     if (real) real(device);
+}
+
+/* Firefox decides whether VA-API exists with a small program, vaapitest: it is handed a render node name by glxtest, and only
+ * then asks libva for a display. On Box the node is a descriptor the loader stands in for, and glxtest can name it as the
+ * path this library gives Zink (/dev/shm/box-gpu-node) or as nothing at all (Zink's kopper display has no DRM device to
+ * describe). Neither name can be opened, so the probe gave up with "failed to open renderDeviceFD" and all of VA-API looked
+ * absent. The descriptor is never used: libbox's VA driver talks to the app over a socket, not to DRM. In the probe only, an
+ * unopenable DRM name is answered with /dev/null. The probe runs as a child of Firefox, so it inherits LD_PRELOAD. */
+#define VA_PROBE_NAME "vaapitest"
+static int va_probe(void) {
+    static int cached;
+    if (!cached) {
+        char comm[32] = "";
+        FILE *f = fopen("/proc/self/comm", "r");
+        if (f) { if (!fgets(comm, sizeof comm, f)) comm[0] = 0; fclose(f); comm[strcspn(comm, "\n")] = 0; }
+        cached = !strcmp(comm, VA_PROBE_NAME) ? 1 : -1;
+    }
+    return cached > 0;
+}
+static int va_probe_drm_name(const char *p) {
+    return !p || !*p || !strcmp(p, NODE_FOR_ZINK) || !strncmp(p, "/dev/dri/", 9);
+}
+static int open_real(const char *path, int flags, mode_t mode) {
+    static int (*real)(const char *, int, ...);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "open");
+    return real ? real(path, flags, mode) : -1;
+}
+static int open_maybe_probe(const char *path, int flags, va_list ap) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) mode = (mode_t)va_arg(ap, int);
+    int fd = open_real(path, flags, mode);
+    if (fd < 0 && va_probe() && va_probe_drm_name(path)) {
+        fd = open_real("/dev/null", O_RDWR | O_CLOEXEC, 0);
+        if (fd >= 0 && getenv("BOX_DRM_LOG"))
+            fprintf(stderr, "boxgbm: %s: %s is not openable; using the DRM stand-in's descriptor for the VA-API probe\n",
+                    VA_PROBE_NAME, path && *path ? path : "(empty path)");
+    }
+    return fd;
+}
+int open(const char *path, int flags, ...) {
+    va_list ap; va_start(ap, flags);
+    int fd = open_maybe_probe(path, flags, ap);
+    va_end(ap);
+    return fd;
+}
+int open64(const char *path, int flags, ...) {
+    va_list ap; va_start(ap, flags);
+    int fd = open_maybe_probe(path, flags, ap);
+    va_end(ap);
+    return fd;
 }
 
 /* ---- a note on where a crash happened (musl has no backtrace()) ---- */
