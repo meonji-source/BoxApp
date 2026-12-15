@@ -63,8 +63,6 @@ class MainActivity : ComponentActivity(), BoxController {
     private var rootBytes: Long? = null
     private var password = ""              // typed in Setup, used once, never stored
     private val prefs by lazy { getSharedPreferences("box", MODE_PRIVATE) }
-
-    init { state.fpsOverlay = prefs.getBoolean("fps_overlay", false) }
     private var counting = false
     private var busy = false   // one job at a time
     private var pendingDriver = Driver.TURNIP   // which driver the file picker is for
@@ -138,6 +136,7 @@ class MainActivity : ComponentActivity(), BoxController {
         state.profile = ProfileRules.clean(Profile(
             prefs.getString("hostname", "") ?: "", prefs.getString("username", "") ?: "",
             prefs.getString("timezone", "") ?: "", prefs.getString("keyboard", "") ?: ""))
+        state.fpsOverlay = prefs.getBoolean("fps_overlay", false)
         refreshStatus()
         refreshInfo()
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
