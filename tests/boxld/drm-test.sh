@@ -1,7 +1,7 @@
 #!/bin/sh
 # The stand-in GPU in boxld (BOX_DRM): libdrm's lookups and the DRM ioctls answered on syscalls, with no LD_PRELOAD. Compiled
 # against Alpine's libdrm, run as the guest's own program under boxld.
-# The decision table: the device number seen through an open fd is 0:0 for every guest program, so Zink takes the first
+# The decision table: the device number seen through an open fd is 226:128 for every guest program, so Zink takes the first
 # Vulkan GPU (for KWin and the Qt clients alike); lookups by path stay 226:128. The kwin_wayland run proves the basename
 # makes no difference. A run without BOX_DRM must fail (the node is absent).
 set -u
@@ -13,11 +13,11 @@ mkdir -p "$R/tmp" "$R/root"; chmod 1777 "$R/tmp"
 sh tools/boxroot/drmtree.sh "$R/tmp/drmtree"
 cp "$R/drm-test" "$R/kwin_wayland"
 run() { prog=$1; shift; env -i PATH=/usr/bin:/bin HOME=/root BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root "$@" out/libboxld.so "$prog"; }
-echo "=== plain guest (drm-test): fd says 0:0"
+echo "=== plain guest (drm-test): fd says 226:128"
 run /drm-test BOX_DRM="$R/tmp/drmtree" BOX_TRACE="$R/tmp/trace" BOX_TRACE_ALL=1; PLAIN=$?
 echo "--- sysfs and dev paths the guest asked for (pid syscall result path)"
 grep -aE " /(sys|dev)/" "$R/tmp/trace" | head -40
-echo "=== same binary named kwin_wayland: fd still says 0:0"
+echo "=== same binary named kwin_wayland: fd says 226:128 too"
 run /kwin_wayland BOX_DRM="$R/tmp/drmtree"; KWIN=$?
 echo "=== without BOX_DRM (must fail)"
 run /drm-test; WITHOUT=$?
