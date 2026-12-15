@@ -228,41 +228,43 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
     jobject image = NULL;
     int fd = -1;
     void *map = MAP_FAILED;
-    size_t len;
+    size_t len = 0;
+    int sent = 0;
 
+    memset(&m, 0, sizeof(m));
+    m.pts = pts;
     if (s->fd < 0)
         return;
     if (s->failed) {
-        memset(&m, 0, sizeof(m));
-        m.pts = pts;
         send_msg(s->fd, MSG_FRAME, &m, sizeof(m), -1);
-        (*env)->PopLocalFrame(env, NULL);
         return;
     }
 
     (*env)->PushLocalFrame(env, 32);
     {
         jclass irCls = (*env)->GetObjectClass(env, s->reader);
-        jmethodID mid = (*env)->GetMethodID(env, irCls, "acquireLatestImage",
+        jmethodID mid = (*env)->GetMethodID(env, irCls, "acquireNextImage",
                                             "()Landroid/media/Image;");
         int tries;
-        for (tries = 0; tries < 25 && !image; tries++) {
+
+        /* Frames leave the codec in display order, so the queue of rendered
+         * images matches the order of releaseOutputBuffer() calls.  Taking
+         * them strictly first-in first-out keeps every image with the
+         * timestamp it was rendered for; acquireLatestImage() drops images
+         * and would shift the stream against the guest's timestamps. */
+        for (tries = 0; tries < 2000 && !image; tries++) {
             image = (*env)->CallObjectMethod(env, s->reader, mid);
             if ((*env)->ExceptionCheck(env)) {
                 (*env)->ExceptionClear(env);
                 break;
             }
             if (!image)
-                usleep(2000);
+                usleep(1000);
         }
     }
     if (!image) {
-        LOGW("acquireLatestImage returned nothing (pts %llu)",
-             (unsigned long long)pts);
-        memset(&m, 0, sizeof(m));
-        m.pts = pts;
-        send_msg(s->fd, MSG_FRAME, &m, sizeof(m), -1);
-        return;
+        LOGW("no image for pts %llu", (unsigned long long)pts);
+        goto done;
     }
 
     len = (size_t)s->y_stride * (size_t)s->height +
@@ -270,20 +272,20 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
     fd = dmabuf_alloc(len);
     if (fd < 0) {
         LOGE("dma-heap allocation of %zu bytes failed", len);
-        s->failed = 1;
         goto done;
     }
     map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (map == MAP_FAILED) {
         LOGE("mmap of dmabuf failed: %s", strerror(errno));
-        s->failed = 1;
         goto done;
     }
 
     {
-        jclass irCls = (*env)->GetObjectClass(env, image);
+        jclass imgCls = (*env)->GetObjectClass(env, image);
+        jmethodID getW = (*env)->GetMethodID(env, imgCls, "getWidth", "()I");
+        jmethodID getH = (*env)->GetMethodID(env, imgCls, "getHeight", "()I");
         jmethodID getPlanes = (*env)->GetMethodID(
-            env, irCls, "getPlanes", "()[Landroid/media/Image$Plane;");
+            env, imgCls, "getPlanes", "()[Landroid/media/Image$Plane;");
         jobjectArray planes =
             (*env)->CallObjectMethod(env, image, getPlanes);
         jclass planeCls = (*env)->FindClass(env, "android/media/Image$Plane");
@@ -293,13 +295,20 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
             (*env)->GetMethodID(env, planeCls, "getRowStride", "()I");
         jmethodID getPixelStride =
             (*env)->GetMethodID(env, planeCls, "getPixelStride", "()I");
-        jsize nplanes =
-            planes ? (*env)->GetArrayLength(env, planes) : 0;
+        jsize nplanes = planes ? (*env)->GetArrayLength(env, planes) : 0;
         uint8_t *dst = map;
         int w = s->width, h = s->height;
-        int uv_w = (w + 1) / 2;
-        int rows = (h + 1) / 2;
-        int ok = 0;
+        int iw = (*env)->CallIntMethod(env, image, getW);
+        int ih = (*env)->CallIntMethod(env, image, getH);
+        int uv_w, rows, ok = 0;
+
+        /* The codec may hand out a cropped image; never read past it. */
+        if (iw > 0 && iw < w)
+            w = iw;
+        if (ih > 0 && ih < h)
+            h = ih;
+        uv_w = (w + 1) / 2;
+        rows = (h + 1) / 2;
 
         if (nplanes >= 2) {
             jobject p0 = (*env)->GetObjectArrayElement(env, planes, 0);
@@ -313,7 +322,7 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
             int ups = (*env)->CallIntMethod(env, p1, getPixelStride);
             int row, x;
 
-            if (yp && uvp && yrs > 0 && urs > 0) {
+            if (yp && uvp && yrs >= w && urs >= uv_w * 2 && ups > 0) {
                 for (row = 0; row < h; row++)
                     memcpy(dst + (size_t)row * s->y_stride,
                            yp + (size_t)row * yrs, (size_t)w);
@@ -321,7 +330,7 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
                     for (row = 0; row < rows; row++)
                         memcpy(dst + s->uv_off + (size_t)row * s->uv_stride,
                                uvp + (size_t)row * urs, (size_t)uv_w * 2);
-                } else {
+                } else if (ups == 1) {
                     for (row = 0; row < rows; row++) {
                         const uint8_t *src = uvp + (size_t)row * urs;
                         uint8_t *out = dst + s->uv_off +
@@ -332,18 +341,16 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
                         }
                     }
                 }
-                ok = 1;
+                if (ups == 1 || ups == 2)
+                    ok = 1;
             }
         }
         if (!ok) {
             LOGW("unusable image planes (%d planes)", (int)nplanes);
-            s->failed = 1;
             goto done;
         }
     }
 
-    memset(&m, 0, sizeof(m));
-    m.pts = pts;
     m.fourcc = DRM_FORMAT_NV12;
     m.width = (uint32_t)s->width;
     m.height = (uint32_t)s->height;
@@ -351,27 +358,25 @@ static void session_send_frame(Session *s, JNIEnv *env, uint64_t pts)
     m.uv_stride = (uint32_t)s->uv_stride;
     m.y_off = 0;
     m.uv_off = (uint32_t)s->uv_off;
-    if (send_msg(s->fd, MSG_FRAME, &m, sizeof(m), fd) < 0) {
+    if (send_msg(s->fd, MSG_FRAME, &m, sizeof(m), fd) == 0)
+        sent = 1;
+    else
         LOGW("frame send failed: %s", strerror(errno));
-        s->failed = 1;
-    }
 
 done:
     if (map != MAP_FAILED)
         munmap(map, len);
     if (fd >= 0)
         close(fd);
-    {
-        jclass irCls = (*env)->GetObjectClass(env, image);
-        jmethodID cls = (*env)->GetMethodID(env, irCls, "close", "()V");
+    if (image) {
+        jclass imgCls = (*env)->GetObjectClass(env, image);
+        jmethodID cls = (*env)->GetMethodID(env, imgCls, "close", "()V");
         (*env)->CallVoidMethod(env, image, cls);
     }
-    if (s->failed && fd < 0) {
-        memset(&m, 0, sizeof(m));
-        m.pts = pts;
-        send_msg(s->fd, MSG_FRAME, &m, sizeof(m), -1);
-    }
     (*env)->PopLocalFrame(env, NULL);
+    /* Every picture must be answered or vaSyncSurface() waits forever. */
+    if (!sent)
+        send_msg(s->fd, MSG_FRAME, &m, sizeof(m), -1);
 }
 
 static int session_configure(Session *s, JNIEnv *env, int profile, int w,
@@ -476,28 +481,39 @@ static void session_drain(Session *s, JNIEnv *env)
 static int session_feed(Session *s, JNIEnv *env, uint64_t pts,
                         const uint8_t *data, size_t len)
 {
-    ssize_t idx = AMediaCodec_dequeueInputBuffer(s->codec, 20000);
-    size_t cap = 0;
-    uint8_t *buf;
+    int attempt;
 
     (void)env;
-    if (idx < 0) {
-        LOGW("no input buffer for pts %llu", (unsigned long long)pts);
-        return -1;
+    /* All input buffers can be busy while frames wait for us; draining
+     * output before retrying is what makes room for the next picture. */
+    for (attempt = 0; attempt < 5; attempt++) {
+        ssize_t idx = AMediaCodec_dequeueInputBuffer(s->codec, 200000);
+        size_t cap = 0;
+        uint8_t *buf;
+
+        if (idx < 0) {
+            session_drain(s, env);
+            continue;
+        }
+        buf = AMediaCodec_getInputBuffer(s->codec, (size_t)idx, &cap);
+        if (!buf || cap < len) {
+            LOGW("input buffer too small (%zu < %zu)", cap, len);
+            AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, 0,
+                                         (int64_t)pts,
+                                         AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+            return -1;
+        }
+        memcpy(buf, data, len);
+        if (AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, len,
+                                         (int64_t)pts, 0) != AMEDIA_OK) {
+            LOGE("queueInputBuffer failed");
+            return -1;
+        }
+        s->fed++;
+        return 0;
     }
-    buf = AMediaCodec_getInputBuffer(s->codec, (size_t)idx, &cap);
-    if (!buf || cap < len) {
-        LOGW("input buffer too small (%zu < %zu)", cap, len);
-        return -1;
-    }
-    memcpy(buf, data, len);
-    if (AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, len,
-                                     (int64_t)pts, 0) != AMEDIA_OK) {
-        LOGE("queueInputBuffer failed");
-        return -1;
-    }
-    s->fed++;
-    return 0;
+    LOGW("no input buffer for pts %llu", (unsigned long long)pts);
+    return -1;
 }
 
 static void session_send_empty(Session *s, uint64_t pts)
@@ -562,15 +578,18 @@ static void *session_main(void *arg)
                 size_t o = off, total = 0;
                 uint32_t i;
                 uint8_t *frame = NULL;
+                int fed = 0;
 
                 for (i = 0; i < n && o + 4 <= hdr.len; i++) {
                     uint32_t l;
                     memcpy(&l, payload + o, 4);
                     o += 4;
+                    if (l > hdr.len - o)
+                        break;
                     total += l;
                     o += l;
                 }
-                if (total && o <= hdr.len + 4) {
+                if (total && o <= hdr.len) {
                     frame = malloc(total);
                     if (frame) {
                         size_t q = off, w2 = 0;
@@ -578,18 +597,25 @@ static void *session_main(void *arg)
                             uint32_t l;
                             memcpy(&l, payload + q, 4);
                             q += 4;
-                            if (w2 + l > total)
+                            if (l > hdr.len - q || w2 + l > total)
                                 break;
                             memcpy(frame + w2, payload + q, l);
                             w2 += l;
                             q += l;
                         }
-                        if (session_feed(s, env, pts, frame, w2) < 0)
-                            s->failed = 1;
+                        if (w2 && session_feed(s, env, pts, frame, w2) == 0)
+                            fed = 1;
                         free(frame);
-                    } else {
-                        s->failed = 1;
                     }
+                }
+                if (!fed) {
+                    /* Nothing usable arrived: answer now so the guest does
+                     * not wait for a frame that will never be produced. */
+                    send_msg(s->fd, MSG_ACK, NULL, 0, -1);
+                    session_drain(s, env);
+                    session_send_empty(s, pts);
+                    free(payload);
+                    continue;
                 }
             }
             send_msg(s->fd, MSG_ACK, NULL, 0, -1);

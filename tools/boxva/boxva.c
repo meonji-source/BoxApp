@@ -445,6 +445,7 @@ typedef struct {
     int format;
     VAContextID ctx;
     int have_frame;
+    int failed;
     int fd;
     uint32_t fourcc;
     uint32_t fwidth, fheight;
@@ -557,7 +558,11 @@ static void surface_take_frame(BoxSurface *s, int fd,
 {
     if (s->have_frame && s->fd >= 0)
         close(s->fd);
-    s->have_frame = fd >= 0;
+    /* An answer without a buffer (fd < 0) means the app could not produce
+     * the frame.  It still ends the wait, with an error, so the decoder
+     * sees a failed picture instead of blocking forever. */
+    s->have_frame = 1;
+    s->failed = fd < 0;
     s->fd = fd;
     s->fourcc = meta[0];
     s->fwidth = meta[1];
@@ -579,8 +584,12 @@ static void ctx_map_put(BoxContext *c, uint64_t pts, VASurfaceID surface)
         if (!c->map[i].used && free_slot < 0)
             free_slot = i;
     }
-    if (free_slot < 0)
+    if (free_slot < 0) {
+        BoxSurface *old = surface_by_id(c->map[0].surface);
+        if (old)
+            old->failed = 1;
         free_slot = 0;
+    }
     c->map[free_slot].used = 1;
     c->map[free_slot].pts = pts;
     c->map[free_slot].surface = surface;
@@ -615,44 +624,48 @@ static void ctx_map_deliver(BoxContext *c, uint64_t pts, int fd, uint32_t *meta)
 static int ctx_recv_one(BoxContext *c, uint32_t *type, uint8_t **payload,
                         uint32_t *len)
 {
-    int fd = -1;
-    uint32_t t, l;
-    uint8_t *p = NULL;
+    for (;;) {
+        int fd = -1;
+        uint32_t t, l;
+        uint8_t *p = NULL;
 
-    if (recv_hdr(c->sock, &t, &l, &fd))
-        return -1;
-    if (l) {
-        p = malloc(l);
-        if (!p) {
+        if (recv_hdr(c->sock, &t, &l, &fd))
+            return -1;
+        if (l) {
+            p = malloc(l);
+            if (!p) {
+                if (fd >= 0)
+                    close(fd);
+                return -1;
+            }
+            if (read_full(c->sock, p, l)) {
+                free(p);
+                if (fd >= 0)
+                    close(fd);
+                return -1;
+            }
+        }
+        if (t == MSG_FRAME) {
+            uint64_t pts = 0;
+            uint32_t meta[7];
+            if (l >= 8 + 28) {
+                memcpy(&pts, p, 8);
+                memcpy(meta, p + 8, 28);
+                ctx_map_deliver(c, pts, fd, meta);
+                fd = -1;
+            }
             if (fd >= 0)
                 close(fd);
-            return -1;
-        }
-        if (read_full(c->sock, p, l)) {
             free(p);
-            if (fd >= 0)
-                close(fd);
-            return -1;
+            /* frames and acks can arrive in any order relative to the picture
+             * being waited for; hand frames to their surfaces and keep looking */
+            continue;
         }
+        *type = t;
+        *payload = p;
+        *len = l;
+        return 0;
     }
-    if (t == MSG_FRAME) {
-        uint64_t pts = 0;
-        uint32_t meta[7];
-        if (l >= 8 + 28) {
-            memcpy(&pts, p, 8);
-            memcpy(meta, p + 8, 28);
-            ctx_map_deliver(c, pts, fd, meta);
-            fd = -1;
-        }
-        if (fd >= 0)
-            close(fd);
-        free(p);
-        return ctx_recv_one(c, type, payload, len);
-    }
-    *type = t;
-    *payload = p;
-    *len = l;
-    return 0;
 }
 
 static int ctx_wait_ack(BoxContext *c)
@@ -680,7 +693,7 @@ static int ctx_wait_surface(BoxContext *c, VASurfaceID surface)
     for (;;) {
         BoxSurface *s = surface_by_id(surface);
         if (s && s->have_frame)
-            return 0;
+            return s->failed ? -1 : 0;
         payload = NULL;
         if (ctx_recv_one(c, &type, &payload, &len))
             return -1;
@@ -717,6 +730,19 @@ static VAStatus box_BeginPicture(VADriverContextP ctx, VAContextID context,
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     ctx_reset_picture(c);
     c->target = (int)render_target;
+    {
+        /* The surface may still carry the frame it held last time it was
+         * used; that frame is already exported, so drop it now.  Otherwise
+         * vaSyncSurface() would hand the previous picture back. */
+        BoxSurface *s = surface_by_id(render_target);
+        if (s) {
+            if (s->fd >= 0)
+                close(s->fd);
+            s->fd = -1;
+            s->have_frame = 0;
+            s->failed = 0;
+        }
+    }
     return VA_STATUS_SUCCESS;
 }
 
@@ -1160,13 +1186,17 @@ static VAStatus box_SyncSurface(VADriverContextP ctx, VASurfaceID surface)
 
     if (!s)
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (s->have_frame)
-        return VA_STATUS_SUCCESS;
+    if (s->have_frame) {
+        int failed = s->failed;
+        s->failed = 0;
+        return failed ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS;
+    }
     c = ctx_by_id(s->ctx);
     if (!c || c->sock < 0)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (ctx_wait_surface(c, surface))
         return VA_STATUS_ERROR_OPERATION_FAILED;
+    s->failed = 0;
     return VA_STATUS_SUCCESS;
 }
 
