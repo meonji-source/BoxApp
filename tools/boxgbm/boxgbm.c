@@ -231,8 +231,14 @@ static int boxld_node(int fd) {
     path[n] = 0;
     return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
 }
+/* The fake device is for Zink (inside Mesa). Chromium's own code asks the same question about the same descriptor, takes the fake node for a
+ * DRM device it cannot open and drops GPU compositing; for it the descriptor stays what it was, a descriptor drmGetDevice2 knows nothing about. */
+static int called_from_chromium(void *ret) {
+    Dl_info i;
+    return dladdr(ret, &i) && i.dli_fname && strstr(i.dli_fname, "chrom");
+}
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && !called_from_chromium(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
     return real ? real(fd, flags, device) : -ENODEV;
 }
