@@ -15,19 +15,22 @@ if [ -e /dev/fb0 ] && command -v plymouthd >/dev/null 2>&1 && command -v plymout
     T=spinner; [ -d /usr/share/plymouth/themes/bgrt ] && T=bgrt
     printf '[Daemon]\nTheme=%s\nShowDelay=0\nDeviceTimeout=2\n' "$T" > /etc/plymouth/plymouthd.conf
   fi
-  # No udev, no virtual terminal here: Plymouth is told to go straight to the framebuffer. It forks into the background.
+  # No udev, no virtual terminal here: Plymouth is told to go straight to the framebuffer. Everything about it runs in the background:
+  # nothing in it may ever hold up the desktop (a daemon that does not fork, or a client waiting on one, would otherwise stop this script).
   # plymouth.graphical: without a real VT Plymouth would go to details mode and skip all renderers; this forces the default splash path.
-  plymouthd --mode=boot --pid-file=/run/plymouth/pid --kernel-command-line="plymouth.ignore-udev plymouth.graphical splash" >/tmp/plymouthd.log 2>&1
-  plymouth show-splash >>/tmp/plymouthd.log 2>&1
-  plymouth update --status="starting the session" >>/tmp/plymouthd.log 2>&1
-  # When the desktop is up (KWin and Plasma both running, and a moment for the first picture) the app is told, and dissolves to it.
-  ( i=0
-    while [ $i -lt 240 ]; do
-      pidof kwin_wayland >/dev/null 2>&1 && pidof plasmashell >/dev/null 2>&1 && break
+  ( plymouthd --mode=boot --no-daemon --pid-file=/run/plymouth/pid --kernel-command-line="plymouth.ignore-udev plymouth.graphical splash" >/tmp/plymouthd.log 2>&1 &
+    sleep 1
+    timeout 10 plymouth show-splash >>/tmp/plymouthd.log 2>&1
+    timeout 10 plymouth update --status="starting the session" >>/tmp/plymouthd.log 2>&1
+    # When the desktop is up (KWin's socket and Plasma both there, and a moment for the first picture) the app is told, and dissolves to it.
+    # Whatever happens, the splash is released after 150 s. (The first 8 s are skipped: the previous session's socket and Plasma are still being cleared away.)
+    sleep 8; i=8
+    while [ $i -lt 150 ]; do
+      if [ -S "$RT/wayland-1" ] && { pidof plasmashell >/dev/null 2>&1 || pgrep -f plasmashell >/dev/null 2>&1; }; then sleep 3; break; fi
       sleep 1; i=$((i + 1))
     done
-    [ $i -ge 240 ] || sleep 3
-    plymouth quit --retain-splash >>/tmp/plymouthd.log 2>&1
+    timeout 10 plymouth quit --retain-splash >>/tmp/plymouthd.log 2>&1
+    echo "splash released after ${i}s" >>/tmp/plymouthd.log
     : > /tmp/box-wayland/splash-done ) >/dev/null 2>&1 &
 fi
 # Starting KDE again inside the same Box leaves the previous session's programs alive. They hold its old D-Bus and Wayland sockets:
