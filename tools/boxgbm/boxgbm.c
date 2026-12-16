@@ -190,23 +190,14 @@ static struct fake *new_fake(void) {
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
 #define EGL_EXTENSIONS_ 0x3055
-static int is_kwin(void) {                                  /* the process name (comm survives boxld's loader) */
-    static int known = -1;
-    if (known < 0) {
-        char c[32] = "";
-        FILE *f = fopen("/proc/self/comm", "r");
-        if (f) { if (!fgets(c, sizeof c, f)) c[0] = 0; fclose(f); }
-        known = !strncmp(c, "kwin_wayland", 12);
-    }
-    return known;
-}
+static int is_kwin;                                          /* set by the constructor below (in_kwin) */
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
     if (!node || !*node) return r;
     if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r ? r : node;
-    if (name == EGL_EXTENSIONS_ && is_kwin()) {
+    if (name == EGL_EXTENSIONS_ && is_kwin) {
         /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
          * the same string, and with the extension listed it takes a DRM/GBM path the stand-in cannot serve and turns GPU compositing off. */
         static char *list;
