@@ -496,17 +496,25 @@ static int drm_fd_is_node(long fd) {
  * Zink keeps working: with the single Turnip ICD its choose_pdev fallback takes the first pdev whatever the device
  * number is (zink_screen.c). The old split — 0:0 through fds so Zink's "failed to choose pdev" stayed away — is what
  * broke VA-API; 5ff4414's Qt breakage was the mismatch (KWin said 226:128, the clients' Zink saw 0:0), not 226:128. */
+/* Chromium's Zink must find no device number on the descriptor: with 226:128 it fails "failed to choose pdev" unless boxgbm hands it the fake
+ * drmGetDevice2 device, and with that fake ANGLE's EGL turns GPU compositing off. With 0:0 through the fd (what it always had before VA-API
+ * needed 226:128) it falls back to the one Turnip device and everything is hardware. Set per program in run(); other programs are untouched. */
+static int drm_rdev0;
+static int is_chromium_prog(const char *p) {
+    const char *b = p; for (const char *q = p; *q; q++) if (*q == '/') b = q + 1;
+    return b[0] == 'c' && b[1] == 'h' && b[2] == 'r' && b[3] == 'o' && b[4] == 'm';
+}
 /* a memfd made to look like the character device */
 static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
     char *c = (char *)st;
-    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = drm_rdev0 && byfd ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
 }
 static void drm_fix_statx(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st) return;
     char *c = (char *)st;
     if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
-    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = DRM_MAJOR; *(u32 *)(c + 132) = DRM_MINOR; *(u64 *)(c + 40) = 0;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = drm_rdev0 && byfd ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = drm_rdev0 && byfd ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
 }
 
 /* Prefixes served from the tree. A path under one of them goes to <dir>/<rel>. */
@@ -1438,6 +1446,7 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
     int hops = 0;
     long fd;
     for (;;) {
+        drm_rdev0 = is_chromium_prog(path);
         fd = open_prog(path);
         if (fd < 0) die("boxld: cannot open program", 127);
         long n = s4(N_pread64, fd, (long)line, sizeof line - 1, 0);
