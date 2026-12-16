@@ -190,13 +190,14 @@ static struct fake *new_fake(void) {
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
 #define EGL_EXTENSIONS_ 0x3055
+#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"                 /* what drmGetDevice2 (below) names for Zink: not a DRM device, nobody else may be told it */
 static int is_kwin;                                          /* set by the constructor below (in_kwin) */
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
     if (!node || !*node) return r;
-    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r ? r : node;
+    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r && strcmp(r, NODE_FOR_ZINK) ? r : node;   /* Mesa now answers with the fake path: hand out the real stand-in */
     if (name == EGL_EXTENSIONS_ && (is_kwin || getenv("BOX_GBM_EXT_ALL")) && !getenv("BOX_GBM_NOEXT")) {
         /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
          * the same string, and with the extension listed it takes a DRM/GBM path the stand-in cannot serve and turns GPU compositing off. */
@@ -222,7 +223,6 @@ void (*eglGetProcAddress(const char *name))(void) {
  * numbers, so no physical device matches and Zink refuses to make a screen ("failed to choose pdev", no OpenGL anywhere).
  * Answering for that descriptor with a device whose node has no device number (0:0) makes Zink take the one GPU there is.
  * The node itself stays 226:128 for everyone else (KWin's dmabuf feedback, libdrm's lookups). */
-#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"
 static int boxld_node(int fd) {
     char link[32], path[256];
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
