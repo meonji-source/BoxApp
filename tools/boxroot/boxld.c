@@ -1529,6 +1529,10 @@ void boxld_main(u64 *sp) {
     }
     if (nogpu) DRM[0] = 0;
     if (FB[0]) fb_init();
+    if (DRM[0]) {                                                    /* the experiment's marker file in the tree */
+        char m[420]; unsigned long dl = slen(DRM);
+        if (dl + 10 < sizeof m) { memcpy(m, DRM, dl); memcpy(m + dl, "/fd-rdev0", 10); drm_fd0 = s3(N_faccessat, AT_FDCWD, (long)m, 0) == 0; }
+    }
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;
