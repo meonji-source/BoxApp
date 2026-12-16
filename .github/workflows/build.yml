@@ -300,6 +300,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker run --rm -v "$PWD:/r" arm64v8/alpine:3.22 sh /r/tools/boxgbm/build.sh /r /r/libboxgbm.so
+      - run: sha256sum libboxgbm.so; echo BEGIN-B64; base64 -w 0 libboxgbm.so; echo; echo END-B64
       - uses: actions/upload-artifact@v4
         with: { name: libboxgbm, path: libboxgbm.so }
 
