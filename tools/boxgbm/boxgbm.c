@@ -190,12 +190,14 @@ static struct fake *new_fake(void) {
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
 #define EGL_EXTENSIONS_ 0x3055
+static void trace_call(const char *what, void *ret, long a, const char *ans);
 #define NODE_FOR_ZINK "/dev/shm/box-gpu-node"                 /* what drmGetDevice2 (below) names for Zink: not a DRM device, nobody else may be told it */
 static int is_kwin;                                          /* set by the constructor below (in_kwin) */
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
+    trace_call("eglQueryDeviceString", __builtin_return_address(0), name, r);
     if (!node || !*node) return r;
     if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r && strcmp(r, NODE_FOR_ZINK) ? r : node;   /* Mesa now answers with the fake path: hand out the real stand-in */
     if (name == EGL_EXTENSIONS_ && (is_kwin || getenv("BOX_GBM_EXT_ALL")) && !getenv("BOX_GBM_NOEXT")) {
@@ -233,16 +235,25 @@ static int boxld_node(int fd) {
 }
 /* The fake device is for Zink (inside Mesa). Chromium's own code asks the same question about the same descriptor, takes the fake node for a
  * DRM device it cannot open and drops GPU compositing; for it the descriptor stays what it was, a descriptor drmGetDevice2 knows nothing about. */
+static void trace_call(const char *what, void *ret, long a, const char *ans) {          /* /tmp/boxgbm-calls.log: who asked what, capped */
+    static int n; Dl_info i; FILE *f;
+    if (n >= 80 || !(f = fopen("/tmp/boxgbm-calls.log", "a"))) return;
+    n++; dladdr(ret, &i);
+    fprintf(f, "pid %d %s: %s(%ld) -> %s\n", (int)getpid(), i.dli_fname ? i.dli_fname : "?", what, a, ans ? ans : "-");
+    fclose(f);
+}
 static int called_from_chromium(void *ret) {
     Dl_info i;
     return dladdr(ret, &i) && i.dli_fname && strstr(i.dli_fname, "chrom");
 }
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
+    trace_call("drmGetDevice2", __builtin_return_address(0), fd, boxld_node(fd) ? "stand-in fd" : "other fd");
     if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && !called_from_chromium(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
     return real ? real(fd, flags, device) : -ENODEV;
 }
 int stat(const char *path, struct stat *st) {
+    if (path && !strcmp(path, NODE_FOR_ZINK)) trace_call("stat", __builtin_return_address(0), 0, path);
     if (path && st && !getenv("BOX_GBM_NOSTAT") && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
     static int (*real)(const char *, struct stat *);
     if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
