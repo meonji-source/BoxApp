@@ -40,6 +40,7 @@ object Guest {
             File(n, "dev").writeText("226:128\n")
             File(n, "uevent").writeText("MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\n")
             File(d, "dri/renderD128").writeText("")
+            File(d, "fd-rdev0").writeText("")   // a stat through the node's descriptor says 0:0: see boxld.c (drm_fd0), Zink cannot match 226:128 to Turnip
             fun link(at: File, to: String) = java.nio.file.Files.createSymbolicLink(at.toPath(), java.nio.file.Paths.get(to))
             link(File(g, "subsystem"), "../../../bus/platform")
             link(File(n, "subsystem"), "../../../../../class/drm")
