@@ -215,31 +215,6 @@ void (*eglGetProcAddress(const char *name))(void) {
     if (name && !strcmp(name, "eglQueryDeviceStringEXT")) return (void (*)(void))eglQueryDeviceStringEXT;
     return real ? real(name) : 0;
 }
-/* Zink chooses the Vulkan device by the DRM device number it reads from the descriptor: drmGetDevice2(fd), then stat() of
- * the render node that device names. boxld's stand-in node is a memfd whose fstat says 226:128, and Turnip reports no DRM
- * numbers, so no physical device matches and Zink refuses to make a screen ("failed to choose pdev", no OpenGL anywhere).
- * Answering for that descriptor with a device whose node has no device number (0:0) makes Zink take the one GPU there is.
- * The node itself stays 226:128 for everyone else (KWin's dmabuf feedback, libdrm's lookups). */
-#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"
-static int boxld_node(int fd) {
-    char link[32], path[256];
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    ssize_t n = readlink(link, path, sizeof path - 1);
-    if (n <= 0) return 0;
-    path[n] = 0;
-    return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
-}
-int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    if (device && boxld_node(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
-    int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
-    return real ? real(fd, flags, device) : -ENODEV;
-}
-int stat(const char *path, struct stat *st) {
-    if (path && st && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
-    static int (*real)(const char *, struct stat *);
-    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
-    return real ? real(path, st) : -1;
-}
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     int r;
     if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; r = 0; }
