@@ -190,19 +190,14 @@ static struct fake *new_fake(void) {
 #define EGL_DRM_DEVICE_FILE_EXT 0x3233
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
 #define EGL_EXTENSIONS_ 0x3055
-static void trace_call(const char *what, void *ret, long a, const char *ans);
-#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"                 /* what drmGetDevice2 (below) names for Zink: not a DRM device, nobody else may be told it */
-static int is_kwin;                                          /* set by the constructor below (in_kwin) */
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
-    trace_call("eglQueryDeviceString", __builtin_return_address(0), name, r);
     if (!node || !*node) return r;
-    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r && strcmp(r, NODE_FOR_ZINK) ? r : node;   /* Mesa now answers with the fake path: hand out the real stand-in */
-    if (name == EGL_EXTENSIONS_ && (is_kwin || getenv("BOX_GBM_EXT_ALL")) && !getenv("BOX_GBM_NOEXT")) {
-        /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
-         * the same string, and with the extension listed it takes a DRM/GBM path the stand-in cannot serve and turns GPU compositing off. */
+    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r ? r : node;
+    if (name == EGL_EXTENSIONS_) {
+        /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. */
         static char *list;
         if (!list) {
             static const char add[] = " EGL_EXT_device_drm_render_node EGL_EXT_device_drm";
@@ -219,54 +214,6 @@ void (*eglGetProcAddress(const char *name))(void) {
     void (*(*real)(const char *))(void) = dlsym(RTLD_NEXT, "eglGetProcAddress");
     if (name && !strcmp(name, "eglQueryDeviceStringEXT")) return (void (*)(void))eglQueryDeviceStringEXT;
     return real ? real(name) : 0;
-}
-/* Zink chooses the Vulkan device by the DRM device number it reads from the descriptor: drmGetDevice2(fd), then stat() of
- * the render node that device names. boxld's stand-in node is a memfd whose fstat says 226:128, and Turnip reports no DRM
- * numbers, so no physical device matches and Zink refuses to make a screen ("failed to choose pdev", no OpenGL anywhere).
- * Answering for that descriptor with a device whose node has no device number (0:0) makes Zink take the one GPU there is.
- * The node itself stays 226:128 for everyone else (KWin's dmabuf feedback, libdrm's lookups). */
-static int boxld_node(int fd) {
-    char link[32], path[256];
-    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
-    ssize_t n = readlink(link, path, sizeof path - 1);
-    if (n <= 0) return 0;
-    path[n] = 0;
-    return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
-}
-/* The fake device is for Zink (inside libgallium). Mesa's libEGL asks the same question about the same descriptor (ANGLE's EGL in Chromium's GPU
- * process), cannot use the fake node as a DRM device and Chromium drops GPU compositing; for libEGL the answer stays what libdrm gives. */
-static void trace_call(const char *what, void *ret, long a, const char *ans) {          /* /tmp/boxgbm-calls.log: who asked what, capped */
-    static int n; Dl_info i; FILE *f;
-    if (n >= 80 || !(f = fopen("/tmp/boxgbm-calls.log", "a"))) return;
-    n++; dladdr(ret, &i);
-    fprintf(f, "pid %d %s: %s(%ld) -> %s\n", (int)getpid(), i.dli_fname ? i.dli_fname : "?", what, a, ans ? ans : "-");
-    fclose(f);
-}
-static int in_chromium(void) {                              /* process name, read once: Chromium keeps the descriptor as libdrm sees it */
-    static int known = -1;
-    if (known < 0) {
-        char c[32] = ""; FILE *f = fopen("/proc/self/comm", "r");
-        if (f) { if (!fgets(c, sizeof c, f)) c[0] = 0; fclose(f); }
-        known = !strncmp(c, "chrom", 5);
-    }
-    return known;
-}
-static int called_from_zink(void *ret) {                    /* Mesa's gallium driver (libgallium-*.so, zink_dri.so): the only one that needs the fake */
-    Dl_info i;
-    return dladdr(ret, &i) && i.dli_fname && (strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink"));
-}
-int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    trace_call("drmGetDevice2", __builtin_return_address(0), fd, !boxld_node(fd) ? "other fd, real" : in_chromium() ? "stand-in fd, real (chromium)" : called_from_zink(__builtin_return_address(0)) ? "stand-in fd, FAKE (zink)" : "stand-in fd, real (not zink)");
-    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && !in_chromium() && called_from_zink(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
-    int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
-    return real ? real(fd, flags, device) : -ENODEV;
-}
-int stat(const char *path, struct stat *st) {
-    if (path && !strcmp(path, NODE_FOR_ZINK)) trace_call("stat", __builtin_return_address(0), 0, path);
-    if (path && st && !getenv("BOX_GBM_NOSTAT") && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
-    static int (*real)(const char *, struct stat *);
-    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
-    return real ? real(path, st) : -1;
 }
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
     int r;
