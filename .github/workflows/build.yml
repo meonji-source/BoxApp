@@ -294,6 +294,15 @@ jobs:
         with: { name: native-aarch64, path: out/ }
       - run: sh tests/boxld/fb-test.sh
 
+  # libboxgbm.so is committed under jniLibs (built in Alpine, like the guest); this builds it from tools/boxgbm so the committed copy can be refreshed from the artifact.
+  boxgbm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/r" arm64v8/alpine:3.22 sh /r/tools/boxgbm/build.sh /r /r/libboxgbm.so
+      - uses: actions/upload-artifact@v4
+        with: { name: libboxgbm, path: libboxgbm.so }
+
   # The spike for the boot splash: informational, a failure here does not fail the build.
   boxld-plymouth:
     needs: [native]
