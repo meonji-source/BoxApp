@@ -59,7 +59,7 @@ enum {
     N_setregid = 143, N_setgid = 144, N_setreuid = 145, N_setuid = 146, N_setresuid = 147, N_getresuid = 148,
     N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_getsockopt = 209, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
-    N_statx = 295, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
+    N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
     N_ioctl = 29, N_ftruncate = 46, N_memfd_create = 279, N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
     N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242
 };
