@@ -242,13 +242,22 @@ static void trace_call(const char *what, void *ret, long a, const char *ans) {  
     fprintf(f, "pid %d %s: %s(%ld) -> %s\n", (int)getpid(), i.dli_fname ? i.dli_fname : "?", what, a, ans ? ans : "-");
     fclose(f);
 }
+static int in_chromium(void) {                              /* process name, read once: Chromium keeps the descriptor as libdrm sees it */
+    static int known = -1;
+    if (known < 0) {
+        char c[32] = ""; FILE *f = fopen("/proc/self/comm", "r");
+        if (f) { if (!fgets(c, sizeof c, f)) c[0] = 0; fclose(f); }
+        known = !strncmp(c, "chrom", 5);
+    }
+    return known;
+}
 static int called_from_zink(void *ret) {                    /* Mesa's gallium driver (libgallium-*.so, zink_dri.so): the only one that needs the fake */
     Dl_info i;
     return dladdr(ret, &i) && i.dli_fname && (strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink"));
 }
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    trace_call("drmGetDevice2", __builtin_return_address(0), fd, boxld_node(fd) ? "stand-in fd" : "other fd");
-    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && called_from_zink(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    trace_call("drmGetDevice2", __builtin_return_address(0), fd, !boxld_node(fd) ? "other fd, real" : in_chromium() ? "stand-in fd, real (chromium)" : called_from_zink(__builtin_return_address(0)) ? "stand-in fd, FAKE (zink)" : "stand-in fd, real (not zink)");
+    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && !in_chromium() && called_from_zink(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
     return real ? real(fd, flags, device) : -ENODEV;
 }
