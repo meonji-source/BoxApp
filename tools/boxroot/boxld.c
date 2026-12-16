@@ -59,7 +59,7 @@ enum {
     N_setregid = 143, N_setgid = 144, N_setreuid = 145, N_setuid = 146, N_setresuid = 147, N_getresuid = 148,
     N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_getsockopt = 209, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
-    N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
+    N_statx = 295, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
     N_ioctl = 29, N_ftruncate = 46, N_memfd_create = 279, N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
     N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242
 };
@@ -615,6 +615,57 @@ static long fb_ioctl(unsigned long req, void *arg) {
     return -ENOTTY;
 }
 
+/* ---- /dev/tty1 stand-in ----
+ * Plymouth's frame-buffer renderer insists on a terminal that opens and looks like a virtual console: ply_terminal_check_for_vt
+ * fstats the fd and needs st_rdev to be a tty (major 4) to set vt_number, and the plugin rejects the backend unless the
+ * terminal is a VT. An app has no /dev/tty1, so /dev/tty1 (and /dev/tty0..6) open the host's /dev/tty when the app has a
+ * controlling terminal, and /dev/null when it doesn't; fstat then says chr 4:1. The VT ioctls (VT_GETSTATE, KDSETMODE, ...)
+ * fail on either backing and plymouth traces them and carries on; geometry and palette fall back to 80x24. */
+static u64 tty_dev, tty_ino; static char TTYBACK[16]; static int tty_on;
+static int tty_is_node(const char *p) {
+    if (!p || sncmp(p, "/dev/tty", 8) != 0) return 0;
+    return p[8] >= '0' && p[8] <= '6' && (p[9] == 0 || p[9] == '/');
+}
+static long tty_open(u64 flags) {
+    if (!tty_on) {
+        long fd = s4(N_openat, AT_FDCWD, (long)"/dev/tty", (long)flags, 0);
+        if (fd >= 0) memcpy(TTYBACK, "/dev/tty", 9);
+        else { fd = s4(N_openat, AT_FDCWD, (long)"/dev/null", (long)flags, 0); if (fd >= 0) memcpy(TTYBACK, "/dev/null", 11); }
+        if (fd < 0) return fd;
+        char st[128];
+        if (s2(N_fstat, fd, (long)st) != 0) { s1(N_close, fd); return -5; }   /* EIO */
+        tty_dev = *(u64 *)st; tty_ino = *(u64 *)(st + 8); tty_on = 1;
+        return fd;
+    }
+    long fd = s4(N_openat, AT_FDCWD, (long)TTYBACK, (long)flags, 0);
+    if (fd >= 0) return fd;
+    /* e.g. a stat-primed /dev/tty (O_PATH succeeds without a ctty) can't be reopened with ply's
+     * O_RDWR|O_NOCTTY|O_NONBLOCK -> ENXIO; fall back to /dev/null and re-identify. */
+    fd = s4(N_openat, AT_FDCWD, (long)"/dev/null", (long)flags, 0);
+    if (fd < 0) return fd;
+    memcpy(TTYBACK, "/dev/null", 11);
+    char st[128];
+    if (s2(N_fstat, fd, (long)st) != 0) { s1(N_close, fd); return -5; }   /* EIO */
+    tty_dev = *(u64 *)st; tty_ino = *(u64 *)(st + 8);
+    return fd;
+}
+static int tty_fd_is(long fd) {
+    char st[128];
+    if (!tty_on || s2(N_fstat, fd, (long)st) != 0) return 0;
+    return *(u64 *)st == tty_dev && *(u64 *)(st + 8) == tty_ino;
+}
+static void tty_fix_stat(long fd, long r, void *st) {
+    if (r != 0 || !st || !tty_fd_is(fd)) return;
+    char *c = (char *)st;
+    *(u32 *)(c + 16) = 0020000 | 0620; *(u64 *)(c + 32) = (4UL << 8) | 1;   /* st_mode, st_rdev: chr 4:1 */
+}
+static void tty_fix_statx(long r, void *st) {
+    if (r != 0 || !st || !tty_on) return;
+    char *c = (char *)st;
+    if (*(u64 *)(c + 32) != tty_ino) return;                                /* stx_ino: only the backing itself */
+    *(u16 *)(c + 28) = 0020000 | 0620; *(u32 *)(c + 128) = 4; *(u32 *)(c + 132) = 1;
+}
+
 struct drm_version { i32 major, minor, patch; u32 pad; u64 name_len; u64 name; u64 date_len; u64 date; u64 desc_len; u64 desc; };
 static void drm_str(u64 *len, u64 buf, const char *v) {               /* libdrm asks twice: lengths first, then with buffers */
     u64 n = slen(v), room = *len; *len = n;
@@ -870,6 +921,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         }
         if (DRM[0] && drm_is_node((const char *)a[1])) return drm_open((u64)a[2]);
         if (FB[0] && fb_is_node((const char *)a[1])) return fb_open((u64)a[2]);
+        if (tty_is_node((const char *)a[1])) return tty_open((u64)a[2]);
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
@@ -919,6 +971,12 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             if (isx) fb_fix_statx(r, (void *)a[4]); else fb_fix_stat(fd, r, (void *)a[2]);
             s1(N_close, fd); return r;
         }
+        if (tty_is_node(p)) {
+            long fd = tty_open(O_PATH | O_CLOEXEC); if (fd < 0) return fd;
+            long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
+            if (isx) tty_fix_statx(r, (void *)a[4]); else tty_fix_stat(fd, r, (void *)a[2]);
+            s1(N_close, fd); return r;
+        }
         classify(&t, (int)a[0], p);
         if (t.kind < 0) return t.kind;
         long r;
@@ -933,7 +991,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
         return r;
     }
-    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1], 1); if (FB[0]) fb_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1], 1); if (FB[0]) fb_fix_stat(a[0], r, (void *)a[1]); tty_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
     case N_ioctl: {                                                  /* trapped: DRM requests (type 'd') with BOX_DRM, fbdev ones ('F') with BOX_FB; with both the filter also lets 'D' and 'f' in, which pass through */
         unsigned ty = (unsigned)(a[1] >> 8) & 0xff;
         if (DRM[0] && ty == 0x64 && drm_fd_is_node(a[0])) return drm_ioctl((unsigned long)a[1], (void *)a[2]);

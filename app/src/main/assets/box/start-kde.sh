@@ -16,7 +16,8 @@ if [ -e /dev/fb0 ] && command -v plymouthd >/dev/null 2>&1 && command -v plymout
     printf '[Daemon]\nTheme=%s\nShowDelay=0\nDeviceTimeout=2\n' "$T" > /etc/plymouth/plymouthd.conf
   fi
   # No udev, no virtual terminal here: Plymouth is told to go straight to the framebuffer. It forks into the background.
-  plymouthd --mode=boot --pid-file=/run/plymouth/pid --kernel-command-line="plymouth.ignore-udev splash" >/tmp/plymouthd.log 2>&1
+  # plymouth.graphical: without a real VT Plymouth would go to details mode and skip all renderers; this forces the default splash path.
+  plymouthd --mode=boot --pid-file=/run/plymouth/pid --kernel-command-line="plymouth.ignore-udev plymouth.graphical splash" >/tmp/plymouthd.log 2>&1
   plymouth show-splash >>/tmp/plymouthd.log 2>&1
   plymouth update --status="starting the session" >>/tmp/plymouthd.log 2>&1
   # When the desktop is up (KWin and Plasma both running, and a moment for the first picture) the app is told, and dissolves to it.
