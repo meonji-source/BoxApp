@@ -233,8 +233,8 @@ static int boxld_node(int fd) {
     path[n] = 0;
     return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
 }
-/* The fake device is for Zink (inside Mesa). Chromium's own code asks the same question about the same descriptor, takes the fake node for a
- * DRM device it cannot open and drops GPU compositing; for it the descriptor stays what it was, a descriptor drmGetDevice2 knows nothing about. */
+/* The fake device is for Zink (inside libgallium). Mesa's libEGL asks the same question about the same descriptor (ANGLE's EGL in Chromium's GPU
+ * process), cannot use the fake node as a DRM device and Chromium drops GPU compositing; for libEGL the answer stays what libdrm gives. */
 static void trace_call(const char *what, void *ret, long a, const char *ans) {          /* /tmp/boxgbm-calls.log: who asked what, capped */
     static int n; Dl_info i; FILE *f;
     if (n >= 80 || !(f = fopen("/tmp/boxgbm-calls.log", "a"))) return;
@@ -242,13 +242,13 @@ static void trace_call(const char *what, void *ret, long a, const char *ans) {  
     fprintf(f, "pid %d %s: %s(%ld) -> %s\n", (int)getpid(), i.dli_fname ? i.dli_fname : "?", what, a, ans ? ans : "-");
     fclose(f);
 }
-static int called_from_chromium(void *ret) {
+static int called_from_zink(void *ret) {                    /* Mesa's gallium driver (libgallium-*.so, zink_dri.so): the only one that needs the fake */
     Dl_info i;
-    return dladdr(ret, &i) && i.dli_fname && strstr(i.dli_fname, "chrom");
+    return dladdr(ret, &i) && i.dli_fname && (strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink"));
 }
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
     trace_call("drmGetDevice2", __builtin_return_address(0), fd, boxld_node(fd) ? "stand-in fd" : "other fd");
-    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && !called_from_chromium(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && called_from_zink(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
     return real ? real(fd, flags, device) : -ENODEV;
 }
