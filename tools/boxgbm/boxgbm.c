@@ -197,7 +197,7 @@ const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *node = getenv("BOX_RENDER_NODE");
     if (!node || !*node) return r;
     if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r ? r : node;
-    if (name == EGL_EXTENSIONS_ && is_kwin) {
+    if (name == EGL_EXTENSIONS_ && (is_kwin || getenv("BOX_GBM_EXT_ALL")) && !getenv("BOX_GBM_NOEXT")) {
         /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
          * the same string, and with the extension listed it takes a DRM/GBM path the stand-in cannot serve and turns GPU compositing off. */
         static char *list;
@@ -232,12 +232,12 @@ static int boxld_node(int fd) {
     return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
 }
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    if (device && boxld_node(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd)) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
     return real ? real(fd, flags, device) : -ENODEV;
 }
 int stat(const char *path, struct stat *st) {
-    if (path && st && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    if (path && st && !getenv("BOX_GBM_NOSTAT") && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
     static int (*real)(const char *, struct stat *);
     if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
     return real ? real(path, st) : -1;
