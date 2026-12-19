@@ -250,17 +250,29 @@ static int called_from_zink(void *ret) {                    /* Mesa's gallium dr
     return dladdr(ret, &i) && i.dli_fname && (strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink"));
 }
 static int consumer(void) { return in_chromium() ? HAL_C_CHROMIUM : is_kwin ? HAL_C_KWIN : HAL_C_DEFAULT; }
+/* BOX_HAL from the environment, else the one line in /etc/box-hal (same syntax; see tools/hal/box_hal.h). */
+static const char *hal_override(void) {
+    static char file[256]; static int read_done;
+    const char *e = getenv("BOX_HAL");
+    if (e) return e;
+    if (!read_done) {
+        read_done = 1;
+        int fd = open("/etc/box-hal", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) { ssize_t n = read(fd, file, sizeof file - 1); close(fd); if (n < 0) n = 0; while (n > 0 && (file[n-1] == '\n' || file[n-1] == ' ')) n--; file[n] = 0; }
+    }
+    return file[0] ? file : 0;
+}
 /* The HAL table answer for this process (tools/hal/box_hal.h), logged once. */
 static const char *ask(int q) {
     static char buf[4][24];
-    const char *how, *r = hal_ask(consumer(), q, getenv("BOX_HAL"), buf[q], sizeof buf[q], &how);
+    const char *how, *r = hal_ask(consumer(), q, hal_override(), buf[q], sizeof buf[q], &how);
     hal_log(hal_cname[consumer()], hal_qname[q], r, how);
     return r;
 }
 /* HAL_Q_INTERPOSE: decided once per process; "off" means every replacement below is a plain call to the real function (no logging, no /proc reads). */
 static int interposing(void) {
     static int on = -1;
-    if (on < 0) { char buf[24]; const char *how; on = !hal_streq(hal_ask(consumer(), HAL_Q_INTERPOSE, getenv("BOX_HAL"), buf, sizeof buf, &how), "off"); }
+    if (on < 0) { char buf[24]; const char *how; on = !hal_streq(hal_ask(consumer(), HAL_Q_INTERPOSE, hal_override(), buf, sizeof buf, &how), "off"); }
     return on;
 }
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {

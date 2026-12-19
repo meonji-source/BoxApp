@@ -20,6 +20,8 @@ header comment says what each value means, and why each non-default cell exists.
 **Change a rule for one run, no rebuild:** `BOX_HAL="chromium.fd_rdev=226:128,kwin.egl_ext=real" chromium --no-sandbox`
 (`*` = every consumer; later items win; malformed items are ignored).
 
+**Change a rule for a program you don't start yourself** (KWin starts with the session): put the same line in the guest file `/etc/box-hal`, e.g. `echo 'kwin.fd_rdev=0:0' > /etc/box-hal`, and restart the session. `BOX_HAL` in a program's environment wins over the file.
+
 **Change a rule for good:** edit the cell in `box_hal.h`, then `sh tests/hal/run.sh --update` and review the `expected.txt` diff. CI job
 `hal-matrix` fails naming the cell if the table and `expected.txt` disagree (and if the hosted and freestanding builds disagree).
 

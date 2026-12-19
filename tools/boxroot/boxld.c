@@ -544,9 +544,24 @@ static const char *hal_env;                                           /* BOX_HAL
 static const char *hal_how, *hal_answer;
 static int hal_cons, hal_logged;
 static char hal_rdev[24];
-static void hal_decide(const char *path, char **envp) {
+static char hal_file[256];
+/* BOX_HAL in the program's environment wins; otherwise the guest file /etc/box-hal (one line, same syntax), so a rule can be changed for programs
+ * whose environment you do not control (KWin starts with the session) by editing a file and restarting the session. */
+static void hal_load(char **envp) {
     hal_env = 0;
     for (char **v = envp; v && *v; v++) if (sncmp(*v, "BOX_HAL=", 8) == 0) hal_env = *v + 8;
+    if (hal_env || !ROOTLEN) return;
+    char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/etc/box-hal", 16);
+    long fd = s3(N_openat, -100, (long)path, 0);
+    if (fd < 0) return;
+    long n = s3(63, fd, (long)hal_file, sizeof hal_file - 1); s1(57, fd);
+    if (n <= 0) return;
+    while (n > 0 && (hal_file[n - 1] == '\n' || hal_file[n - 1] == ' ' || hal_file[n - 1] == '\r')) n--;
+    hal_file[n] = 0;
+    if (n) hal_env = hal_file;
+}
+static void hal_decide(const char *path, char **envp) {
+    hal_load(envp);
     hal_cons = hal_consumer_of(path);
     hal_logged = 0;
     hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
