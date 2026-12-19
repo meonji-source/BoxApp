@@ -28,6 +28,19 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
+import dev.box.NativeBridge.nativeStart
+import dev.box.NativeBridge.nativeStop
+import dev.box.NativeBridge.nativeRenderer
+import dev.box.NativeBridge.nativeFps
+import dev.box.NativeBridge.nativeMotion
+import dev.box.NativeBridge.nativeButton
+import dev.box.NativeBridge.nativeAxis
+import dev.box.NativeBridge.nativeKey
+import dev.box.NativeBridge.nativeRelative
+import dev.box.NativeBridge.nativeTouch
+import dev.box.NativeBridge.nativeTouchFrame
+import dev.box.NativeBridge.nativeLocked
+import dev.box.NativeBridge.nativeSetOutput
 import dev.box.Ui.dp
 import java.io.File
 
@@ -50,22 +63,6 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         private const val DOUBLE_BACK_MS = 700L
         const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
-        init { System.loadLibrary("boxwl") }
-
-        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int, scale: Int, fullscreen: Boolean): Long
-        @JvmStatic private external fun nativeStop(handle: Long)
-        @JvmStatic private external fun nativeRenderer(handle: Long): Boolean
-        @JvmStatic private external fun nativeFps(handle: Long): Int
-        @JvmStatic private external fun nativeMotion(handle: Long, x: Float, y: Float)
-        @JvmStatic private external fun nativeButton(handle: Long, code: Int, pressed: Boolean)
-        @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
-        @JvmStatic private external fun nativeKey(handle: Long, code: Int, pressed: Boolean)
-        @JvmStatic private external fun nativeRelative(handle: Long, dx: Float, dy: Float)
-        @JvmStatic private external fun nativeTouch(handle: Long, kind: Int, slot: Int, x: Float, y: Float)
-        @JvmStatic private external fun nativeTouchFrame(handle: Long)
-        @JvmStatic private external fun nativeLocked(handle: Long): Boolean
-        @JvmStatic private external fun nativeSetOutput(handle: Long, width: Int, height: Int, hz: Float)
-
         // Linux button codes, and the Android button each one stands for.
         private val BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to 0x110, MotionEvent.BUTTON_SECONDARY to 0x111, MotionEvent.BUTTON_TERTIARY to 0x112,

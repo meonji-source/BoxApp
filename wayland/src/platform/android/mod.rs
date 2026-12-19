@@ -128,7 +128,7 @@ impl Presenter for AndroidPresenter {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
+pub extern "system" fn Java_dev_box_NativeBridge_nativeStart<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     surface: JObject<'local>,
@@ -166,12 +166,12 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeStart<'local>(
 
 /// The frames-per-second rate the compositor drew over the last half-second, for the on-screen counter.
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeFps<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, _handle: jlong) -> jint {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeFps<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, _handle: jlong) -> jint {
     FPS.load(Ordering::Relaxed) as jint
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeStop<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeStop<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
     if handle != 0 {
         // SAFETY: `handle` came from nativeStart and the activity passes it here exactly once.
         let running = unsafe { Box::from_raw(handle as *mut Running) };
@@ -190,52 +190,52 @@ fn send(handle: jlong, event: Input) {
 
 /// Change the screen's resolution (real pixels) and refresh rate (Hz) while the desktop runs.
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeSetOutput<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, width: jint, height: jint, hz: f32) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeSetOutput<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, width: jint, height: jint, hz: f32) {
     if width > 0 && height > 0 {
         send(handle, Input::Output(width as usize, height as usize, (hz * 1000.0) as i32));
     }
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeMotion<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, x: f32, y: f32) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeMotion<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, x: f32, y: f32) {
     send(handle, Input::Motion(x as f64, y as f64));
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeButton<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeButton<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
     send(handle, Input::Button(code as u32, pressed != 0));
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeAxis<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeAxis<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
     send(handle, Input::Axis(dx as f64, dy as f64));
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeKey<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeKey<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, code: jint, pressed: jboolean) {
     send(handle, Input::Key(code as u32, pressed != 0));
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeRelative<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeRelative<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, dx: f32, dy: f32) {
     send(handle, Input::Relative(dx as f64, dy as f64));
 }
 
 /// A touch point: `kind` 0 = down, 1 = motion, 2 = up, 3 = cancel (all points); `slot` is Android's pointer id.
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeTouch<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, kind: jint, slot: jint, x: f32, y: f32) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeTouch<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong, kind: jint, slot: jint, x: f32, y: f32) {
     send(handle, Input::Touch(kind as u32, slot as u32, x as f64, y as f64));
 }
 
 /// Ends the current batch of touch events; sent once per screen frame, after every point that moved in it.
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeTouchFrame<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeTouchFrame<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
     send(handle, Input::TouchFrame);
 }
 
 /// Whether a client has locked the pointer (the UI then captures the mouse and sends relative motion).
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeLocked<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeLocked<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
     if handle == 0 {
         return 0;
     }
@@ -246,7 +246,7 @@ pub extern "system" fn Java_dev_box_WaylandActivity_nativeLocked<'local>(_env: J
 
 /// Whether the compositor is drawing with OpenGL ES (the GPU) rather than the CPU fallback.
 #[no_mangle]
-pub extern "system" fn Java_dev_box_WaylandActivity_nativeRenderer<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
+pub extern "system" fn Java_dev_box_NativeBridge_nativeRenderer<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) -> jboolean {
     if handle == 0 {
         return 0;
     }

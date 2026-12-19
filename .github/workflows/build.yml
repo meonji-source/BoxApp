@@ -364,7 +364,7 @@ jobs:
           $TOOLS/llvm-readelf -d $SO | grep NEEDED
           $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q libEGL || { echo "libEGL not linked"; exit 1; }
           if $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q xkbcommon; then echo "xkbcommon was linked dynamically"; exit 1; fi
-          for f in nativeStart nativeStop nativeRenderer nativeMotion nativeButton nativeAxis nativeKey; do $TOOLS/llvm-nm -D --defined-only $SO | grep -q "Java_dev_box_WaylandActivity_$f$" || { echo "missing JNI export $f"; exit 1; }; done; echo "all JNI exports present"
+          for f in nativeStart nativeStop nativeRenderer nativeFps nativeMotion nativeButton nativeAxis nativeKey nativeRelative nativeTouch nativeTouchFrame nativeLocked nativeSetOutput; do $TOOLS/llvm-nm -D --defined-only $SO | grep -q "Java_dev_box_NativeBridge_$f$" || { echo "missing JNI export $f"; exit 1; }; done; echo "all JNI exports present"
       # The GPU drivers ship inside the APK, so setup needs no browser trip. They come from the turnip-latest
       # release (run build-turnip first); the app can still update them from a file or link.
       - name: Bundle the GPU drivers
