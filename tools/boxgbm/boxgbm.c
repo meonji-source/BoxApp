@@ -193,13 +193,14 @@ static struct fake *new_fake(void) {
 #define EGL_EXTENSIONS_ 0x3055
 #define NODE_FOR_ZINK "/dev/shm/box-gpu-node"                 /* what drmGetDevice2 (below) names for Zink: not a DRM device, nobody else may be told it */
 static int is_kwin;                                          /* set by the constructor below (in_kwin) */
+static const char *ask(int q);
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
     if (!node || !*node) return r;
     if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r && strcmp(r, NODE_FOR_ZINK) ? r : node;   /* Mesa now answers with the fake path: hand out the real stand-in */
-    if (name == EGL_EXTENSIONS_ && (is_kwin || getenv("BOX_GBM_EXT_ALL")) && !getenv("BOX_GBM_NOEXT")) {
+    if (name == EGL_EXTENSIONS_ && hal_streq(ask(HAL_Q_EGL_EXT), "drm")) {
         /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
          * the same string, and with the extension listed it takes a DRM/GBM path the stand-in cannot serve and turns GPU compositing off. */
         static char *list;
@@ -247,26 +248,24 @@ static int called_from_zink(void *ret) {                    /* Mesa's gallium dr
     Dl_info i;
     return dladdr(ret, &i) && i.dli_fname && (strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink"));
 }
-static const char *consumer(void) { return in_chromium() ? HAL_CHROMIUM : is_kwin ? HAL_KWIN : HAL_DEFAULT; }
-static const char *caller(void *ret) {                     /* which library asked: its path says it */
-    Dl_info i;
-    if (!dladdr(ret, &i) || !i.dli_fname) return "other";
-    return strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink") ? HAL_ZINK : strstr(i.dli_fname, "libEGL") ? HAL_EGL : "other";
+static int consumer(void) { return in_chromium() ? HAL_C_CHROMIUM : is_kwin ? HAL_C_KWIN : HAL_C_DEFAULT; }
+/* The HAL table answer for this process (tools/hal/box_hal.h), logged once. */
+static const char *ask(int q) {
+    static char buf[4][24];
+    const char *how, *r = hal_ask(consumer(), q, getenv("BOX_HAL"), buf[q], sizeof buf[q], &how);
+    hal_log(hal_cname[consumer()], hal_qname[q], r, how);
+    return r;
 }
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    if (boxld_node(fd)) {
-        const char *who = consumer(), *by = caller(__builtin_return_address(0));
-        if (!strcmp(who, HAL_CHROMIUM)) hal_log(who, "drmGetDevice2(stand-in)", "real libdrm answer", "boxgbm: no fake device inside chromium");
-        else if (!strcmp(by, HAL_ZINK)) hal_log(who, "drmGetDevice2(stand-in)", "fake device (Zink only)", "boxgbm: zink picks the GPU from it");
-        else hal_log(who, "drmGetDevice2(stand-in)", "real libdrm answer", "boxgbm: the fake is for Zink callers only");
+    if (device && boxld_node(fd)) {
+        const char *who = ask(HAL_Q_FAKE_DEV);                 /* zink: only Mesa's gallium/zink asks get the fake; all: every caller; none: nobody */
+        if (hal_streq(who, "all") || (hal_streq(who, "zink") && called_from_zink(__builtin_return_address(0)))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     }
-    if (device && !getenv("BOX_GBM_NODEV2") && boxld_node(fd) && !in_chromium() && called_from_zink(__builtin_return_address(0))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
     return real ? real(fd, flags, device) : -ENODEV;
 }
 int stat(const char *path, struct stat *st) {
-    if (path && !strcmp(path, NODE_FOR_ZINK)) hal_log(consumer(), "stat(zink node)", "regular file", "boxgbm: Zink wants a path that exists");
-    if (path && st && !getenv("BOX_GBM_NOSTAT") && !strcmp(path, NODE_FOR_ZINK)) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    if (path && st && !strcmp(path, NODE_FOR_ZINK) && hal_streq(ask(HAL_Q_NODE_STAT), "file")) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
     static int (*real)(const char *, struct stat *);
     if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
     return real ? real(path, st) : -1;

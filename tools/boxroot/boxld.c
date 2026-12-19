@@ -13,6 +13,9 @@
  *    Because the kernel never replaces the process image, the handler stays installed. #! scripts are handled here too.
  *  - Fake root: getuid() and friends say 0, chown is a no-op, files owned by the app show as root.
  * Freestanding: no libc, linked at a fixed high address so it never collides with a guest ET_EXEC program. */
+#define HAL_FREESTANDING
+#include "../hal/box_hal.h"
+
 
 typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i32; typedef unsigned short u16; typedef unsigned char u8;
 
@@ -500,21 +503,31 @@ static int drm_fd_is_node(long fd) {
  * drmGetDevice2 device, and with that fake ANGLE's EGL turns GPU compositing off. With 0:0 through the fd (what it always had before VA-API
  * needed 226:128) it falls back to the one Turnip device and everything is hardware. Set per program in run(); other programs are untouched. */
 static int drm_rdev0;
-static int is_chromium_prog(const char *p) {
-    const char *b = p; for (const char *q = p; *q; q++) if (*q == '/') b = q + 1;
-    return b[0] == 'c' && b[1] == 'h' && b[2] == 'r' && b[3] == 'o' && b[4] == 'm';
+/* Per program, from the HAL table (tools/hal/box_hal.h): which device number the stand-in fd shows (226:128, or 0:0). Called in run() for
+ * every exec, so BOX_HAL in that program's environment applies to that program only. Logged once per process into the shared HAL log. */
+static const char *hal_env;                                           /* BOX_HAL of the program being started */
+static const char *hal_how, *hal_answer;
+static int hal_cons, hal_logged;
+static char hal_rdev[24];
+static void hal_decide(const char *path, char **envp) {
+    hal_env = 0;
+    for (char **v = envp; v && *v; v++) if (sncmp(*v, "BOX_HAL=", 8) == 0) hal_env = *v + 8;
+    hal_cons = hal_consumer_of(path);
+    hal_logged = 0;
+    hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
+    drm_rdev0 = hal_streq(hal_answer, "0:0");
 }
-/* One line per process in <rootfs>/tmp/box-hal.log (guest: /tmp/box-hal.log) saying which device number the stand-in fd got and why.
- * Same line format as tools/hal/box_hal.h so boxld and boxgbm decisions read as one list. Diagnostic only, never changes an answer. */
-static int hal_logged;
-static void hal_fd_rdev(void) {
+static char *hal_pad(char *p, const char *s, unsigned w) { unsigned n = 0; while (*s) { *p++ = *s++; n++; } while (n++ < w) *p++ = ' '; return p; }
+static void hal_fd_rdev(void) {                                       /* same line format as hal_log() in box_hal.h */
     if (hal_logged || !ROOTLEN) return;
     hal_logged = 1;
-    char line[200], *p = line;
-    memcpy(p, "pid ", 4); p += 4; p = utoa(p, (unsigned long)s0(172));
-    const char *t = drm_rdev0 ? " chromium stat(fd).rdev            -> 0:0                                [boxld: chromium falls back to the one Turnip device]\n"
-                              : " default  stat(fd).rdev            -> 226:128                            [boxld: stand-in looks like renderD128]\n";
-    scpy(p, t, (unsigned long)(line + sizeof line - p)); p += slen(p);
+    char line[240], *p = line;
+    memcpy(p, "pid ", 4); p += 4; p = utoa(p, (unsigned long)s0(172)); *p++ = ' ';
+    p = hal_pad(p, hal_cname[hal_cons], 8); *p++ = ' ';
+    p = hal_pad(p, hal_qname[HAL_Q_FD_RDEV], 22); memcpy(p, " -> ", 4); p += 4;
+    p = hal_pad(p, hal_answer, 34); *p++ = ' '; *p++ = '[';
+    for (const char *t = hal_how; *t; ) *p++ = *t++;
+    *p++ = ']'; *p++ = '\n';
     char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/tmp/box-hal.log", 20);
     long fd = s4(N_openat, -100, (long)path, O_CREAT | 0x400 | 1, 0666);
     if (fd < 0) return;
@@ -1464,7 +1477,7 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
     int hops = 0;
     long fd;
     for (;;) {
-        drm_rdev0 = is_chromium_prog(path);
+        hal_decide(path, envp);
         fd = open_prog(path);
         if (fd < 0) die("boxld: cannot open program", 127);
         long n = s4(N_pread64, fd, (long)line, sizeof line - 1, 0);
