@@ -1,0 +1,9 @@
+#!/bin/sh
+# box-hal show  : every hardware answer a program was given, once per line (boxld + boxgbm write the same format)
+# box-hal clear : start a fresh log, then start the program again
+L=/tmp/box-hal.log
+case "$1" in
+  clear) : > "$L" ;;
+  show|"") [ -s "$L" ] && sed 's/^pid [0-9]* //' "$L" | sort | uniq -c | sort -rn || echo "no decisions logged yet (run the program first)" ;;
+  *) echo "usage: box-hal [show|clear]" >&2; exit 2 ;;
+esac

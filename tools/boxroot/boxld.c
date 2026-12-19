@@ -504,16 +504,34 @@ static int is_chromium_prog(const char *p) {
     const char *b = p; for (const char *q = p; *q; q++) if (*q == '/') b = q + 1;
     return b[0] == 'c' && b[1] == 'h' && b[2] == 'r' && b[3] == 'o' && b[4] == 'm';
 }
+/* One line per process in <rootfs>/tmp/box-hal.log (guest: /tmp/box-hal.log) saying which device number the stand-in fd got and why.
+ * Same line format as tools/hal/box_hal.h so boxld and boxgbm decisions read as one list. Diagnostic only, never changes an answer. */
+static int hal_logged;
+static void hal_fd_rdev(void) {
+    if (hal_logged || !ROOTLEN) return;
+    hal_logged = 1;
+    char line[200], *p = line;
+    memcpy(p, "pid ", 4); p += 4; p = utoa(p, (unsigned long)s0(172));
+    const char *t = drm_rdev0 ? " chromium stat(fd).rdev            -> 0:0                                [boxld: chromium falls back to the one Turnip device]\n"
+                              : " default  stat(fd).rdev            -> 226:128                            [boxld: stand-in looks like renderD128]\n";
+    scpy(p, t, (unsigned long)(line + sizeof line - p)); p += slen(p);
+    char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/tmp/box-hal.log", 20);
+    long fd = s4(N_openat, -100, (long)path, O_CREAT | 0x400 | 1, 0666);
+    if (fd < 0) return;
+    s3(64, fd, (long)line, (long)(p - line)); s1(57, fd);
+}
 /* a memfd made to look like the character device */
 static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
     char *c = (char *)st;
+    if (byfd) hal_fd_rdev();
     *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = drm_rdev0 && byfd ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
 }
 static void drm_fix_statx(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st) return;
     char *c = (char *)st;
     if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
+    if (byfd) hal_fd_rdev();
     *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = drm_rdev0 && byfd ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = drm_rdev0 && byfd ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
 }
 
