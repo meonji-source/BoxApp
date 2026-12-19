@@ -215,6 +215,25 @@ static int guest_abs(char *out, unsigned long cap, int dfd, const char *p) {
 struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; };
 static int drm_overlay(struct tp *t, const char *p);
 static int fb_overlay(struct tp *t, const char *p);
+/* ---- device modules (HAL) ----
+ * A stand-in device (the GPU render node, the framebuffer) is one struct hal_dev: how to recognise its paths and descriptors, open it, make
+ * stat() show a character device, and answer its ioctls. The syscall switcher below knows no device by name: it asks every registered module in
+ * order. A new device is a new row in hal_register(), not a new `if` in six syscalls. */
+struct hal_dev {
+    const char *name;
+    char *dir;                                        /* host directory from the environment; the module is registered only when set */
+    const char *env;                                  /* the variable that carries dir (handed on to every exec) */
+    unsigned ty;                                      /* ioctl type byte it owns ('d' for DRM, 'F' for fbdev) */
+    int (*overlay)(struct tp *, const char *);        /* classify(): a guest path served from dir (sysfs overlay etc.) */
+    int (*is_node)(const char *);                     /* the guest path of the device node */
+    long (*open)(u64 flags);
+    int (*fd_is)(long fd);
+    void (*fix_stat)(long fd, long r, void *st, int byfd);
+    void (*fix_statx)(long fd, long r, void *st, int byfd);
+    long (*ioctl)(unsigned long req, void *arg);
+};
+#define HAL_MAXDEV 4
+static struct hal_dev hal_dev[HAL_MAXDEV]; static int hal_ndev;
 static void classify(struct tp *t, int dfd, const char *p) {
     t->kind = 0; t->dfd = dfd; t->path = p;
     if (!p || !p[0]) return;
@@ -225,8 +244,7 @@ static void classify(struct tp *t, int dfd, const char *p) {
         if (!r) return;
         p = t->gbuf;
     }
-    if (DRM[0] && drm_overlay(t, p)) return;
-    if (FB[0] && fb_overlay(t, p)) return;
+    for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].overlay(t, p)) return;
     int best = -1; unsigned bl = 0;
     for (int i = 0; i < nbinds; i++) {
         unsigned gl = binds[i].gl;
@@ -946,6 +964,25 @@ static long drm_ioctl(unsigned long req, void *arg) {
     return -ENOTTY;
 }
 
+/* fbdev answers in its own shape; these give it the common one. */
+static void fbm_fix_stat(long fd, long r, void *st, int byfd) { (void)byfd; fb_fix_stat(fd, r, st); }
+static void fbm_fix_statx(long fd, long r, void *st, int byfd) { (void)fd; (void)byfd; fb_fix_statx(r, st); }
+static void hal_register(void) {
+    hal_ndev = 0;
+    if (DRM[0]) hal_dev[hal_ndev++] = (struct hal_dev){ "drm", DRM, "BOX_DRM", 0x64, drm_overlay, drm_is_node, drm_open, drm_fd_is_node, drm_fix_stat, drm_fix_statx, drm_ioctl };
+    if (FB[0]) hal_dev[hal_ndev++] = (struct hal_dev){ "fb", FB, "BOX_FB", 0x46, fb_overlay, fb_is_node, fb_open, fb_fd_is, fbm_fix_stat, fbm_fix_statx, fb_ioctl };
+}
+/* The ioctl filter traps the requests whose type byte (bits 8-15) is one a module owns. With several types the bits where they all agree are
+ * compared and the rest ignored: 'd' (0x64) and 'F' (0x46) differ in bits 1 and 5 only, so the mask is 0xdd00 and the value 0x4400, which
+ * also traps 'D' and 'f'; those fall through to the real ioctl in the switcher. */
+static int hal_ioctl_filter(u32 *mask, u32 *val) {
+    if (!hal_ndev) return 0;
+    u32 diff = 0; for (int i = 1; i < hal_ndev; i++) diff |= hal_dev[i].ty ^ hal_dev[0].ty;
+    u32 m = ~diff & 0xff;
+    *mask = m << 8; *val = (hal_dev[0].ty & m) << 8;
+    return 1;
+}
+
 /* ---- the syscall switcher ---- */
 static long h_syscall(long nr, long *a, void *ctx, long slot) {
     struct tp t; char pb[64];
@@ -958,8 +995,7 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             for (unsigned i = 0; same && i < sizeof pci; i++) if (q[i] != pci[i]) same = 0;
             if (same) return s4(N_openat, -100 /* AT_FDCWD */, (long)"/dev/null", a[2] & ~(long)(O_CREAT | 0x200 /* O_TRUNC */), 0);
         }
-        if (DRM[0] && drm_is_node((const char *)a[1])) return drm_open((u64)a[2]);
-        if (FB[0] && fb_is_node((const char *)a[1])) return fb_open((u64)a[2]);
+        for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].is_node((const char *)a[1])) return hal_dev[i].open((u64)a[2]);
         if (tty_is_node((const char *)a[1])) return tty_open((u64)a[2]);
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
@@ -993,21 +1029,14 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         long flags = isx ? a[2] : a[3];
         if (!p || !p[0]) {                                           /* AT_EMPTY_PATH on a descriptor: no path to translate */
             long r = isx ? s5(nr, a[0], a[1], a[2], a[3], a[4]) : s4(nr, a[0], a[1], a[2], a[3]);
-            if (DRM[0]) { if (isx) drm_fix_statx(a[0], r, (void *)a[4], 1); else drm_fix_stat(a[0], r, (void *)a[2], 1); }
-            if (FB[0]) { if (isx) fb_fix_statx(r, (void *)a[4]); else fb_fix_stat(a[0], r, (void *)a[2]); }
+            for (int i = 0; i < hal_ndev; i++) { if (isx) hal_dev[i].fix_statx(a[0], r, (void *)a[4], 1); else hal_dev[i].fix_stat(a[0], r, (void *)a[2], 1); }
             if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
             return r;
         }
-        if (DRM[0] && drm_is_node(p)) {
-            long fd = drm_open(O_CLOEXEC); if (fd < 0) return fd;
+        for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].is_node(p)) {
+            long fd = hal_dev[i].open(O_CLOEXEC)   /* O_RDONLY is 0 */; if (fd < 0) return fd;
             long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
-            if (isx) drm_fix_statx(fd, r, (void *)a[4], 0); else drm_fix_stat(fd, r, (void *)a[2], 0);
-            s1(N_close, fd); return r;
-        }
-        if (FB[0] && fb_is_node(p)) {
-            long fd = fb_open(O_RDONLY | O_CLOEXEC); if (fd < 0) return fd;
-            long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
-            if (isx) fb_fix_statx(r, (void *)a[4]); else fb_fix_stat(fd, r, (void *)a[2]);
+            if (isx) hal_dev[i].fix_statx(fd, r, (void *)a[4], 0); else hal_dev[i].fix_stat(fd, r, (void *)a[2], 0);
             s1(N_close, fd); return r;
         }
         if (tty_is_node(p)) {
@@ -1030,17 +1059,15 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
         return r;
     }
-    case N_fstat: { long r = s2(nr, a[0], a[1]); if (DRM[0]) drm_fix_stat(a[0], r, (void *)a[1], 1); if (FB[0]) fb_fix_stat(a[0], r, (void *)a[1]); tty_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_fstat: { long r = s2(nr, a[0], a[1]); for (int i = 0; i < hal_ndev; i++) hal_dev[i].fix_stat(a[0], r, (void *)a[1], 1); tty_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
     case N_ioctl: {                                                  /* trapped: DRM requests (type 'd') with BOX_DRM, fbdev ones ('F') with BOX_FB; with both the filter also lets 'D' and 'f' in, which pass through */
         unsigned ty = (unsigned)(a[1] >> 8) & 0xff;
-        if (DRM[0] && ty == 0x64 && drm_fd_is_node(a[0])) return drm_ioctl((unsigned long)a[1], (void *)a[2]);
-        if (FB[0] && ty == 0x46 && fb_fd_is(a[0])) return fb_ioctl((unsigned long)a[1], (void *)a[2]);
+        for (int i = 0; i < hal_ndev; i++) if (ty == hal_dev[i].ty && hal_dev[i].fd_is(a[0])) return hal_dev[i].ioctl((unsigned long)a[1], (void *)a[2]);
         return s3(nr, a[0], a[1], a[2]);
     }
     case N_faccessat: case N_faccessat2: {
         long flags = nr == N_faccessat2 ? a[3] : 0;
-        if (DRM[0] && drm_is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;      /* readable and writable, never executable */
-        if (FB[0] && fb_is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;
+        for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;      /* readable and writable, never executable */
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_faccessat2, t.dfd, (long)t.path, a[2], flags);
@@ -1290,8 +1317,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
     if (!have) {
         strneed = 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
         if (TRACE[0]) strneed += 10 + slen(TRACE) + 1;
-        if (DRM[0]) strneed += 9 + slen(DRM) + 1;
-        if (FB[0]) strneed += 8 + slen(FB) + 1;
+        for (int i = 0; i < hal_ndev; i++) strneed += slen(hal_dev[i].env) + 1 + slen(hal_dev[i].dir) + 1;
         for (int i = 0; i < nbinds; i++) {
             strneed += (i ? 1 : 0) + slen(binds[i].g);
             if (!seq(binds[i].g, binds[i].h)) strneed += 1 + slen(binds[i].h);
@@ -1324,8 +1350,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
         nenv[k++] = p; memcpy(p, "BOX_ROOT=", 9); scpy(p + 9, ROOT, 400); p += 9 + slen(ROOT) + 1;
         nenv[k++] = p; memcpy(p, "BOX_LD=", 7); scpy(p + 7, LD, 400); p += 7 + slen(LD) + 1;
         if (TRACE[0]) { nenv[k++] = p; memcpy(p, "BOX_TRACE=", 10); scpy(p + 10, TRACE, 400); p += 10 + slen(TRACE) + 1; }
-        if (DRM[0]) { nenv[k++] = p; memcpy(p, "BOX_DRM=", 8); scpy(p + 8, DRM, 400); p += 8 + slen(DRM) + 1; }
-        if (FB[0]) { nenv[k++] = p; memcpy(p, "BOX_FB=", 7); scpy(p + 7, FB, 400); p += 7 + slen(FB) + 1; }
+        for (int i = 0; i < hal_ndev; i++) { unsigned long el = slen(hal_dev[i].env); nenv[k++] = p; memcpy(p, hal_dev[i].env, el); p[el] = '='; scpy(p + el + 1, hal_dev[i].dir, 400); p += el + 1 + slen(hal_dev[i].dir) + 1; }
         nenv[k++] = p; memcpy(p, "BOX_BINDS=", 10);
         { char *q = p + 10; for (int i = 0; i < nbinds; i++) {
             if (i) *q++ = ':';
@@ -1360,9 +1385,7 @@ static void install(void) {
     enum { NN = sizeof nrs / sizeof nrs[0] };
     static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
     int NC = 1;
-    if (DRM[0] && FB[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xdd00, 0x4400 };   /* ioctl: types 'd' (DRM) and 'F' (fbdev) are 0x64 and 0x46, which differ in bits 1 and 5 only; with those bits ignored 'D' and 'f' are trapped too and pass through */
-    else if (DRM[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xff00, 0x6400 };   /* ioctl: trap DRM requests only, type 'd' in bits 8-15 of the request */
-    else if (FB[0]) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xff00, 0x4600 };
+    { u32 m, v; if (hal_ioctl_filter(&m, &v)) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, m, v }; }   /* ioctl: only the types a device module owns (see hal_ioctl_filter) */
     static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
     const u16 LD_ = 0x20, JEQ = 0x15, JGE = 0x35, RET = 0x06;
@@ -1569,6 +1592,7 @@ void boxld_main(u64 *sp) {
     }
     if (nogpu) DRM[0] = 0;
     if (FB[0]) fb_init();
+    hal_register();
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;
