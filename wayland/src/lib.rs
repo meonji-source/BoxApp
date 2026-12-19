@@ -42,8 +42,8 @@ use smithay::{
 };
 use std::{collections::HashMap, io, os::fd::AsRawFd, path::Path, sync::Arc, time::{Duration, Instant}};
 
-#[cfg(target_os = "android")]
-mod android;
+pub mod platform;
+pub mod runtime;
 mod gl;
 mod dmabuf;
 mod hw;

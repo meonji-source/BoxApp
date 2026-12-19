@@ -173,8 +173,7 @@ pub struct Lock<'a> {
 
 impl Drop for Lock<'_> {
     fn drop(&mut self) {
-        #[cfg(target_os = "android")]
-        ffi::unlock(self.ahb.ptr);
+        crate::platform::buffers().unlock(self.ahb.ptr);
     }
 }
 
@@ -200,21 +199,19 @@ use smithay::reexports::wayland_server::{
 };
 use std::os::fd::{AsFd, OwnedFd};
 
-#[cfg(target_os = "android")]
-mod ffi;
-#[cfg(not(target_os = "android"))]
-mod ffi {
-    use super::*;
-    impl Ahb {
-        pub fn alloc(_: usize, _: usize) -> Option<Ahb> {
-            None
-        }
-        pub fn dma_buf(&self) -> Option<OwnedFd> {
-            None
-        }
-        pub fn lock(&self) -> Option<Lock<'_>> {
-            None
-        }
+impl Ahb {
+    /// A new buffer from the platform's backend (None where the platform has no shareable buffers).
+    pub fn alloc(width: usize, height: usize) -> Option<Ahb> {
+        let raw = crate::platform::buffers().alloc(width, height)?;
+        Some(Ahb { ptr: raw.handle, width, height, stride_px: raw.stride_px, serial: next_serial() })
+    }
+    /// Locks the whole buffer for CPU reads. The client's pixels stay where they were drawn: no copy.
+    pub fn lock(&self) -> Option<Lock<'_>> {
+        let (ptr, stride) = crate::platform::buffers().lock(self.ptr)?;
+        Some(Lock { ptr, stride, ahb: self })
+    }
+    pub fn dma_buf(&self) -> Option<OwnedFd> {
+        crate::platform::buffers().dma_buf(self.ptr)
     }
 }
 
@@ -223,9 +220,8 @@ impl Drop for Ahb {
         if self.serial != 0 {
             LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
-        #[cfg(target_os = "android")]
         if !self.ptr.is_null() {
-            ffi::release(self.ptr);
+            crate::platform::buffers().release(self.ptr);
         }
     }
 }

@@ -45,6 +45,8 @@ jobs:
         run: cargo run --manifest-path wayland/Cargo.toml --locked --example input
       - name: A client can lock the pointer and gets relative motion
         run: cargo run --manifest-path wayland/Cargo.toml --locked --example lock
+      - name: The compositor loop and its input queue run on the headless platform adapter
+        run: cargo run --manifest-path wayland/Cargo.toml --locked --example replay
       # The app tells users to install these from the same Alpine release.
       - run: |
           docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients xkeyboard-config; command -v weston-simple-shm weston-flower; test -d /usr/share/X11/xkb'
