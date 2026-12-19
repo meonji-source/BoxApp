@@ -194,11 +194,12 @@ static struct fake *new_fake(void) {
 #define NODE_FOR_ZINK "/dev/shm/box-gpu-node"                 /* what drmGetDevice2 (below) names for Zink: not a DRM device, nobody else may be told it */
 static int is_kwin;                                          /* set by the constructor below (in_kwin) */
 static const char *ask(int q);
+static int interposing(void);
 const char *eglQueryDeviceStringEXT(void *dev, int name) {
     const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
     const char *r = real ? real(dev, name) : 0;
     const char *node = getenv("BOX_RENDER_NODE");
-    if (!node || !*node) return r;
+    if (!node || !*node || !interposing()) return r;
     if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r && strcmp(r, NODE_FOR_ZINK) ? r : node;   /* Mesa now answers with the fake path: hand out the real stand-in */
     if (name == EGL_EXTENSIONS_ && hal_streq(ask(HAL_Q_EGL_EXT), "drm")) {
         /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
@@ -235,11 +236,11 @@ static int boxld_node(int fd) {
 }
 /* The fake device is for Zink (inside libgallium). Mesa's libEGL asks the same question about the same descriptor (ANGLE's EGL in Chromium's GPU
  * process), cannot use the fake node as a DRM device and Chromium drops GPU compositing; for libEGL the answer stays what libdrm gives. */
-static int in_chromium(void) {                              /* process name, read once: Chromium keeps the descriptor as libdrm sees it */
+static int in_chromium(void) {                              /* process name, read once, with no stdio: this runs inside Chromium's own processes */
     static int known = -1;
     if (known < 0) {
-        char c[32] = ""; FILE *f = fopen("/proc/self/comm", "r");
-        if (f) { if (!fgets(c, sizeof c, f)) c[0] = 0; fclose(f); }
+        char c[32] = ""; int fd = open("/proc/self/comm", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) { ssize_t n = read(fd, c, sizeof c - 1); if (n < 0) n = 0; c[n] = 0; close(fd); }
         known = !strncmp(c, "chrom", 5);
     }
     return known;
@@ -256,8 +257,14 @@ static const char *ask(int q) {
     hal_log(hal_cname[consumer()], hal_qname[q], r, how);
     return r;
 }
+/* HAL_Q_INTERPOSE: decided once per process; "off" means every replacement below is a plain call to the real function (no logging, no /proc reads). */
+static int interposing(void) {
+    static int on = -1;
+    if (on < 0) { char buf[24]; const char *how; on = !hal_streq(hal_ask(consumer(), HAL_Q_INTERPOSE, getenv("BOX_HAL"), buf, sizeof buf, &how), "off"); }
+    return on;
+}
 int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
-    if (device && boxld_node(fd)) {
+    if (interposing() && device && boxld_node(fd)) {
         const char *who = ask(HAL_Q_FAKE_DEV);                 /* zink: only Mesa's gallium/zink asks get the fake; all: every caller; none: nobody */
         if (hal_streq(who, "all") || (hal_streq(who, "zink") && called_from_zink(__builtin_return_address(0)))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
     }
@@ -265,7 +272,7 @@ int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
     return real ? real(fd, flags, device) : -ENODEV;
 }
 int stat(const char *path, struct stat *st) {
-    if (path && st && !strcmp(path, NODE_FOR_ZINK) && hal_streq(ask(HAL_Q_NODE_STAT), "file")) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    if (interposing() && path && st && !strcmp(path, NODE_FOR_ZINK) && hal_streq(ask(HAL_Q_NODE_STAT), "file")) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
     static int (*real)(const char *, struct stat *);
     if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
     return real ? real(path, st) : -1;

@@ -27,20 +27,25 @@ enum {
     HAL_Q_FAKE_DEV,    /* drmGetDevice2 on the stand-in fd:  zink = fake device for Zink callers only | none = real libdrm answer | all */
     HAL_Q_EGL_EXT,     /* EGL device extension string:  drm = lists the DRM extensions | real = Mesa's own */
     HAL_Q_NODE_STAT,   /* stat() of the path handed to Zink:  file = regular file | real */
+    HAL_Q_INTERPOSE,   /* boxgbm's replacement libdrm/EGL/stat functions:  on | off = every one passes straight to the real function, nothing else runs */
+    HAL_Q_PRELOAD,     /* boxld keeps libboxgbm.so in LD_PRELOAD:  full | none = taken out for this program (the functions are then not even present) */
     HAL_NQ
 };
 static const char *const hal_cname[HAL_NC] = { HAL_DEFAULT, HAL_KWIN, HAL_CHROMIUM };
-static const char *const hal_qname[HAL_NQ] = { "fd_rdev", "fake_dev", "egl_ext", "node_stat" };
+static const char *const hal_qname[HAL_NQ] = { "fd_rdev", "fake_dev", "egl_ext", "node_stat", "interpose", "preload" };
 
 /* The rules. Row = consumer, column = question. Why each non-default cell is what it is:
  *  chromium.fd_rdev=0:0   ANGLE reads the device number through the fd; 226:128 makes it take a DRM path the stand-in cannot serve.
  *  chromium.fake_dev=none Chromium's libdrm callers must not get the fake device (it would reach ANGLE's EGL).
+ *  chromium.interpose=off With boxgbm's functions answering (even with the real answer) Chromium's GPU compositing stays off; the same library with
+ *                         them removed (test/cur-gbmmin) gives hardware compositing. KWin needs them: without the fake device Zink finds no GPU
+ *                         and the desktop trails. If "off" is not enough, try chromium.preload=none (boxld removes libboxgbm.so for Chromium).
  *  kwin.egl_ext=drm       KWin checks the extension string before asking for the render node. */
 static const char *const hal_table[HAL_NC][HAL_NQ] = {
-    /*              fd_rdev    fake_dev  egl_ext  node_stat */
-    /* default  */ { "226:128", "zink",   "real",  "file" },
-    /* kwin     */ { "226:128", "zink",   "drm",   "file" },
-    /* chromium */ { "0:0",     "none",   "real",  "file" },
+    /*              fd_rdev    fake_dev  egl_ext  node_stat interpose preload */
+    /* default  */ { "226:128", "zink",   "real",  "file",   "on",     "full" },
+    /* kwin     */ { "226:128", "zink",   "drm",   "file",   "on",     "full" },
+    /* chromium */ { "0:0",     "none",   "real",  "file",   "off",    "full" },
 };
 
 static int hal_streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }

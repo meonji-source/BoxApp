@@ -523,6 +523,23 @@ static int drm_fd_is_node(long fd) {
 static int drm_rdev0;
 /* Per program, from the HAL table (tools/hal/box_hal.h): which device number the stand-in fd shows (226:128, or 0:0). Called in run() for
  * every exec, so BOX_HAL in that program's environment applies to that program only. Logged once per process into the shared HAL log. */
+/* HAL_Q_PRELOAD=none: take libboxgbm.so out of this program's LD_PRELOAD (edited in place: the entry only gets shorter). */
+static void hal_unpreload(char **envp) {
+    for (char **v = envp; v && *v; v++) {
+        char *e = *v;
+        if (sncmp(e, "LD_PRELOAD=", 11) != 0) continue;
+        char *w = e + 11, *r = w;
+        while (*r) {
+            while (*r == ' ' || *r == ':') r++;
+            char *t = r; while (*t && *t != ' ' && *t != ':') t++;
+            int gbm = 0; for (char *q = r; q + 12 <= t; q++) if (sncmp(q, "libboxgbm.so", 12) == 0) gbm = 1;
+            if (!gbm && t > r) { if (w != e + 11) *w++ = ' '; for (char *q = r; q < t; q++) *w++ = *q; }
+            r = t;
+        }
+        *w = 0;
+        break;
+    }
+}
 static const char *hal_env;                                           /* BOX_HAL of the program being started */
 static const char *hal_how, *hal_answer;
 static int hal_cons, hal_logged;
@@ -534,6 +551,8 @@ static void hal_decide(const char *path, char **envp) {
     hal_logged = 0;
     hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
     drm_rdev0 = hal_streq(hal_answer, "0:0");
+    char pb[24]; const char *ph;
+    if (hal_streq(hal_ask(hal_cons, HAL_Q_PRELOAD, hal_env, pb, sizeof pb, &ph), "none")) hal_unpreload(envp);
 }
 static char *hal_pad(char *p, const char *s, unsigned w) { unsigned n = 0; while (*s) { *p++ = *s++; n++; } while (n++ < w) *p++ = ' '; return p; }
 static void hal_fd_rdev(void) {                                       /* same line format as hal_log() in box_hal.h */
