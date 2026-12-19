@@ -520,7 +520,7 @@ static int drm_fd_is_node(long fd) {
 /* Chromium's Zink must find no device number on the descriptor: with 226:128 it fails "failed to choose pdev" unless boxgbm hands it the fake
  * drmGetDevice2 device, and with that fake ANGLE's EGL turns GPU compositing off. With 0:0 through the fd (what it always had before VA-API
  * needed 226:128) it falls back to the one Turnip device and everything is hardware. Set per program in run(); other programs are untouched. */
-static int drm_rdev0;
+static int drm_rdev0, drm_path0;
 /* Per program, from the HAL table (tools/hal/box_hal.h): which device number the stand-in fd shows (226:128, or 0:0). Called in run() for
  * every exec, so BOX_HAL in that program's environment applies to that program only. Logged once per process into the shared HAL log. */
 /* HAL_Q_PRELOAD=none: take libboxgbm.so out of this program's LD_PRELOAD (edited in place: the entry only gets shorter). */
@@ -566,6 +566,7 @@ static void hal_decide(const char *path, char **envp) {
     hal_logged = 0;
     hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
     drm_rdev0 = hal_streq(hal_answer, "0:0");
+    { char b[24]; const char *h; drm_path0 = hal_streq(hal_ask(hal_cons, HAL_Q_PATH_RDEV, hal_env, b, sizeof b, &h), "0:0"); }
     char pb[24]; const char *ph;
     if (hal_streq(hal_ask(hal_cons, HAL_Q_PRELOAD, hal_env, pb, sizeof pb, &ph), "none")) hal_unpreload(envp);
 }
@@ -590,14 +591,14 @@ static void drm_fix_stat(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st || !drm_fd_is_node(fd)) return;
     char *c = (char *)st;
     if (byfd) hal_fd_rdev();
-    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = drm_rdev0 && byfd ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = (byfd ? drm_rdev0 : drm_path0) ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
 }
 static void drm_fix_statx(long fd, long r, void *st, int byfd) {
     if (r != 0 || !st) return;
     char *c = (char *)st;
     if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
     if (byfd) hal_fd_rdev();
-    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = drm_rdev0 && byfd ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = drm_rdev0 && byfd ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = (byfd ? drm_rdev0 : drm_path0) ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = (byfd ? drm_rdev0 : drm_path0) ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
 }
 
 /* Prefixes served from the tree. A path under one of them goes to <dir>/<rel>. */
