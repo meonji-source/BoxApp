@@ -312,6 +312,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: libboxgbm, path: libboxgbm.so }
 
+  boxvk:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/r" arm64v8/alpine:3.22 sh /r/tools/boxvk/build.sh /r /r/libboxvk.so
+      - run: sha256sum libboxvk.so; echo BEGIN-B64; base64 -w 0 libboxvk.so; echo; echo END-B64
+      - uses: actions/upload-artifact@v4
+        with: { name: libboxvk, path: libboxvk.so }
+
   # The spike for the boot splash: informational, a failure here does not fail the build.
   boxld-plymouth:
     needs: [native]
