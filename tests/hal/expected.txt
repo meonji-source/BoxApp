@@ -1,0 +1,26 @@
+default  fd_rdev    = 226:128  [table]
+default  fake_dev   = zink     [table]
+default  egl_ext    = real     [table]
+default  node_stat  = file     [table]
+kwin     fd_rdev    = 226:128  [table]
+kwin     fake_dev   = zink     [table]
+kwin     egl_ext    = drm      [table]
+kwin     node_stat  = file     [table]
+chromium fd_rdev    = 0:0      [table]
+chromium fake_dev   = none     [table]
+chromium egl_ext    = real     [table]
+chromium node_stat  = file     [table]
+-- overrides
+chromium fd_rdev    = 226:128  [BOX_HAL override]  BOX_HAL=chromium.fd_rdev=226:128
+kwin     fd_rdev    = 226:128  [table]  BOX_HAL=chromium.fd_rdev=226:128
+kwin     egl_ext    = real     [BOX_HAL override]  BOX_HAL=*.egl_ext=real
+default  fake_dev   = all      [BOX_HAL override]  BOX_HAL=kwin.egl_ext=real,*.fake_dev=all
+chromium node_stat  = file     [BOX_HAL override]  BOX_HAL=chromium.node_stat=real,chromium.node_stat=file
+default  fd_rdev    = 226:128  [table]  BOX_HAL=junk,=,x.=,.y=1
+-- consumers by program path
+/usr/bin/chromium            -> chromium
+/usr/lib/chromium/chrome     -> chromium
+/usr/bin/kwin_wayland        -> kwin
+/usr/bin/plasmashell         -> default
+kwin_wayland_wrapper         -> kwin
+/bin/sh                      -> default
