@@ -10,7 +10,9 @@
  * It also gives libdrm a device to find: the compositor learns the render node number from Box (226:128) and looks it up
  * with drmGetDeviceFromDevId(); this answers with /dev/null (Mesa GBM refuses a regular file but accepts a character device). */
 #define _GNU_SOURCE
+#include "../hal/box_hal.h"
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <unwind.h>
 #include <errno.h>
@@ -20,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -49,14 +52,26 @@ static void on_fd(void *d, struct box_buffers_v1 *b, struct wl_buffer *buf, int3
 }
 static const struct box_buffers_v1_listener bb_l = { on_stride, on_fd };
 
+/* Where Box's buffers come from. A program under KWin talks to KWin, which does not offer box_buffers_v1: only Box does. Without this the
+ * program fell back to the driver's own allocation ("it will not be shown") the moment it believed it had a GPU, which is what a window that
+ * never appears, or a stale one, looks like. The allocation only needs a connection to Box, not to the compositor the program draws on:
+ * the dma-buf comes back as a file descriptor either way. */
+static int box_offers(struct wl_display *d) {
+    struct wl_registry *r = wl_display_get_registry(d);
+    wl_registry_add_listener(r, &reg_l, NULL);
+    wl_display_roundtrip(d);
+    return boxbuf != NULL;
+}
 static int connect_box(void) {
     if (boxbuf) return 1;
-    if (!display) display = wl_display_connect(NULL);   /* WAYLAND_DISPLAY is the compositor KWin runs in */
-    if (!display) return 0;
-    struct wl_registry *r = wl_display_get_registry(display);
-    wl_registry_add_listener(r, &reg_l, NULL);
-    wl_display_roundtrip(display);
-    if (!boxbuf) { fprintf(stderr, "boxgbm: the compositor offers no box_buffers_v1\n"); return 0; }
+    if (!display) display = wl_display_connect(NULL);   /* WAYLAND_DISPLAY: Box itself when the program runs on Box's socket */
+    if (display && !box_offers(display)) {              /* KWin's socket: ask Box directly */
+        const char *host = getenv("BOX_HOST_SOCKET");
+        wl_display_disconnect(display);
+        display = wl_display_connect(host && *host ? host : "/tmp/box-wayland/wayland-0");
+        if (display) box_offers(display);
+    }
+    if (!boxbuf) { fprintf(stderr, "boxgbm: no box_buffers_v1 from the program's compositor or from Box\n"); return 0; }
     box_buffers_v1_add_listener(boxbuf, &bb_l, NULL);
     return 1;
 }
@@ -90,8 +105,18 @@ static struct gbm_bo *make(struct gbm_device *dev, uint32_t w, uint32_t h, uint3
     }
     pthread_mutex_unlock(&lock);
     if (!bo) {
-        static int said;
-        if (!said++) fprintf(stderr, "boxgbm: Box could not provide a buffer; using the driver's own allocation (it will not be shown)\n");
+        /* Counted, not just said once: a window that never appears or stays stale is this fallback, and the count
+         * (also in /tmp/boxgbm-fallbacks, for diag.sh) tells how often it happened. */
+        static int n;
+        n++;
+        fprintf(stderr, "boxgbm: fallback #%d: Box could not provide a buffer; using the driver's own allocation (it will not be shown)\n", n);
+        int fd = open("/tmp/boxgbm-fallbacks", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            char count[16];
+            int len = snprintf(count, sizeof count, "%d\n", n);
+            if (len > 0 && write(fd, count, (size_t)len) < 0) { /* ignore */ }
+            close(fd);
+        }
         bo = real_create(dev, w, h, format, flags);
     }
     return bo;
@@ -144,10 +169,9 @@ struct fake { drmDevice dev; char *nodes[3]; char path[64]; platform_bus bus; pl
 static struct fake *fakes;
 #define NODE_DEV makedev(226, 128)
 
-static struct fake *new_fake(void) {
+static struct fake *new_fake_path(const char *path) {
     struct fake *f = calloc(1, sizeof *f);
-    const char *path = getenv("BOX_RENDER_NODE");
-    snprintf(f->path, sizeof f->path, "%s", path ? path : "/dev/null");
+    snprintf(f->path, sizeof f->path, "%s", path);
     f->nodes[2] = f->path;
     f->dev.nodes = f->nodes; f->dev.available_nodes = 1 << 2; f->dev.bustype = 2; /* DRM_BUS_PLATFORM */
     snprintf(f->bus.fullname, sizeof f->bus.fullname, "box-gpu");
@@ -156,10 +180,135 @@ static struct fake *new_fake(void) {
     pthread_mutex_lock(&lock); f->next = fakes; fakes = f; pthread_mutex_unlock(&lock);
     return f;
 }
+static struct fake *new_fake(void) {
+    const char *p = getenv("BOX_RENDER_NODE");
+    return new_fake_path(p && *p ? p : "/dev/null");
+}
+/* KWin asks its EGL device for the DRM node it draws on (EGL_EXT_device_drm_render_node) and tells its clients that device in the dmabuf
+ * feedback. Zink on Turnip (KGSL) has no DRM device, so Mesa answers with nothing and KWin advertises no usable GPU ("Failed to open drm
+ * node"; Chromium then finds none). With BOX_RENDER_NODE set (boxld's stand-in node), the device lists the extension and an empty answer
+ * becomes that node. Both the call by name and the one through eglGetProcAddress are covered. Without BOX_RENDER_NODE nothing changes. */
+#define EGL_DRM_DEVICE_FILE_EXT 0x3233
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#define EGL_EXTENSIONS_ 0x3055
+#define NODE_FOR_ZINK "/dev/shm/box-gpu-node"                 /* what drmGetDevice2 (below) names for Zink: not a DRM device, nobody else may be told it */
+static int is_kwin;                                          /* set by the constructor below (in_kwin) */
+static const char *ask(int q);
+static int interposing(void);
+const char *eglQueryDeviceStringEXT(void *dev, int name) {
+    const char *(*real)(void *, int) = dlsym(RTLD_NEXT, "eglQueryDeviceStringEXT");
+    const char *r = real ? real(dev, name) : 0;
+    const char *node = getenv("BOX_RENDER_NODE");
+    if (!node || !*node || !interposing()) return r;
+    if (name == EGL_DRM_RENDER_NODE_FILE_EXT || name == EGL_DRM_DEVICE_FILE_EXT) return r && *r && strcmp(r, NODE_FOR_ZINK) ? r : node;   /* Mesa now answers with the fake path: hand out the real stand-in */
+    if (name == EGL_EXTENSIONS_ && hal_streq(ask(HAL_Q_EGL_EXT), "drm")) {
+        /* KWin checks the device's extension string before it asks for the node, so the name has to be in it. Only KWin: Chromium (ANGLE) reads
+         * the same string, and with the extension listed it takes a DRM/GBM path the stand-in cannot serve and turns GPU compositing off. */
+        static char *list;
+        if (!list) {
+            static const char add[] = " EGL_EXT_device_drm_render_node EGL_EXT_device_drm";
+            unsigned long n = (r ? strlen(r) : 0) + sizeof add;
+            list = malloc(n);
+            if (!list) return r;
+            snprintf(list, n, "%s%s", r ? r : "", add);
+        }
+        return list;
+    }
+    return r;
+}
+void (*eglGetProcAddress(const char *name))(void) {
+    void (*(*real)(const char *))(void) = dlsym(RTLD_NEXT, "eglGetProcAddress");
+    if (name && !strcmp(name, "eglQueryDeviceStringEXT")) return (void (*)(void))eglQueryDeviceStringEXT;
+    return real ? real(name) : 0;
+}
+/* Zink chooses the Vulkan device by the DRM device number it reads from the descriptor: drmGetDevice2(fd), then stat() of
+ * the render node that device names. boxld's stand-in node is a memfd whose fstat says 226:128, and Turnip reports no DRM
+ * numbers, so no physical device matches and Zink refuses to make a screen ("failed to choose pdev", no OpenGL anywhere).
+ * Answering for that descriptor with a device whose node has no device number (0:0) makes Zink take the one GPU there is.
+ * The node itself stays 226:128 for everyone else (KWin's dmabuf feedback, libdrm's lookups). */
+static int boxld_node(int fd) {
+    char link[32], path[256];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    return !strncmp(path, "/memfd:box-drm", 14);          /* how boxld creates the node (tools/boxroot) */
+}
+/* The fake device is for Zink (inside libgallium). Mesa's libEGL asks the same question about the same descriptor (ANGLE's EGL in Chromium's GPU
+ * process), cannot use the fake node as a DRM device and Chromium drops GPU compositing; for libEGL the answer stays what libdrm gives. */
+static int in_chromium(void) {                              /* process name, read once, with no stdio: this runs inside Chromium's own processes */
+    static int known = -1;
+    if (known < 0) {
+        char c[32] = ""; int fd = open("/proc/self/comm", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) { ssize_t n = read(fd, c, sizeof c - 1); if (n < 0) n = 0; c[n] = 0; close(fd); }
+        known = !strncmp(c, "chrom", 5);
+    }
+    return known;
+}
+static int called_from_zink(void *ret) {                    /* Mesa's gallium driver (libgallium-*.so, zink_dri.so): the only one that needs the fake */
+    Dl_info i;
+    return dladdr(ret, &i) && i.dli_fname && (strstr(i.dli_fname, "gallium") || strstr(i.dli_fname, "zink"));
+}
+static int consumer(void) { return in_chromium() ? HAL_C_CHROMIUM : is_kwin ? HAL_C_KWIN : HAL_C_DEFAULT; }
+/* BOX_HAL from the environment, else the one line in /etc/box-hal (same syntax; see tools/hal/box_hal.h). */
+static const char *hal_override(void) {
+    static char file[256]; static int read_done;
+    const char *e = getenv("BOX_HAL");
+    if (e) return e;
+    if (!read_done) {
+        read_done = 1;
+        int fd = open("/etc/box-hal", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) { ssize_t n = read(fd, file, sizeof file - 1); close(fd); if (n < 0) n = 0; while (n > 0 && (file[n-1] == '\n' || file[n-1] == ' ')) n--; file[n] = 0; }
+    }
+    return file[0] ? file : 0;
+}
+/* The HAL table answer for this process (tools/hal/box_hal.h), logged once. */
+/* The GPU has its DRM identity when the Vulkan layer is installed (the "auto" note in box_hal.h). */
+static int layer_present(void) {
+    static int known = -1;
+    if (known < 0) known = !getenv("BOX_NO_VKDRM") && access("/usr/share/vulkan/implicit_layer.d/box_drm.json", R_OK) == 0;
+    return known;
+}
+static const char *ask(int q) {
+    static char buf[HAL_NQ][24];
+    const char *how, *r = hal_ask(consumer(), q, hal_override(), buf[q], sizeof buf[q], &how);
+    { static char pk[HAL_NQ][24]; const char *picked = hal_pick(r, layer_present(), pk[q], sizeof pk[q]); if (picked != r) { r = picked; how = layer_present() ? "table, Vulkan layer present" : "table, no Vulkan layer"; } }
+    hal_log(hal_cname[consumer()], hal_qname[q], r, how);
+    return r;
+}
+/* HAL_Q_INTERPOSE: decided once per process; "off" means every replacement below is a plain call to the real function (no logging, no /proc reads). */
+static int interposing(void) {
+    static int on = -1;
+    if (on < 0) { char buf[24]; const char *how; on = !hal_streq(hal_ask(consumer(), HAL_Q_INTERPOSE, hal_override(), buf, sizeof buf, &how), "off"); }
+    return on;
+}
+int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device) {
+    if (interposing() && device && boxld_node(fd)) {
+        const char *who = ask(HAL_Q_FAKE_DEV);                 /* zink: only Mesa's gallium/zink asks get the fake; all: every caller; none: nobody */
+        if (hal_streq(who, "all") || (hal_streq(who, "zink") && called_from_zink(__builtin_return_address(0)))) { *device = &new_fake_path(NODE_FOR_ZINK)->dev; return 0; }
+    }
+    int (*real)(int, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDevice2");
+    return real ? real(fd, flags, device) : -ENODEV;
+}
+int stat(const char *path, struct stat *st) {
+    if (interposing() && path && st && !strcmp(path, NODE_FOR_ZINK) && hal_streq(ask(HAL_Q_NODE_STAT), "file")) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0644; return 0; }
+    static int (*real)(const char *, struct stat *);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "stat");
+    return real ? real(path, st) : -1;
+}
 int drmGetDeviceFromDevId(dev_t rdev, uint32_t flags, drmDevicePtr *device) {
-    if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; return 0; }
-    int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
-    return real ? real(rdev, flags, device) : -ENOENT;
+    int r;
+    if (rdev == NODE_DEV && device) { *device = &new_fake()->dev; r = 0; }
+    else {
+        int (*real)(dev_t, uint32_t, drmDevicePtr *) = dlsym(RTLD_NEXT, "drmGetDeviceFromDevId");
+        r = real ? real(rdev, flags, device) : -ENOENT;
+    }
+    if (getenv("BOX_DRM_LOG")) {                                /* who asks for which device number, and what it is told */
+        char who[64] = "?"; FILE *f = fopen("/proc/self/comm", "r");
+        if (f) { if (fgets(who, sizeof who, f)) who[strcspn(who, "\n")] = 0; fclose(f); }
+        fprintf(stderr, "boxgbm: %s: drmGetDeviceFromDevId(%u:%u) = %d\n", who, major(rdev), minor(rdev), r);
+    }
+    return r;
 }
 /* A program that lists the GPUs itself (Firefox, to find the render node for its dma-buf frames) gets the same stand-in
  * when the system has none. */

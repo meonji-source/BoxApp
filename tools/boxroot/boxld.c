@@ -13,6 +13,9 @@
  *    Because the kernel never replaces the process image, the handler stays installed. #! scripts are handled here too.
  *  - Fake root: getuid() and friends say 0, chown is a no-op, files owned by the app show as root.
  * Freestanding: no libc, linked at a fixed high address so it never collides with a guest ET_EXEC program. */
+#define HAL_FREESTANDING
+#include "../hal/box_hal.h"
+
 
 typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i32; typedef unsigned short u16; typedef unsigned char u8;
 
@@ -39,6 +42,9 @@ typedef unsigned long u64; typedef long i64; typedef unsigned u32; typedef int i
 #define EACCES 13
 #define ENAMETOOLONG 36
 #define ENOSYS 38
+#define ENOSPC 28
+#define ENOTTY 25
+#define EFAULT 14
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define PROT_EXEC 4
@@ -54,10 +60,10 @@ enum {
     N_fchmodat = 53, N_fchownat = 54, N_fchown = 55, N_openat = 56, N_close = 57, N_read = 63, N_pread64 = 67, N_readlinkat = 78,
     N_newfstatat = 79, N_fstat = 80, N_utimensat = 88, N_exit = 93, N_exit_group = 94, N_sigaction = 134, N_sigprocmask = 135,
     N_setregid = 143, N_setgid = 144, N_setreuid = 145, N_setuid = 146, N_setresuid = 147, N_getresuid = 148,
-    N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
+    N_setresgid = 149, N_getresgid = 150, N_prctl = 167, N_seccomp = 277, N_getuid = 174, N_getsockopt = 209, N_geteuid = 175, N_getgid = 176, N_getegid = 177, N_gettid = 178,
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
-    N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
+    N_ioctl = 29, N_ftruncate = 46, N_memfd_create = 279, N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
     N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242
 };
 
@@ -103,6 +109,9 @@ static u32 myuid;
 static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
 static int trace_all;
+static int nogpu;
+static char FB[400];                        /* BOX_FB=<host dir>: the stand-in framebuffer /dev/fb0 (a shared file, fbdev ioctls) and the firmware logo under /sys/firmware/acpi/bgrt are on */
+static char DRM[400];                       /* BOX_DRM=<host dir>: the stand-in GPU (render node, sysfs overlay, DRM ioctls) is on */
 static int trace = -1; static char TRACE[400]; static unsigned long traced;
 static char **g_env;                        /* kept so a re-exec without BOX_* in its environment still gets them */
 
@@ -204,6 +213,27 @@ static int guest_abs(char *out, unsigned long cap, int dfd, const char *p) {
  * Relative paths are first made absolute in the guest namespace (see guest_abs), so ".." cannot leave the root no matter
  * which descriptor or cwd it is evaluated against. */
 struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; };
+static int drm_overlay(struct tp *t, const char *p);
+static int fb_overlay(struct tp *t, const char *p);
+/* ---- device modules (HAL) ----
+ * A stand-in device (the GPU render node, the framebuffer) is one struct hal_dev: how to recognise its paths and descriptors, open it, make
+ * stat() show a character device, and answer its ioctls. The syscall switcher below knows no device by name: it asks every registered module in
+ * order. A new device is a new row in hal_register(), not a new `if` in six syscalls. */
+struct hal_dev {
+    const char *name;
+    char *dir;                                        /* host directory from the environment; the module is registered only when set */
+    const char *env;                                  /* the variable that carries dir (handed on to every exec) */
+    unsigned ty;                                      /* ioctl type byte it owns ('d' for DRM, 'F' for fbdev) */
+    int (*overlay)(struct tp *, const char *);        /* classify(): a guest path served from dir (sysfs overlay etc.) */
+    int (*is_node)(const char *);                     /* the guest path of the device node */
+    long (*open)(u64 flags);
+    int (*fd_is)(long fd);
+    void (*fix_stat)(long fd, long r, void *st, int byfd);
+    void (*fix_statx)(long fd, long r, void *st, int byfd);
+    long (*ioctl)(unsigned long req, void *arg);
+};
+#define HAL_MAXDEV 4
+static struct hal_dev hal_dev[HAL_MAXDEV]; static int hal_ndev;
 static void classify(struct tp *t, int dfd, const char *p) {
     t->kind = 0; t->dfd = dfd; t->path = p;
     if (!p || !p[0]) return;
@@ -214,6 +244,7 @@ static void classify(struct tp *t, int dfd, const char *p) {
         if (!r) return;
         p = t->gbuf;
     }
+    for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].overlay(t, p)) return;
     int best = -1; unsigned bl = 0;
     for (int i = 0; i < nbinds; i++) {
         unsigned gl = binds[i].gl;
@@ -449,6 +480,576 @@ static int stat_startstack(u64 tid, unsigned long *out) {
     *out = v; return 1;
 }
 
+
+/* ---- stand-in GPU (BOX_DRM) ----
+ * Android gives an app no DRM device: Turnip talks to KGSL. Programs that look for a render node anyway (libdrm, Mesa's
+ * loader, Chromium's GPU process) then fail with ENOENT or are handed a node they cannot use. With BOX_DRM=<dir> this loader
+ * answers for one: /dev/dri/renderD128 opens, and its stat, DRM_IOCTL_VERSION and DRM_IOCTL_GET_CAP give what an msm node
+ * gives. The sysfs files libdrm reads (/sys/dev/char/226:128, /sys/class/drm, /sys/devices/platform/box-gpu) are served from
+ * <dir>, a real tree made by tools/boxroot/drmtree.sh. It works on syscalls, so it needs no LD_PRELOAD and no libc cooperation:
+ * a musl or a glibc program, static or not, sees the same thing.
+ * The node's descriptor is a memfd of one magic size. A descriptor is recognised by that (one fstat), which survives exec,
+ * dup and fork with no table to keep in step. */
+#define DRM_MAJOR 226
+#define DRM_MINOR 128
+#define DRM_MAGIC 0x42584452UL                                       /* "BXDR" bytes as the size of the memfd */
+static const char DRM_NODE[] = "/dev/dri/renderD128";
+
+static int drm_is_node(const char *p) { return p && seq(p, DRM_NODE); }
+
+static long drm_open(u64 flags) {
+    long fd = s2(N_memfd_create, (long)"box-drm", (flags & O_CLOEXEC) ? 1 : 0);
+    if (fd < 0) return fd;
+    long r = s2(N_ftruncate, fd, (long)DRM_MAGIC);
+    if (r < 0) { s1(N_close, fd); return r; }
+    return fd;
+}
+static int drm_fd_is_node(long fd) {
+    char st[128];
+    if (s2(N_fstat, fd, (long)st) != 0) return 0;
+    return (*(u32 *)(st + 16) & 0170000) == 0100000 && *(i64 *)(st + 48) == (i64)DRM_MAGIC;
+}
+/* Everyone sees the real 226:128 through an open fd and through a path alike. libva-drm's vaGetDisplayDRM(fd) gates on
+ * drmGetNodeTypeFromFd(fd), which needs maj==226 and S_ISCHR on the fd's stat: with 0:0 through the fd the display came
+ * out NULL and Firefox VA-API never initialized (empty boxmedia logcat). With 226:128 everywhere the picture is
+ * self-consistent: libdrm's drmGetDevice2(fd) fstats to 226:128 and finds its node in the /dev/dri scan (the path stat
+ * of the same node says 226:128 too), KWin advertises 226:128 in its dmabuf feedback and the Qt clients match it, and
+ * Zink keeps working: with the single Turnip ICD its choose_pdev fallback takes the first pdev whatever the device
+ * number is (zink_screen.c). The old split — 0:0 through fds so Zink's "failed to choose pdev" stayed away — is what
+ * broke VA-API; 5ff4414's Qt breakage was the mismatch (KWin said 226:128, the clients' Zink saw 0:0), not 226:128. */
+/* Chromium's Zink must find no device number on the descriptor: with 226:128 it fails "failed to choose pdev" unless boxgbm hands it the fake
+ * drmGetDevice2 device, and with that fake ANGLE's EGL turns GPU compositing off. With 0:0 through the fd (what it always had before VA-API
+ * needed 226:128) it falls back to the one Turnip device and everything is hardware. Set per program in run(); other programs are untouched. */
+static int drm_rdev0, drm_path0;
+/* Per program, from the HAL table (tools/hal/box_hal.h): which device number the stand-in fd shows (226:128, or 0:0). Called in run() for
+ * every exec, so BOX_HAL in that program's environment applies to that program only. Logged once per process into the shared HAL log. */
+/* HAL_Q_PRELOAD=none: take libboxgbm.so out of this program's LD_PRELOAD (edited in place: the entry only gets shorter). */
+static void hal_unpreload(char **envp) {
+    for (char **v = envp; v && *v; v++) {
+        char *e = *v;
+        if (sncmp(e, "LD_PRELOAD=", 11) != 0) continue;
+        char *w = e + 11, *r = w;
+        while (*r) {
+            while (*r == ' ' || *r == ':') r++;
+            char *t = r; while (*t && *t != ' ' && *t != ':') t++;
+            int gbm = 0; for (char *q = r; q + 12 <= t; q++) if (sncmp(q, "libboxgbm.so", 12) == 0) gbm = 1;
+            if (!gbm && t > r) { if (w != e + 11) *w++ = ' '; for (char *q = r; q < t; q++) *w++ = *q; }
+            r = t;
+        }
+        *w = 0;
+        break;
+    }
+}
+static const char *hal_env;                                           /* BOX_HAL of the program being started */
+static const char *hal_how, *hal_answer;
+static int hal_cons, hal_logged;
+static char hal_rdev[24];
+static char hal_file[256];
+/* BOX_HAL in the program's environment wins; otherwise the guest file /etc/box-hal (one line, same syntax), so a rule can be changed for programs
+ * whose environment you do not control (KWin starts with the session) by editing a file and restarting the session. */
+static void hal_load(char **envp) {
+    hal_env = 0;
+    for (char **v = envp; v && *v; v++) if (sncmp(*v, "BOX_HAL=", 8) == 0) hal_env = *v + 8;
+    if (hal_env || !ROOTLEN) return;
+    char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/etc/box-hal", 16);
+    long fd = s3(N_openat, -100, (long)path, 0);
+    if (fd < 0) return;
+    long n = s3(63, fd, (long)hal_file, sizeof hal_file - 1); s1(57, fd);
+    if (n <= 0) return;
+    while (n > 0 && (hal_file[n - 1] == '\n' || hal_file[n - 1] == ' ' || hal_file[n - 1] == '\r')) n--;
+    hal_file[n] = 0;
+    if (n) hal_env = hal_file;
+}
+static long open_prog(const char *path);
+/* The GPU has its DRM identity when the Vulkan layer is installed (see the "auto" note in box_hal.h). */
+static int hal_layer(char **envp) {
+    for (char **v = envp; v && *v; v++) if (sncmp(*v, "BOX_NO_VKDRM=", 13) == 0) return 0;
+    if (!ROOTLEN) return 0;
+    char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/usr/share/vulkan/implicit_layer.d/box_drm.json", 60);
+    long fd = s3(N_openat, -100, (long)path, 0);
+    if (fd < 0) return 0;
+    s1(N_close, fd);
+    return 1;
+}
+static char hal_pre[1100]; static char *hal_envbuf[4200];
+/* HAL_Q_INJECT: every program gets /nb/libboxgbm.so in LD_PRELOAD (the shim that gives clients the stand-in GPU's buffers), whatever started it. */
+static char **hal_inject(char **envp) {
+    long f = open_prog("/nb/libboxgbm.so");
+    if (f < 0) return envp;
+    s1(N_close, f);
+    int k = 0, have = -1;
+    for (char **v = envp; v && *v && k < 4190; v++, k++) { hal_envbuf[k] = *v; if (sncmp(*v, "LD_PRELOAD=", 11) == 0) have = k; }
+    if (have >= 0) { for (char *q = hal_envbuf[have] + 11; *q; q++) if (sncmp(q, "libboxgbm.so", 12) == 0) return envp; }
+    const char *old = have >= 0 ? hal_envbuf[have] + 11 : "";
+    if (slen(old) > 900) return envp;
+    memcpy(hal_pre, "LD_PRELOAD=/nb/libboxgbm.so", 27);
+    if (*old) { hal_pre[27] = ' '; scpy(hal_pre + 28, old, 900); }
+    else hal_pre[27] = 0;
+    if (have >= 0) hal_envbuf[have] = hal_pre; else hal_envbuf[k++] = hal_pre;
+    hal_envbuf[k] = 0;
+    return hal_envbuf;
+}
+static char **hal_decide(const char *path, char **envp) {
+    hal_load(envp);
+    hal_cons = hal_consumer_of(path);
+    hal_logged = 0;
+    hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
+    { static char pk[24]; hal_answer = hal_pick(hal_answer, hal_layer(envp), pk, sizeof pk); }
+    drm_rdev0 = hal_streq(hal_answer, "0:0");
+    { char b[24]; const char *h; drm_path0 = hal_streq(hal_ask(hal_cons, HAL_Q_PATH_RDEV, hal_env, b, sizeof b, &h), "0:0"); }
+    char pb[24]; const char *ph;
+    if (hal_streq(hal_ask(hal_cons, HAL_Q_PRELOAD, hal_env, pb, sizeof pb, &ph), "none")) hal_unpreload(envp);
+    else if (hal_streq(hal_ask(hal_cons, HAL_Q_INJECT, hal_env, pb, sizeof pb, &ph), "on")) envp = hal_inject(envp);
+    return envp;
+}
+static char *hal_pad(char *p, const char *s, unsigned w) { unsigned n = 0; while (*s) { *p++ = *s++; n++; } while (n++ < w) *p++ = ' '; return p; }
+static void hal_fd_rdev(void) {                                       /* same line format as hal_log() in box_hal.h */
+    if (hal_logged || !ROOTLEN) return;
+    hal_logged = 1;
+    char line[240], *p = line;
+    memcpy(p, "pid ", 4); p += 4; p = utoa(p, (unsigned long)s0(172)); *p++ = ' ';
+    p = hal_pad(p, hal_cname[hal_cons], 8); *p++ = ' ';
+    p = hal_pad(p, hal_qname[HAL_Q_FD_RDEV], 22); memcpy(p, " -> ", 4); p += 4;
+    p = hal_pad(p, hal_answer, 34); *p++ = ' '; *p++ = '[';
+    for (const char *t = hal_how; *t; ) *p++ = *t++;
+    *p++ = ']'; *p++ = '\n';
+    char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/tmp/box-hal.log", 20);
+    long fd = s4(N_openat, -100, (long)path, O_CREAT | 0x400 | 1, 0666);
+    if (fd < 0) return;
+    s3(64, fd, (long)line, (long)(p - line)); s1(57, fd);
+}
+/* a memfd made to look like the character device */
+static void drm_fix_stat(long fd, long r, void *st, int byfd) {
+    if (r != 0 || !st || !drm_fd_is_node(fd)) return;
+    char *c = (char *)st;
+    if (byfd) hal_fd_rdev();
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = (byfd ? drm_rdev0 : drm_path0) ? 0 : ((u64)DRM_MAJOR << 8) | DRM_MINOR; *(i64 *)(c + 48) = 0;
+}
+static void drm_fix_statx(long fd, long r, void *st, int byfd) {
+    if (r != 0 || !st) return;
+    char *c = (char *)st;
+    if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 40) != DRM_MAGIC) return;
+    if (byfd) hal_fd_rdev();
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = (byfd ? drm_rdev0 : drm_path0) ? 0 : DRM_MAJOR; *(u32 *)(c + 132) = (byfd ? drm_rdev0 : drm_path0) ? 0 : DRM_MINOR; *(u64 *)(c + 40) = 0;
+}
+
+/* Prefixes served from the tree. A path under one of them goes to <dir>/<rel>. */
+static const struct { const char *g; const char *rel; } drm_over[] = {
+    { "/sys/dev/char/226:128", "/dev/char/226:128" },
+    { "/sys/class/drm", "/class/drm" },
+    { "/sys/devices/platform/box-gpu", "/devices/platform/box-gpu" },
+    { "/sys/bus/platform", "/bus/platform" },
+    { "/dev/dri", "/dri" },                                          /* the directory libdrm lists to find the node; the node itself is answered above, this only has to name it */
+};
+static int drm_overlay(struct tp *t, const char *p) {
+    if (!DRM[0] || p[0] != '/' || (p[1] != 's' && p[1] != 'd')) return 0;
+    for (unsigned i = 0; i < sizeof drm_over / sizeof drm_over[0]; i++) {
+        unsigned long gl = slen(drm_over[i].g);
+        if (sncmp(p, drm_over[i].g, gl) || (p[gl] && p[gl] != '/')) continue;
+        unsigned long dl = slen(DRM), rl = slen(drm_over[i].rel), pl = slen(p + gl);
+        if (dl + rl + pl + 1 > sizeof t->buf) { t->kind = -ENAMETOOLONG; return 1; }
+        memcpy(t->buf, DRM, dl); memcpy(t->buf + dl, drm_over[i].rel, rl); memcpy(t->buf + dl + rl, p + gl, pl + 1);
+        t->kind = 0; t->dfd = AT_FDCWD; t->path = t->buf;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- stand-in framebuffer (BOX_FB) ----
+ * Plymouth (a distro's own boot splash) draws into /dev/fb0 through its frame-buffer renderer. There is no such device in an app, so with
+ * BOX_FB=<dir> this loader answers for it: opening /dev/fb0 opens the real file <dir>/fb0 (pixels, 32 bits each, W*H*4 bytes; W and H are in
+ * <dir>/fb0.geom), which the guest maps like a framebuffer and the app maps too, to put the pictures on the screen. stat says character device
+ * 29:0, and the fbdev ioctls (type 'F') are answered here. The file is recognised by its device and inode, found once at start.
+ * <dir>/bgrt is served as /sys/firmware/acpi/bgrt: the firmware's boot logo, which Plymouth's bgrt theme draws first and puts a spinner under. */
+static u64 fb_dev, fb_ino; static u32 fbw, fbh; static char FBFILE[420];
+static const char FB_NODE[] = "/dev/fb0";
+static int fb_is_node(const char *p) { return p && seq(p, FB_NODE); }
+
+static void fb_init(void) {
+    unsigned long dl = slen(FB);
+    if (dl + 12 >= sizeof FBFILE) { FB[0] = 0; return; }
+    char g[420]; memcpy(g, FB, dl); memcpy(g + dl, "/fb0.geom", 10);
+    char buf[40]; long fd = s4(N_openat, AT_FDCWD, (long)g, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) { FB[0] = 0; return; }
+    long n = s3(N_read, fd, (long)buf, sizeof buf - 1); s1(N_close, fd);
+    if (n <= 0) { FB[0] = 0; return; }
+    buf[n] = 0;
+    u32 v[2] = {0, 0}; int k = 0;
+    for (long i = 0; i < n && k < 2; i++) {
+        if (buf[i] >= '0' && buf[i] <= '9') v[k] = v[k] * 10 + (u32)(buf[i] - '0');
+        else if (v[k]) k++;
+    }
+    fbw = v[0]; fbh = v[1];
+    memcpy(FBFILE, FB, dl); memcpy(FBFILE + dl, "/fb0", 5);
+    char st[128];
+    if (!fbw || !fbh || s4(N_newfstatat, AT_FDCWD, (long)FBFILE, (long)st, 0) != 0) { FB[0] = 0; return; }
+    fb_dev = *(u64 *)st; fb_ino = *(u64 *)(st + 8);
+}
+static long fb_open(u64 flags) { return s4(N_openat, AT_FDCWD, (long)FBFILE, (long)(flags & ~(u64)(O_CREAT | 0x200 /* O_TRUNC */ | 0x400 /* O_APPEND */)), 0); }
+static int fb_fd_is(long fd) {
+    char st[128];
+    if (s2(N_fstat, fd, (long)st) != 0) return 0;
+    return *(u64 *)st == fb_dev && *(u64 *)(st + 8) == fb_ino;
+}
+static void fb_fix_stat(long fd, long r, void *st) {
+    if (r != 0 || !st || !fb_fd_is(fd)) return;
+    char *c = (char *)st;
+    *(u32 *)(c + 16) = 0020000 | 0666; *(u64 *)(c + 32) = (29UL << 8); *(i64 *)(c + 48) = 0;
+}
+static void fb_fix_statx(long r, void *st) {
+    if (r != 0 || !st) return;
+    char *c = (char *)st;
+    if ((*(u16 *)(c + 28) & 0170000) != 0100000 || *(u64 *)(c + 32) != fb_ino || *(u64 *)(c + 40) != (u64)fbw * fbh * 4) return;
+    *(u16 *)(c + 28) = 0020000 | 0666; *(u32 *)(c + 128) = 29; *(u32 *)(c + 132) = 0; *(u64 *)(c + 40) = 0;
+}
+static int fb_overlay(struct tp *t, const char *p) {
+    static const char g[] = "/sys/firmware/acpi/bgrt";
+    if (!FB[0] || p[0] != '/' || p[1] != 's') return 0;
+    unsigned long gl = sizeof g - 1;
+    if (sncmp(p, g, gl) || (p[gl] && p[gl] != '/')) return 0;
+    unsigned long dl = slen(FB), pl = slen(p + gl);
+    if (dl + 5 + pl + 1 > sizeof t->buf) { t->kind = -ENAMETOOLONG; return 1; }
+    memcpy(t->buf, FB, dl); memcpy(t->buf + dl, "/bgrt", 5); memcpy(t->buf + dl + 5, p + gl, pl + 1);
+    t->kind = 0; t->dfd = AT_FDCWD; t->path = t->buf;
+    return 1;
+}
+/* struct fb_var_screeninfo is 40 u32s, struct fb_fix_screeninfo 80 bytes (LP64). The pixels are R, G, B, A bytes, so the app can copy them straight into an ARGB_8888 bitmap. */
+static void fb_var(u32 *v) {
+    for (int i = 0; i < 40; i++) v[i] = 0;
+    v[0] = fbw; v[1] = fbh; v[2] = fbw; v[3] = fbh;                  /* xres, yres, xres_virtual, yres_virtual (no panning room) */
+    v[6] = 32;                                                       /* bits_per_pixel */
+    v[8] = 0; v[9] = 8; v[11] = 8; v[12] = 8; v[14] = 16; v[15] = 8; v[17] = 24; v[18] = 8;   /* red at bit 0, green 8, blue 16, alpha 24: the bytes are R, G, B, A in memory, which is what an Android bitmap holds */
+    v[22] = 0xffffffffu; v[23] = 0xffffffffu;                        /* height, width in mm: unknown */
+}
+static long fb_ioctl(unsigned long req, void *arg) {
+    switch (req & 0xff) {
+    case 0x00: case 0x01: if (!arg) return -EFAULT; fb_var((u32 *)arg); return 0;   /* FBIOGET_VSCREENINFO, FBIOPUT_VSCREENINFO: the mode is fixed, so a request to set one gets the one mode back */
+    case 0x02: {                                                     /* FBIOGET_FSCREENINFO */
+        if (!arg) return -EFAULT;
+        char *c = (char *)arg;
+        for (int i = 0; i < 80; i++) c[i] = 0;
+        memcpy(c, "BoxFB", 6);
+        *(u32 *)(c + 24) = fbw * fbh * 4;                            /* smem_len */
+        *(u32 *)(c + 36) = 2;                                        /* visual: FB_VISUAL_TRUECOLOR */
+        *(u32 *)(c + 48) = fbw * 4;                                  /* line_length */
+        return 0;
+    }
+    case 0x04: case 0x05: case 0x06: case 0x11: return 0;            /* FBIOGETCMAP, PUTCMAP, PAN_DISPLAY, BLANK: nothing to do */
+    }
+    return -ENOTTY;
+}
+
+/* ---- /dev/tty1 stand-in ----
+ * Plymouth's frame-buffer renderer insists on a terminal that opens and looks like a virtual console: ply_terminal_check_for_vt
+ * fstats the fd and needs st_rdev to be a tty (major 4) to set vt_number, and the plugin rejects the backend unless the
+ * terminal is a VT. An app has no /dev/tty1, so /dev/tty1 (and /dev/tty0..6) open the host's /dev/tty when the app has a
+ * controlling terminal, and /dev/null when it doesn't; fstat then says chr 4:1. The VT ioctls (VT_GETSTATE, KDSETMODE, ...)
+ * fail on either backing and plymouth traces them and carries on; geometry and palette fall back to 80x24. */
+static u64 tty_dev, tty_ino; static char TTYBACK[16]; static int tty_on;
+static int tty_is_node(const char *p) {
+    if (!p || sncmp(p, "/dev/tty", 8) != 0) return 0;
+    return p[8] >= '0' && p[8] <= '6' && (p[9] == 0 || p[9] == '/');
+}
+static long tty_open(u64 flags) {
+    if (!tty_on) {
+        long fd = s4(N_openat, AT_FDCWD, (long)"/dev/tty", (long)flags, 0);
+        if (fd >= 0) memcpy(TTYBACK, "/dev/tty", 9);
+        else { fd = s4(N_openat, AT_FDCWD, (long)"/dev/null", (long)flags, 0); if (fd >= 0) memcpy(TTYBACK, "/dev/null", 11); }
+        if (fd < 0) return fd;
+        char st[128];
+        if (s2(N_fstat, fd, (long)st) != 0) { s1(N_close, fd); return -5; }   /* EIO */
+        tty_dev = *(u64 *)st; tty_ino = *(u64 *)(st + 8); tty_on = 1;
+        return fd;
+    }
+    long fd = s4(N_openat, AT_FDCWD, (long)TTYBACK, (long)flags, 0);
+    if (fd >= 0) return fd;
+    /* e.g. a stat-primed /dev/tty (O_PATH succeeds without a ctty) can't be reopened with ply's
+     * O_RDWR|O_NOCTTY|O_NONBLOCK -> ENXIO; fall back to /dev/null and re-identify. */
+    fd = s4(N_openat, AT_FDCWD, (long)"/dev/null", (long)flags, 0);
+    if (fd < 0) return fd;
+    memcpy(TTYBACK, "/dev/null", 11);
+    char st[128];
+    if (s2(N_fstat, fd, (long)st) != 0) { s1(N_close, fd); return -5; }   /* EIO */
+    tty_dev = *(u64 *)st; tty_ino = *(u64 *)(st + 8);
+    return fd;
+}
+static int tty_fd_is(long fd) {
+    char st[128];
+    if (!tty_on || s2(N_fstat, fd, (long)st) != 0) return 0;
+    return *(u64 *)st == tty_dev && *(u64 *)(st + 8) == tty_ino;
+}
+static void tty_fix_stat(long fd, long r, void *st) {
+    if (r != 0 || !st || !tty_fd_is(fd)) return;
+    char *c = (char *)st;
+    *(u32 *)(c + 16) = 0020000 | 0620; *(u64 *)(c + 32) = (4UL << 8) | 1;   /* st_mode, st_rdev: chr 4:1 */
+}
+static void tty_fix_statx(long r, void *st) {
+    if (r != 0 || !st || !tty_on) return;
+    char *c = (char *)st;
+    if (*(u64 *)(c + 32) != tty_ino) return;                                /* stx_ino: only the backing itself */
+    *(u16 *)(c + 28) = 0020000 | 0620; *(u32 *)(c + 128) = 4; *(u32 *)(c + 132) = 1;
+}
+
+struct drm_version { i32 major, minor, patch; u32 pad; u64 name_len; u64 name; u64 date_len; u64 date; u64 desc_len; u64 desc; };
+static void drm_str(u64 *len, u64 buf, const char *v) {               /* libdrm asks twice: lengths first, then with buffers */
+    u64 n = slen(v), room = *len; *len = n;
+    if (buf && room) { if (room < n) n = room; memcpy((void *)buf, v, n); }
+}
+/* The fake device's shape: 1 CRTC, 1 connected DisplayPort connector, 1 encoder, 1 primary plane, one 1920x1080@60 mode.
+ * Structures are the upstream uapi layouts (include/uapi/drm/drm.h and drm_mode.h). */
+struct drm_mode_modeinfo { u32 clock; u16 hdisplay, hsync_start, hsync_end, htotal, hskew, vdisplay, vsync_start, vsync_end, vtotal, vscan; u32 vrefresh, flags, type; char name[32]; };
+struct drm_mode_card_res { u64 fb_id_ptr, crtc_id_ptr, connector_id_ptr, encoder_id_ptr; u32 count_fbs, count_crtcs, count_connectors, count_encoders, min_width, max_width, min_height, max_height; };
+struct drm_mode_crtc { u64 set_connectors_ptr; u32 count_connectors, crtc_id, fb_id, x, y, gamma_size, mode_valid; struct drm_mode_modeinfo mode; };
+struct drm_mode_get_encoder { u32 encoder_id, encoder_type, crtc_id, possible_crtcs, possible_clones; };
+struct drm_mode_get_connector { u64 encoders_ptr, modes_ptr, props_ptr, prop_values_ptr; u32 count_modes, count_props, count_encoders, encoder_id, connector_id, connector_type, connector_type_id, connection, mm_width, mm_height, subpixel, pad; };
+struct drm_mode_get_plane_res { u64 plane_id_ptr; u32 count_planes; };
+struct drm_mode_get_plane { u32 plane_id, crtc_id, fb_id, possible_crtcs, gamma_size, count_format_types; u64 format_type_ptr; };
+struct drm_mode_get_property { u64 values_ptr, enum_blob_ptr; u32 prop_id, flags; char name[32]; u32 count_values, count_enum_blobs; };
+struct drm_mode_obj_get_properties { u64 props_ptr, prop_values_ptr; u32 count_props, obj_id, obj_type; };
+struct drm_mode_fb_cmd { u32 fb_id, width, height, handle, pitch; };
+struct drm_mode_fb_cmd2 { u32 fb_id, width, height, pixel_format, flags; u32 handles[4], pitches[4], offsets[4]; u64 modifier[4]; };
+struct drm_mode_create_dumb { u32 height, width, bpp, flags; u32 handle, pitch; u64 size; };
+struct drm_mode_map_dumb { u32 handle, pad; u64 offset; };
+struct drm_mode_destroy_dumb { u32 handle; };
+struct drm_mode_atomic { u32 flags, count_objs; u64 objs_ptr, count_props_ptr, props_ptr, prop_values_ptr, reserved, user_data; };
+struct drm_prime_handle { u32 handle, flags; i32 fd; u32 pad; };
+struct drm_gem_flink { u32 handle, name; };
+struct drm_gem_open { u32 name, handle; u64 size; };
+struct drm_syncobj_create { u32 handle, flags; };
+struct drm_syncobj_handle { u32 handle, flags; i32 fd; u32 pad; u64 point; };
+struct drm_syncobj_timeline_array { u64 handles, points; u32 count_handles, flags; };
+struct drm_syncobj_eventfd { u32 handle, flags; u64 point; i32 fd; u32 pad; };
+
+static const u32 drm_fmts[3] = { 0x34325258u /* XRGB8888 = 'XR24' */, 0x34325241u /* ARGB8888 = 'AR24' */, 0x3231564eu /* NV12 */ };
+static void drm_fill_mode(struct drm_mode_modeinfo *m) {
+    m->clock = 148500;
+    m->hdisplay = 1920; m->hsync_start = 2008; m->hsync_end = 2052; m->htotal = 2200; m->hskew = 0;
+    m->vdisplay = 1080; m->vsync_start = 1084; m->vsync_end = 1089; m->vtotal = 1125; m->vscan = 0;
+    m->vrefresh = 60000; m->flags = 0; m->type = 0; scpy(m->name, "1920x1080", sizeof m->name);
+}
+struct drm_bo { u32 handle; long fd; u64 size; u32 pitch; };
+static struct drm_bo drm_bo[128]; static unsigned drm_nbo;
+static u32 drm_hfind(u32 h) { for (unsigned i = 0; i < drm_nbo; i++) if (drm_bo[i].handle == h) return i + 1; return 0; }
+struct drm_fb { u32 id, w, h, fmt; };
+static struct drm_fb drm_fb[512]; static unsigned drm_nfb; static u32 drm_fbn = 65;   /* fb ids start at 65, as real drivers do */
+static u32 drm_sbn = 1;                                                              /* syncobj handle counter */
+
+static long drm_ioctl(unsigned long req, void *arg) {
+    unsigned nr = req & 0xff;
+    if (nr == 0x00 && arg) {                                         /* DRM_IOCTL_VERSION: an msm node */
+        struct drm_version *v = arg;
+        v->major = 1; v->minor = 10; v->patch = 0;
+        drm_str(&v->name_len, v->name, "msm"); drm_str(&v->date_len, v->date, "20130625"); drm_str(&v->desc_len, v->desc, "MSM Snapdragon DRM");
+        return 0;
+    }
+    if (nr == 0x0c && arg) {                                         /* DRM_IOCTL_GET_CAP */
+        u64 *c = arg; u64 v;
+        switch (c[0]) {
+        case 0x5: v = 3; break;                                      /* PRIME: import and export */
+        case 0x6: v = 1; break;                                      /* TIMESTAMP_MONOTONIC */
+        case 0x10: v = 1; break;                                     /* ADDFB2_MODIFIERS */
+        case 0x13: v = 1; break;                                     /* SYNCOBJ */
+        case 0x14: v = 1; break;                                     /* SYNCOBJ_TIMELINE */
+        default: return -EINVAL;
+        }
+        c[1] = v; return 0;
+    }
+    if (nr == 0x0d) return 0;                                        /* DRM_IOCTL_SET_CLIENT_CAP */
+    if (nr == 0x02 && arg) { static u32 magic; *(u32 *)arg = ++magic + 41; return 0; }   /* DRM_IOCTL_GET_MAGIC: Mesa's Wayland EGL asks for a token to authenticate */
+    if (nr == 0x11 || nr == 0x09) return 0;                          /* DRM_IOCTL_AUTH_MAGIC, GEM_CLOSE: accepted */
+    if (nr == 0x1e || nr == 0x1f) return -EINVAL;                    /* SET_MASTER/DROP_MASTER: a render node is never master */
+    if (nr == 0x0a && arg) { struct drm_gem_flink *g = arg; g->name = g->handle; return 0; }   /* GEM_FLINK: names are handles */
+    if (nr == 0x0b && arg) {                                         /* GEM_OPEN */
+        struct drm_gem_open *g = arg;
+        u32 s = drm_hfind(g->name);
+        g->handle = g->name; g->size = s ? drm_bo[s - 1].size : 0;
+        return 0;
+    }
+    if (nr == 0x2d && arg) {                                         /* PRIME_HANDLE_TO_FD: export a BO as an fd */
+        struct drm_prime_handle *p = arg;
+        u32 s = drm_hfind(p->handle);
+        if (!s) return -ENOENT;
+        p->fd = (i32)drm_bo[s - 1].fd; p->pad = 0;
+        return 0;
+    }
+    if (nr == 0x2e && arg) {                                         /* PRIME_FD_TO_HANDLE: import an fd as a BO */
+        struct drm_prime_handle *p = arg;
+        if (p->fd < 0) return -EINVAL;
+        char st[128]; u64 sz = 0;
+        if (s2(N_fstat, p->fd, (long)st) == 0) sz = *(i64 *)(st + 40);
+        unsigned slot = 0; while (slot < sizeof drm_bo / sizeof drm_bo[0] && drm_bo[slot].handle) slot++;
+        if (slot >= sizeof drm_bo / sizeof drm_bo[0]) return -ENOSPC;
+        drm_bo[slot].handle = slot + 1; drm_bo[slot].fd = (long)p->fd; drm_bo[slot].size = sz; drm_bo[slot].pitch = 0;
+        if (slot + 1 > drm_nbo) drm_nbo = slot + 1;
+        p->handle = drm_bo[slot].handle; p->pad = 0;
+        return 0;
+    }
+    if (nr == 0xa0 && arg) {                                         /* MODE_GETRESOURCES: 1 CRTC, 1 connector, 1 encoder, no fbs */
+        struct drm_mode_card_res *r = arg;
+        r->count_fbs = 0; r->count_crtcs = 1; r->count_connectors = 1; r->count_encoders = 1;
+        r->min_width = 0; r->max_width = 1920; r->min_height = 0; r->max_height = 1080;
+        if (r->crtc_id_ptr) *(u32 *)r->crtc_id_ptr = 1;
+        if (r->connector_id_ptr) *(u32 *)r->connector_id_ptr = 1;
+        if (r->encoder_id_ptr) *(u32 *)r->encoder_id_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xa1 && arg) {                                         /* MODE_GETCRTC */
+        struct drm_mode_crtc *c = arg;
+        c->crtc_id = 1; c->fb_id = 0; c->x = 0; c->y = 0; c->gamma_size = 256; c->mode_valid = 1; c->count_connectors = 1;
+        drm_fill_mode(&c->mode);
+        if (c->set_connectors_ptr) *(u32 *)c->set_connectors_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xa2) return 0;                                        /* MODE_SETCRTC */
+    if (nr == 0xa6 && arg) {                                         /* MODE_GETENCODER */
+        struct drm_mode_get_encoder *e = arg;
+        e->encoder_id = 1; e->encoder_type = 2; e->crtc_id = 1; e->possible_crtcs = 1; e->possible_clones = 0;
+        return 0;
+    }
+    if (nr == 0xa7 && arg) {                                         /* MODE_GETCONNECTOR: a connected DisplayPort with one mode */
+        struct drm_mode_get_connector *g = arg;
+        g->connector_type = 9; g->connector_type_id = 0; g->connection = 1;
+        g->mm_width = 597; g->mm_height = 336; g->subpixel = 0; g->pad = 0;
+        g->count_encoders = 1; g->encoder_id = 1; g->connector_id = 1;
+        g->count_modes = 1; g->count_props = 1;
+        if (g->encoders_ptr) *(u32 *)g->encoders_ptr = 1;
+        if (g->modes_ptr) drm_fill_mode((struct drm_mode_modeinfo *)g->modes_ptr);
+        if (g->props_ptr) *(u32 *)g->props_ptr = 1;                  /* DPMS */
+        if (g->prop_values_ptr) *(u32 *)g->prop_values_ptr = 1;      /* DPMS_ON */
+        return 0;
+    }
+    if (nr == 0xaa && arg) {                                         /* MODE_GETPROPERTY: DPMS */
+        struct drm_mode_get_property *p = arg;
+        if (p->prop_id != 1) return -EINVAL;
+        p->flags = (1 << 3) | (1 << 11);                             /* ENUM | ATOMIC */
+        scpy(p->name, "DPMS", sizeof p->name);
+        p->count_values = 1; p->count_enum_blobs = 0;
+        if (p->values_ptr) *(u32 *)p->values_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xab) return 0;                                        /* MODE_SETPROPERTY */
+    if (nr == 0xb9 && arg) {                                         /* MODE_OBJ_GETPROPERTIES: the connector's DPMS */
+        struct drm_mode_obj_get_properties *o = arg;
+        o->count_props = 1;
+        if (o->props_ptr) *(u32 *)o->props_ptr = 1;
+        if (o->prop_values_ptr) *(u32 *)o->prop_values_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xba) return 0;                                        /* MODE_OBJ_SETPROPERTY */
+    if (nr == 0xb5 && arg) {                                         /* MODE_GETPLANERESOURCES */
+        struct drm_mode_get_plane_res *p = arg;
+        p->count_planes = 1;
+        if (p->plane_id_ptr) *(u32 *)p->plane_id_ptr = 1;
+        return 0;
+    }
+    if (nr == 0xb6 && arg) {                                         /* MODE_GETPLANE: XRGB8888, ARGB8888 and NV12 */
+        struct drm_mode_get_plane *p = arg;
+        p->plane_id = 1; p->crtc_id = 1; p->fb_id = 0; p->possible_crtcs = 1; p->gamma_size = 256; p->count_format_types = 3;
+        if (p->format_type_ptr) { u32 *f = (u32 *)p->format_type_ptr; f[0] = drm_fmts[0]; f[1] = drm_fmts[1]; f[2] = drm_fmts[2]; }
+        return 0;
+    }
+    if (nr == 0xb7) return 0;                                        /* MODE_SETPLANE */
+    if (nr == 0xae && arg) {                                         /* MODE_ADDFB */
+        struct drm_mode_fb_cmd *f = arg;
+        if (drm_nfb >= sizeof drm_fb / sizeof drm_fb[0]) return -ENOSPC;
+        struct drm_fb *e = &drm_fb[drm_nfb++];
+        e->id = drm_fbn++; e->w = f->width; e->h = f->height; e->fmt = 0;
+        f->fb_id = e->id; f->handle = 0; f->pitch = e->w * 4;
+        return 0;
+    }
+    if (nr == 0xb8 && arg) {                                         /* MODE_ADDFB2 */
+        struct drm_mode_fb_cmd2 *f = arg;
+        if (drm_nfb >= sizeof drm_fb / sizeof drm_fb[0]) return -ENOSPC;
+        struct drm_fb *e = &drm_fb[drm_nfb++];
+        e->id = drm_fbn++; e->w = f->width; e->h = f->height; e->fmt = f->pixel_format;
+        f->fb_id = e->id;
+        for (int i = 0; i < 4; i++) f->handles[i] = 0;
+        return 0;
+    }
+    if ((nr == 0xad || nr == 0xce) && arg) {                         /* MODE_GETFB / MODE_GETFB2 */
+        u32 id = *(u32 *)arg;
+        for (unsigned i = 0; i < drm_nfb; i++) if (drm_fb[i].id == id) {
+            if (nr == 0xad) { struct drm_mode_fb_cmd *f = arg; f->width = drm_fb[i].w; f->height = drm_fb[i].h; f->handle = 0; f->pitch = drm_fb[i].w * 4; }
+            else { struct drm_mode_fb_cmd2 *f = arg; f->width = drm_fb[i].w; f->height = drm_fb[i].h; f->pixel_format = drm_fb[i].fmt; }
+            return 0;
+        }
+        return -ENOENT;
+    }
+    if (nr == 0xaf) return 0;                                        /* MODE_RMFB */
+    if (nr == 0xb0 || nr == 0xb1) return 0;                          /* MODE_PAGE_FLIP, MODE_DIRTYFB */
+    if (nr == 0xbc) return 0;                                        /* MODE_ATOMIC */
+    if (nr == 0xb2 && arg) {                                         /* MODE_CREATE_DUMB: a real memfd behind the handle */
+        struct drm_mode_create_dumb *d = arg;
+        u32 pitch = (d->width * d->bpp + 63) / 64 * 8;
+        u64 size = (u64)pitch * d->height;
+        long fd = s2(N_memfd_create, (long)"box-dumb", 1);
+        if (fd < 0) return fd;
+        if (s2(N_ftruncate, fd, (long)size) < 0) { s1(N_close, fd); return -12; }
+        unsigned slot = 0; while (slot < sizeof drm_bo / sizeof drm_bo[0] && drm_bo[slot].handle) slot++;
+        if (slot >= sizeof drm_bo / sizeof drm_bo[0]) { s1(N_close, fd); return -ENOSPC; }
+        drm_bo[slot].handle = slot + 1; drm_bo[slot].fd = fd; drm_bo[slot].size = size; drm_bo[slot].pitch = pitch;
+        if (slot + 1 > drm_nbo) drm_nbo = slot + 1;
+        d->handle = drm_bo[slot].handle; d->pitch = pitch; d->size = size;
+        return 0;
+    }
+    if (nr == 0xb3 && arg) {                                         /* MODE_MAP_DUMB: offset 0, every BO has its own mmap */
+        struct drm_mode_map_dumb *d = arg;
+        if (!drm_hfind(d->handle)) return -ENOENT;
+        d->offset = 0; d->pad = 0;
+        return 0;
+    }
+    if (nr == 0xb4 && arg) {                                         /* MODE_DESTROY_DUMB */
+        struct drm_mode_destroy_dumb *d = arg;
+        u32 s = drm_hfind(d->handle);
+        if (!s) return -ENOENT;
+        s1(N_close, drm_bo[s - 1].fd); drm_bo[s - 1].handle = 0;
+        return 0;
+    }
+    if (nr == 0xbf && arg) { struct drm_syncobj_create *s = arg; s->handle = drm_sbn++; return 0; }   /* SYNCOBJ_CREATE */
+    if (nr == 0xc0) return 0;                                        /* SYNCOBJ_DESTROY */
+    if (nr == 0xc1 && arg) {                                         /* SYNCOBJ_HANDLE_TO_FD: export as a memfd */
+        struct drm_syncobj_handle *s = arg;
+        long fd = s2(N_memfd_create, (long)"box-syncobj", 1);
+        if (fd < 0) return fd;
+        s->fd = (i32)fd; s->pad = 0; s->point = 0;
+        return 0;
+    }
+    if (nr == 0xc2 && arg) { struct drm_syncobj_handle *s = arg; s->handle = drm_sbn++; s->fd = -1; return 0; }   /* SYNCOBJ_FD_TO_HANDLE */
+    if (nr == 0xc3 || nr == 0xca) return 0;                          /* SYNCOBJ_WAIT, SYNCOBJ_TIMELINE_WAIT: everything is signalled */
+    if (nr == 0xc4 || nr == 0xc5 || nr == 0xcc || nr == 0xcd) return 0; /* SYNCOBJ_RESET, SIGNAL, TRANSFER, TIMELINE_SIGNAL */
+    if (nr == 0xcb && arg) {                                         /* SYNCOBJ_QUERY: every timeline point is signalled */
+        struct drm_syncobj_timeline_array *q = arg;
+        if (q->points) { u64 *p = (u64 *)q->points; for (u32 i = 0; i < q->count_handles; i++) p[i] = 1; }
+        return 0;
+    }
+    if (nr == 0xcf && arg) {                                         /* SYNCOBJ_EVENTFD: signal the eventfd */
+        struct drm_syncobj_eventfd *e = arg;
+        static const char one = 1;
+        if (e->fd >= 0) s3(64 /* write */, e->fd, (long)&one, 1);
+        return 0;
+    }
+    return -ENOTTY;
+}
+
+/* fbdev answers in its own shape; these give it the common one. */
+static void fbm_fix_stat(long fd, long r, void *st, int byfd) { (void)byfd; fb_fix_stat(fd, r, st); }
+static void fbm_fix_statx(long fd, long r, void *st, int byfd) { (void)fd; (void)byfd; fb_fix_statx(r, st); }
+static void hal_register(void) {
+    hal_ndev = 0;
+    if (DRM[0]) hal_dev[hal_ndev++] = (struct hal_dev){ "drm", DRM, "BOX_DRM", 0x64, drm_overlay, drm_is_node, drm_open, drm_fd_is_node, drm_fix_stat, drm_fix_statx, drm_ioctl };
+    if (FB[0]) hal_dev[hal_ndev++] = (struct hal_dev){ "fb", FB, "BOX_FB", 0x46, fb_overlay, fb_is_node, fb_open, fb_fd_is, fbm_fix_stat, fbm_fix_statx, fb_ioctl };
+}
+/* The ioctl filter traps the requests whose type byte (bits 8-15) is one a module owns. With several types the bits where they all agree are
+ * compared and the rest ignored: 'd' (0x64) and 'F' (0x46) differ in bits 1 and 5 only, so the mask is 0xdd00 and the value 0x4400, which
+ * also traps 'D' and 'f'; those fall through to the real ioctl in the switcher. */
+static int hal_ioctl_filter(u32 *mask, u32 *val) {
+    if (!hal_ndev) return 0;
+    u32 diff = 0; for (int i = 1; i < hal_ndev; i++) diff |= hal_dev[i].ty ^ hal_dev[0].ty;
+    u32 m = ~diff & 0xff;
+    *mask = m << 8; *val = (hal_dev[0].ty & m) << 8;
+    return 1;
+}
+
 /* ---- the syscall switcher ---- */
 static long h_syscall(long nr, long *a, void *ctx, long slot) {
     struct tp t; char pb[64];
@@ -461,6 +1062,8 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
             for (unsigned i = 0; same && i < sizeof pci; i++) if (q[i] != pci[i]) same = 0;
             if (same) return s4(N_openat, -100 /* AT_FDCWD */, (long)"/dev/null", a[2] & ~(long)(O_CREAT | 0x200 /* O_TRUNC */), 0);
         }
+        for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].is_node((const char *)a[1])) return hal_dev[i].open((u64)a[2]);
+        if (tty_is_node((const char *)a[1])) return tty_open((u64)a[2]);
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_openat, t.dfd, (long)t.path, a[2], a[3]);
@@ -493,8 +1096,21 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         long flags = isx ? a[2] : a[3];
         if (!p || !p[0]) {                                           /* AT_EMPTY_PATH on a descriptor: no path to translate */
             long r = isx ? s5(nr, a[0], a[1], a[2], a[3], a[4]) : s4(nr, a[0], a[1], a[2], a[3]);
+            for (int i = 0; i < hal_ndev; i++) { if (isx) hal_dev[i].fix_statx(a[0], r, (void *)a[4], 1); else hal_dev[i].fix_stat(a[0], r, (void *)a[2], 1); }
             if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
             return r;
+        }
+        for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].is_node(p)) {
+            long fd = hal_dev[i].open(O_CLOEXEC)   /* O_RDONLY is 0 */; if (fd < 0) return fd;
+            long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
+            if (isx) hal_dev[i].fix_statx(fd, r, (void *)a[4], 0); else hal_dev[i].fix_stat(fd, r, (void *)a[2], 0);
+            s1(N_close, fd); return r;
+        }
+        if (tty_is_node(p)) {
+            long fd = tty_open(O_PATH | O_CLOEXEC); if (fd < 0) return fd;
+            long r = isx ? s5(nr, fd, (long)"", AT_EMPTY_PATH, a[3], a[4]) : s4(nr, fd, (long)"", a[2], AT_EMPTY_PATH);
+            if (isx) tty_fix_statx(r, (void *)a[4]); else tty_fix_stat(fd, r, (void *)a[2]);
+            s1(N_close, fd); return r;
         }
         classify(&t, (int)a[0], p);
         if (t.kind < 0) return t.kind;
@@ -510,9 +1126,15 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         if (isx) fix_statx(r, (void *)a[4]); else fix_stat(r, (void *)a[2]);
         return r;
     }
-    case N_fstat: { long r = s2(nr, a[0], a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_fstat: { long r = s2(nr, a[0], a[1]); for (int i = 0; i < hal_ndev; i++) hal_dev[i].fix_stat(a[0], r, (void *)a[1], 1); tty_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
+    case N_ioctl: {                                                  /* trapped: DRM requests (type 'd') with BOX_DRM, fbdev ones ('F') with BOX_FB; with both the filter also lets 'D' and 'f' in, which pass through */
+        unsigned ty = (unsigned)(a[1] >> 8) & 0xff;
+        for (int i = 0; i < hal_ndev; i++) if (ty == hal_dev[i].ty && hal_dev[i].fd_is(a[0])) return hal_dev[i].ioctl((unsigned long)a[1], (void *)a[2]);
+        return s3(nr, a[0], a[1], a[2]);
+    }
     case N_faccessat: case N_faccessat2: {
         long flags = nr == N_faccessat2 ? a[3] : 0;
+        for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].is_node((const char *)a[1])) return (a[2] & 1) ? -EACCES : 0;      /* readable and writable, never executable */
         classify(&t, (int)a[0], (const char *)a[1]);
         if (t.kind < 0) return t.kind;
         if (t.kind == 0) return s4(N_faccessat2, t.dfd, (long)t.path, a[2], flags);
@@ -698,6 +1320,13 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
      * X11 clients then hung forever, ksmserver among them) got SIGSYS and, from here, ENOSYS. accept4 with no flags is the same call. */
     case N_accept: return s4(N_accept4, a[0], a[1], a[2], 0);
     case N_getuid: case N_geteuid: case N_getgid: case N_getegid: return 0;
+    case N_getsockopt: {                                             /* SO_PEERCRED: the peer is root too (plymouthd turns every non-root client away) */
+        long r = s5(nr, a[0], a[1], a[2], a[3], a[4]);
+        if (r == 0 && a[1] == 1 && a[2] == 17 && a[3] && a[4] && *(u32 *)a[4] >= 12) {
+            u32 *c = (u32 *)a[3]; if (c[1] == myuid) { c[1] = 0; c[2] = 0; }
+        }
+        return r;
+    }
     case N_getresuid: case N_getresgid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = 0; return 0;
     case N_setuid: case N_setgid: case N_setreuid: case N_setregid: case N_setresuid: case N_setresgid: case N_setgroups: return 0;
     }
@@ -755,6 +1384,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
     if (!have) {
         strneed = 9 + slen(ROOT) + 1 + 7 + slen(LD) + 1 + 10 + 1;
         if (TRACE[0]) strneed += 10 + slen(TRACE) + 1;
+        for (int i = 0; i < hal_ndev; i++) strneed += slen(hal_dev[i].env) + 1 + slen(hal_dev[i].dir) + 1;
         for (int i = 0; i < nbinds; i++) {
             strneed += (i ? 1 : 0) + slen(binds[i].g);
             if (!seq(binds[i].g, binds[i].h)) strneed += 1 + slen(binds[i].h);
@@ -787,6 +1417,7 @@ static long do_exec(int dfd, const char *path, char **argv, char **envp, long sl
         nenv[k++] = p; memcpy(p, "BOX_ROOT=", 9); scpy(p + 9, ROOT, 400); p += 9 + slen(ROOT) + 1;
         nenv[k++] = p; memcpy(p, "BOX_LD=", 7); scpy(p + 7, LD, 400); p += 7 + slen(LD) + 1;
         if (TRACE[0]) { nenv[k++] = p; memcpy(p, "BOX_TRACE=", 10); scpy(p + 10, TRACE, 400); p += 10 + slen(TRACE) + 1; }
+        for (int i = 0; i < hal_ndev; i++) { unsigned long el = slen(hal_dev[i].env); nenv[k++] = p; memcpy(p, hal_dev[i].env, el); p[el] = '='; scpy(p + el + 1, hal_dev[i].dir, 400); p += el + 1 + slen(hal_dev[i].dir) + 1; }
         nenv[k++] = p; memcpy(p, "BOX_BINDS=", 10);
         { char *q = p + 10; for (int i = 0; i < nbinds; i++) {
             if (i) *q++ = ':';
@@ -816,11 +1447,12 @@ static void install(void) {
         N_getcwd, N_bind, N_connect, N_sigaction, N_sigprocmask, N_sigsuspend, N_prctl, N_seccomp, N_inotify_add_watch, N_mknodat, N_mkdirat, N_unlinkat, N_symlinkat, N_linkat, N_renameat, N_statfs, N_truncate,
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_openat2, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
-        N_getgid, N_getegid, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
+        N_getgid, N_getegid, N_getsockopt, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
         N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
     enum { NN = sizeof nrs / sizeof nrs[0] };
-    static const struct { u32 nr, arg; } cond[] = { { 0x7fff, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
-    enum { NC = sizeof cond / sizeof cond[0] };
+    static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
+    int NC = 1;
+    { u32 m, v; if (hal_ioctl_filter(&m, &v)) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, m, v }; }   /* ioctl: only the types a device module owns (see hal_ioctl_filter) */
     static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
     const u16 LD_ = 0x20, JEQ = 0x15, JGE = 0x35, RET = 0x06;
@@ -838,9 +1470,17 @@ static void install(void) {
     f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };                   /* nothing matched: allow */
     int bbase = n;
     int l_allow = bbase + 5 * NC, l_trap = l_allow + 1;              /* allow/trap come last so every jump goes forward */
-    int blk[NC];
+    int blk[2];
     for (int i = 0; i < NC; i++) {                                   /* trap if the 64-bit argument is not zero */
         blk[i] = n;
+        if (cond[i].mask) {
+            f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg };
+            f[n++] = (struct sf){ 0x54 /* AND */, 0, 0, cond[i].mask };
+            f[n] = (struct sf){ JEQ, (u8)(l_trap - n - 1), 0, cond[i].val }; n++;
+            f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
+            f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
+            continue;
+        }
         f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg };
         f[n] = (struct sf){ JEQ, 0, (u8)(l_trap - n - 1), 0 }; n++;
         f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg + 4 };
@@ -927,6 +1567,7 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
     int hops = 0;
     long fd;
     for (;;) {
+        envp = hal_decide(path, envp);
         fd = open_prog(path);
         if (fd < 0) die("boxld: cannot open program", 127);
         long n = s4(N_pread64, fd, (long)line, sizeof line - 1, 0);
@@ -1012,7 +1653,13 @@ void boxld_main(u64 *sp) {
         else if (sncmp(*v, "BOX_CWD=", 8) == 0) cwd = *v + 8;
         else if (sncmp(*v, "BOX_TRACE=", 10) == 0) scpy(TRACE, *v + 10, sizeof TRACE);
         else if (sncmp(*v, "BOX_TRACE_ALL=", 14) == 0) trace_all = 1;
+        else if (sncmp(*v, "BOX_DRM=", 8) == 0) scpy(DRM, *v + 8, sizeof DRM);
+        else if (sncmp(*v, "BOX_FB=", 7) == 0) scpy(FB, *v + 7, sizeof FB);
+        else if (sncmp(*v, "BOX_NO_GPU=", 11) == 0) nogpu = 1;
     }
+    if (nogpu) DRM[0] = 0;
+    if (FB[0]) fb_init();
+    hal_register();
     if (argc < 2 || !ROOT[0] || !LD[0]) die("usage: BOX_ROOT=<rootfs> BOX_LD=<this file> boxld <program> [args...]", 2);
     ROOTLEN = slen(ROOT);
     while (ROOTLEN > 1 && ROOT[ROOTLEN - 1] == '/') ROOT[--ROOTLEN] = 0;

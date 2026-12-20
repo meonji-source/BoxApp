@@ -1,5 +1,5 @@
-use super::*;
-use std::os::fd::FromRawFd;
+use crate::platform::{BufferBackend, RawBuffer};
+use std::{ffi::c_void, os::fd::{FromRawFd, OwnedFd}};
 
 #[repr(C)]
 #[derive(Default)]
@@ -14,20 +14,37 @@ struct Desc {
     rfu1: u64,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Rect {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
 #[link(name = "android")]
 extern "C" {
     fn AHardwareBuffer_allocate(desc: *const Desc, out: *mut *mut c_void) -> i32;
     fn AHardwareBuffer_describe(buffer: *const c_void, desc: *mut Desc);
     fn AHardwareBuffer_release(buffer: *mut c_void);
     fn AHardwareBuffer_sendHandleToUnixSocket(buffer: *const c_void, socket: i32) -> i32;
+    fn AHardwareBuffer_lock(buffer: *mut c_void, usage: u64, fence_fd: i32, rect: *const Rect, out: *mut *mut c_void) -> i32;
+    fn AHardwareBuffer_unlock(buffer: *mut c_void, fence: *mut i32) -> i32;
 }
 
 const FORMAT_R8G8B8A8_UNORM: u32 = 1;
 // CPU read/write "often" make gralloc choose a plain linear layout, which every driver can import.
 const USAGE: u64 = 0x3 | 0x30 | 0x100 | 0x200;
 
-impl Ahb {
-    pub fn alloc(width: usize, height: usize) -> Option<Ahb> {
+pub struct AndroidBuffers;
+
+impl BufferBackend for AndroidBuffers {
+    fn name(&self) -> &'static str {
+        "AHardwareBuffer"
+    }
+
+    fn alloc(&self, width: usize, height: usize) -> Option<RawBuffer> {
         if width == 0 || height == 0 || width > 16384 || height > 16384 {
             return None;
         }
@@ -40,18 +57,32 @@ impl Ahb {
         let mut got = Desc::default();
         // SAFETY: `ptr` is the buffer just allocated.
         unsafe { AHardwareBuffer_describe(ptr, &mut got) };
-        Some(Ahb { ptr, width, height, stride_px: got.stride as usize, serial: super::next_serial() })
+        Some(RawBuffer { handle: ptr, stride_px: got.stride as usize })
+    }
+
+    /// Locks the whole buffer for CPU reads. The client's pixels stay where they were drawn: no copy.
+    fn lock(&self, handle: *mut c_void) -> Option<(*const u8, usize)> {
+        let mut out = std::ptr::null_mut();
+        let mut got = Desc::default();
+        // SAFETY: valid descriptor pointers; a null rect locks the whole buffer. The fence is unknown
+        // (the protocol carries no fence), so none is waited on.
+        if unsafe { AHardwareBuffer_lock(handle, USAGE, -1, std::ptr::null(), &mut out) } != 0 || out.is_null() {
+            return None;
+        }
+        // SAFETY: `handle` is the buffer just locked.
+        unsafe { AHardwareBuffer_describe(handle, &mut got) };
+        Some((out as *const u8, got.stride as usize))
     }
 
     /// The dma-buf behind the buffer. The public API only sends a handle over a socket, so send it to ourselves.
-    pub fn dma_buf(&self) -> Option<OwnedFd> {
+    fn dma_buf(&self, handle: *mut c_void) -> Option<OwnedFd> {
         let mut sv = [0i32; 2];
         // SAFETY: plain syscalls on descriptors created here.
         unsafe {
             if libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) != 0 {
                 return None;
             }
-            let sent = AHardwareBuffer_sendHandleToUnixSocket(self.ptr, sv[0]);
+            let sent = AHardwareBuffer_sendHandleToUnixSocket(handle, sv[0]);
             libc::close(sv[0]);
             let mut fds: Vec<OwnedFd> = Vec::new();
             if sent == 0 {
@@ -86,9 +117,15 @@ impl Ahb {
             (!fds.is_empty()).then(|| fds.remove(0))
         }
     }
-}
 
-pub fn release(ptr: *mut c_void) {
-    // SAFETY: we own one reference.
-    unsafe { AHardwareBuffer_release(ptr) };
+    fn unlock(&self, handle: *mut c_void) {
+        // SAFETY: the buffer is locked and we hold the lock. A null fence pointer discards any implicit fence.
+        let mut fence = 0i32;
+        unsafe { AHardwareBuffer_unlock(handle, &mut fence) };
+    }
+
+    fn release(&self, handle: *mut c_void) {
+        // SAFETY: we own one reference.
+        unsafe { AHardwareBuffer_release(handle) };
+    }
 }

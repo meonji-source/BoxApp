@@ -66,6 +66,9 @@ step 2 "Desktop pieces"
   for m in /proc/[0-9]*/maps; do
     grep -q libvulkan_freedreno "$m" 2>/dev/null && { d=${m%/maps}; echo "  $(cat $d/comm 2>/dev/null) (pid ${d#/proc/})"; }
   done
+  echo "-- boxgbm fallbacks: frames of programs that fell back to driver allocation are never shown by Box"
+  FB=$(cat /tmp/boxgbm-fallbacks 2>/dev/null)
+  if [ -n "$FB" ] && [ "$FB" != 0 ]; then echo "  $FB buffers fell back (the app draws with its own allocation and stays invisible or stale)"; fi
   echo "-- login1 (session backend)"
   DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/box-bus dbus-send --system --print-reply --dest=org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager.CanPowerOff 2>&1 | tail -2
   echo "login1.log: $(tail -3 /tmp/login1.log 2>/dev/null | tr '\n' ' ')"

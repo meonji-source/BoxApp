@@ -4,6 +4,35 @@
 # Plasma runs inside KWin. Logs: /tmp/dbus.log /tmp/kwin.log /tmp/sycoca.log /tmp/plasma.log
 RT="${XDG_RUNTIME_DIR:-/tmp}"
 HOST="$WAYLAND_DISPLAY"
+# The boot splash: the distro's own Plymouth, drawing into boxld's stand-in /dev/fb0 (BOX_FB; the app shows that picture), with the Xiaomi
+# logo from /sys/firmware/acpi/bgrt where the app's own start-up screen had it. Only when Plymouth is installed and the stand-in exists.
+# The distro's theme is used if it has one (a plymouthd.conf); Alpine has none, so bgrt (the firmware logo with a spinner under it).
+rm -f /tmp/box-wayland/splash-done
+if [ -e /dev/fb0 ] && command -v plymouthd >/dev/null 2>&1 && command -v plymouth >/dev/null 2>&1; then
+  pkill -KILL plymouthd 2>/dev/null
+  mkdir -p /run/plymouth /etc/plymouth /var/lib/plymouth
+  if ! grep -qs '^Theme=' /etc/plymouth/plymouthd.conf /usr/share/plymouth/plymouthd.defaults 2>/dev/null; then
+    T=spinner; [ -d /usr/share/plymouth/themes/bgrt ] && T=bgrt
+    printf '[Daemon]\nTheme=%s\nShowDelay=0\nDeviceTimeout=2\n' "$T" > /etc/plymouth/plymouthd.conf
+  fi
+  # No udev, no virtual terminal here: Plymouth is told to go straight to the framebuffer. Everything about it runs in the background:
+  # nothing in it may ever hold up the desktop (a daemon that does not fork, or a client waiting on one, would otherwise stop this script).
+  # plymouth.graphical: without a real VT Plymouth would go to details mode and skip all renderers; this forces the default splash path.
+  ( plymouthd --mode=boot --no-daemon --pid-file=/run/plymouth/pid --kernel-command-line="plymouth.ignore-udev plymouth.graphical splash" >/tmp/plymouthd.log 2>&1 &
+    sleep 1
+    timeout 10 plymouth show-splash >>/tmp/plymouthd.log 2>&1
+    timeout 10 plymouth update --status="starting the session" >>/tmp/plymouthd.log 2>&1
+    # When the desktop is up (KWin's socket and Plasma both there, and a moment for the first picture) the app is told, and dissolves to it.
+    # Whatever happens, the splash is released after 150 s. (The first 8 s are skipped: the previous session's socket and Plasma are still being cleared away.)
+    sleep 8; i=8
+    while [ $i -lt 150 ]; do
+      if [ -S "$RT/wayland-1" ] && { pidof plasmashell >/dev/null 2>&1 || pgrep -f plasmashell >/dev/null 2>&1; }; then sleep 3; break; fi
+      sleep 1; i=$((i + 1))
+    done
+    timeout 10 plymouth quit --retain-splash >>/tmp/plymouthd.log 2>&1
+    echo "splash released after ${i}s" >>/tmp/plymouthd.log
+    : > /tmp/box-wayland/splash-done ) >/dev/null 2>&1 &
+fi
 # Starting KDE again inside the same Box leaves the previous session's programs alive. They hold its old D-Bus and Wayland sockets:
 # Klipper kept answering on a dead bus (so the clipboard bridge talked to it and nothing arrived), and a second Plasma stacks up
 # behind the new one. End them, the old bus included, before anything new starts. (pkill -f on the command line: names are cut to
@@ -21,6 +50,8 @@ rm -f "$RT/wayland-1" "$RT/wayland-1.lock" /tmp/box-bus
 # over as GPU buffers come out garbled (vertical streaks): Box has no GPU device node for Chromium to allocate on
 # ("drmGetDeviceFromDevId() ... No such file or directory"). Tested on the device: Wayland with ANGLE on GLES and software compositing
 # (--disable-gpu-compositing: the page goes over wl_shm) gives a clean page. The sandbox needs kernel features an app does not have.
+# With the stand-in render node (the default; see below) Chromium gets a GPU the usual way and its GPU compositing stays on (chrome://gpu:
+# Compositing: Hardware accelerated); the flag is only added when there is no node (~/.box-no-drm). The conf line tests at each Chromium start.
 # The flags go in Alpine's own config file, which the chromium launcher reads, so plain "chromium" works. The line is rewritten at
 # every start and by an apk commit hook, so a Chromium installed while the desktop is
 # running is covered at once (the hook is Alpine's own mechanism: apk runs /etc/apk/commit_hooks.d/*).
@@ -31,7 +62,7 @@ cat > /etc/apk/commit_hooks.d/box-chromium <<'HOOK'
 [ "$1" = post-commit ] || exit 0
 [ -f /etc/chromium/chromium.conf ] || exit 0
 sed -i '/# box-flags$/d' /etc/chromium/chromium.conf
-printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
+printf '%s\n' 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles"; [ -e /dev/dri/renderD128 ] || CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu-compositing" # box-flags' >> /etc/chromium/chromium.conf
 exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
@@ -138,6 +169,11 @@ XWL
 fi
 # Xwayland draws with the CPU: its GPU path (glamor) needs a GBM device and crashed it over and over ("crashed 4 times").
 export XWAYLAND_NO_GLAMOR=1
+# With boxld's stand-in render node (BOX_DRM; Guest.kt, off with ~/.box-no-drm) libboxgbm's fake GPU is that node instead of /dev/null, so KWin
+# advertises 226:128, a device number programs can look up (Chromium asked about /dev/null's 1:3 and found no GPU). The node has to be a whole
+# stand-in for this to be safe: a stat through its descriptor says 0:0 so Zink does not try to match it to a GPU it cannot match (that failure,
+# "ZINK: failed to choose pdev" then "failed to create dri2 screen", left plasmashell with no wallpaper and no panel).
+[ -e /dev/dri/renderD128 ] && export BOX_RENDER_NODE=/dev/dri/renderD128
 start_kwin() {
   rm -f "$RT/wayland-1" "$RT/wayland-1.lock"
   if [ "$1" = gpu ]; then

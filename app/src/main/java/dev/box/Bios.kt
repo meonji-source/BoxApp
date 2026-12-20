@@ -228,7 +228,7 @@ fun BoxApp(c: BoxController) {
     }
 }
 
-/** What you see on every normal launch: the cube animation with a start-up report, then the desktop starts. */
+/** What you see on every normal launch: the device's logo with a start-up report, then the desktop starts (see BootSequence). */
 @Composable
 private fun LaunchScreen(c: BoxController) {
     val s = c.state
@@ -237,27 +237,28 @@ private fun LaunchScreen(c: BoxController) {
     val blink = rememberInfiniteTransition(label = "hint").animateFloat(1f, 0.2f, infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse), label = "a")
     Box(Modifier.fillMaxSize()) {
         if (c.reduceMotion) LaunchedEffect(Unit) { delay(1500); c.launchDone() }
-        else BootAnimation(onDone = { c.launchDone() }, modifier = Modifier.fillMaxSize())
-        Column(Modifier.align(Alignment.TopStart).padding(28.dp)) {
-            BText("Box ${i.version}", size = 28.sp, spacing = 2.sp)
-            BText("Linux on ${i.model}", color = Dim, size = 20.sp)
-            Spacer(Modifier.height(14.dp))
-            val rows = listOf(
-                "Memory" to i.memory.substringBefore(" ·"),
-                "GPU" to i.gpu.ifEmpty { i.soc },
-                "Vulkan" to if (h.turnip.installed) "Turnip · ${h.turnip.version.ifEmpty { "custom build" }}" else "not installed",
-                "OpenGL" to if (h.zink.installed) "Zink · ${h.zink.version.ifEmpty { "custom build" }}" else "not installed",
-                "System" to if (h.system) h.name else "not installed",
-                "Desktop" to if (h.desktop) "labwc, foot" else "not installed",
-            )
-            for ((k, v) in rows) if (v.isNotEmpty()) Row {
-                BText(k, Modifier.width(96.dp), color = Dim, size = 20.sp)
-                BText(v, size = 20.sp)
+        BootSequence(onDone = { if (!c.reduceMotion) c.launchDone() }, onSetup = { c.go(Screen.SETUP) }, modifier = Modifier.fillMaxSize()) { shown ->
+            Column(Modifier.align(Alignment.TopStart).padding(28.dp).graphicsLayer { alpha = 0.7f * shown }) {
+                BText("Box ${i.version}", size = 28.sp, spacing = 2.sp)
+                BText("Linux on ${i.model}", color = Dim, size = 20.sp)
+                Spacer(Modifier.height(14.dp))
+                val rows = listOf(
+                    "Memory" to i.memory.substringBefore(" ·"),
+                    "GPU" to i.gpu.ifEmpty { i.soc },
+                    "Vulkan" to if (h.turnip.installed) "Turnip · ${h.turnip.version.ifEmpty { "custom build" }}" else "not installed",
+                    "OpenGL" to if (h.zink.installed) "Zink · ${h.zink.version.ifEmpty { "custom build" }}" else "not installed",
+                    "System" to if (h.system) h.name else "not installed",
+                    "Desktop" to if (h.desktop) "labwc, foot" else "not installed",
+                )
+                for ((k, v) in rows) if (v.isNotEmpty()) Row {
+                    BText(k, Modifier.width(96.dp), color = Dim, size = 20.sp)
+                    BText(v, size = 20.sp)
+                }
             }
         }
         Column(Modifier.align(Alignment.BottomStart).padding(28.dp)) {
             BText("Press F2 or hold both volume keys for Setup", color = Amber, size = 24.sp, modifier = Modifier.graphicsLayer { alpha = blink.value })
-            BText("Booting desktop. Leaving Setup boots it right away. Tap to skip this animation.", color = Dim, size = 18.sp)
+            BText("Booting desktop. Leaving Setup boots it right away.", color = Dim, size = 18.sp)
         }
     }
 }

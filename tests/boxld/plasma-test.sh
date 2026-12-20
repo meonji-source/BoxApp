@@ -4,7 +4,7 @@
 # Differences from the device: a real dbus-daemon instead of Box's own bus, no GPU, no Android kernel/SELinux rules.
 set -u
 docker rm -f pl >/dev/null 2>&1
-docker run --name pl arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard wayland-utils xclip >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)" '
+docker run --name pl -v "$PWD/tests/boxld:/t" arm64v8/alpine:3.22 sh -c 'apk add --no-cache plasma-desktop plasma-workspace kwin dbus xwayland xkbcomp wayland wl-clipboard wayland-utils xclip gcc musl-dev wayland-dev wayland-libs-client >/dev/null 2>&1; apk info -e plasma-workspace kwin; ls /usr/bin | grep -E "^(startplasma|plasma_session|ksmserver|kded6|kcminit|plasmashell|kwin_wayland)"; wayland-scanner client-header /usr/share/wayland/wayland.xml /tmp/wl-core.h; wayland-scanner client-header /t/zwlr_screencopy_manager_v1.xml /tmp/sc.h; wayland-scanner private-code /t/zwlr_screencopy_manager_v1.xml /tmp/sc-code.c; wayland-scanner client-header /t/xdg-shell.xml /tmp/xdg.h; wayland-scanner private-code /t/xdg-shell.xml /tmp/xdg-code.c; gcc -I/tmp -O1 /t/framestat.c -o /framestat -lwayland-client'
 R=$(mktemp -d); docker export pl | tar -x -C "$R"
 chmod 755 out/libboxld.so
 mkdir -p "$R/tmp/rt" "$R/root" "$R/nb"; chmod 700 "$R/tmp/rt"
@@ -66,6 +66,8 @@ if pidof plasmashell >/dev/null 2>&1; then
   echo "get after set: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardContents 2>&1 | od -c | head -3 | tr '\n' ' ')]"
   echo "history item 0: [$(dbus-send --print-reply=literal $KL org.kde.klipper.klipper.getClipboardHistoryItem int32:0 2>&1 | head -2 | tr '\n' ' ')]"
   WS=$(ls /tmp/rt | grep '^wayland-' | grep -v lock | head -1); echo "KWin's own socket: [$WS] (all: $(ls /tmp/rt | tr '\n' ' '))"
+  echo "--- framestat: the session's output must change while a client animates"
+  WAYLAND_DISPLAY=$WS timeout 30 /framestat 10; echo "framestat exit $?"
   echo "clipboard globals KWin offers: $(WAYLAND_DISPLAY=$WS wayland-info 2>&1 | grep -iE 'data_control|data_device_manager|primary_selection' | sed 's/.*interface: //' | tr -d "'" | cut -c1-60 | tr '\n' ';')"
   echo "wl-copy as a client, then Klipper's view:"
   (echo "from the desktop" | WAYLAND_DISPLAY=$WS wl-copy >/tmp/wlc.log 2>&1 &); sleep 2; cat /tmp/wlc.log

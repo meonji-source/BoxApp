@@ -28,6 +28,19 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
+import dev.box.NativeBridge.nativeStart
+import dev.box.NativeBridge.nativeStop
+import dev.box.NativeBridge.nativeRenderer
+import dev.box.NativeBridge.nativeFps
+import dev.box.NativeBridge.nativeMotion
+import dev.box.NativeBridge.nativeButton
+import dev.box.NativeBridge.nativeAxis
+import dev.box.NativeBridge.nativeKey
+import dev.box.NativeBridge.nativeRelative
+import dev.box.NativeBridge.nativeTouch
+import dev.box.NativeBridge.nativeTouchFrame
+import dev.box.NativeBridge.nativeLocked
+import dev.box.NativeBridge.nativeSetOutput
 import dev.box.Ui.dp
 import java.io.File
 
@@ -50,21 +63,6 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         private const val DOUBLE_BACK_MS = 700L
         const val FULLSCREEN = "fullscreen"   // the one program is a desktop and should fill the screen
         private const val RUNTIME_DIR = "/tmp/box-wayland"   // as seen inside the system
-        init { System.loadLibrary("boxwl") }
-
-        @JvmStatic private external fun nativeStart(surface: Surface, socket: String, xkbRoot: String, width: Int, height: Int, scale: Int, fullscreen: Boolean): Long
-        @JvmStatic private external fun nativeStop(handle: Long)
-        @JvmStatic private external fun nativeRenderer(handle: Long): Boolean
-        @JvmStatic private external fun nativeMotion(handle: Long, x: Float, y: Float)
-        @JvmStatic private external fun nativeButton(handle: Long, code: Int, pressed: Boolean)
-        @JvmStatic private external fun nativeAxis(handle: Long, dx: Float, dy: Float)
-        @JvmStatic private external fun nativeKey(handle: Long, code: Int, pressed: Boolean)
-        @JvmStatic private external fun nativeRelative(handle: Long, dx: Float, dy: Float)
-        @JvmStatic private external fun nativeTouch(handle: Long, kind: Int, slot: Int, x: Float, y: Float)
-        @JvmStatic private external fun nativeTouchFrame(handle: Long)
-        @JvmStatic private external fun nativeLocked(handle: Long): Boolean
-        @JvmStatic private external fun nativeSetOutput(handle: Long, width: Int, height: Int, hz: Float)
-
         // Linux button codes, and the Android button each one stands for.
         private val BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to 0x110, MotionEvent.BUTTON_SECONDARY to 0x111, MotionEvent.BUTTON_TERTIARY to 0x112,
@@ -88,7 +86,17 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
     private var diagRunning = false
     private var diagMarks = 0
     private lateinit var inputInfo: TextView
+    /** The frames-per-second counter, switched in System Diagnostics > Graphics. */
+    private lateinit var fpsView: TextView
     private val lines = ArrayDeque<String>()
+
+    /** Updates the frame-rate counter twice a second while the desktop runs. */
+    private val fpsTick = object : Runnable {
+        override fun run() {
+            if (compositor != 0L && fpsView.visibility == View.VISIBLE) fpsView.text = "fps: ${nativeFps(compositor)}"
+            window.decorView.postDelayed(this, 500)
+        }
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -98,12 +106,20 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         hideSystemBars()
+        // Stay in the foreground oom-adj class: MIUI's freezer suspends and kills the process
+        // otherwise, which looks exactly like a hung desktop.
+        DesktopService.start(this)
         val screen = SurfaceView(this).apply { holder.addCallback(this@WaylandActivity) }
         screenView = screen
         messages = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8)) }
         inputInfo = TextView(this).apply {
             setTextColor(Color.parseColor("#9FE8A8")); textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE
             setPadding(dp(12), dp(8), dp(12), dp(8)); text = "Input: move the mouse or press a key"
+        }
+        fpsView = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f; typeface = android.graphics.Typeface.MONOSPACE
+            setBackgroundColor(Color.parseColor("#AA000000"))
+            setPadding(dp(10), dp(4), dp(10), dp(4)); text = "fps: –"
         }
         setContentView(FrameLayout(this).apply {
             // Captured mouse events go to whichever view has focus: keep the focus on this root, never on a child.
@@ -113,15 +129,20 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
             addView(screen)
             addView(inputInfo, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(messages, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            // Below the input-info bar (shown by Ctrl+Alt+D), at the top-left corner.
+            addView(fpsView, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(44), 0, 0) })
             diagButton = Button(this@WaylandActivity).apply {
                 text = "Run diagnostics"; setAllCaps(false); alpha = 0.85f
                 setOnClickListener { diagClick() }
             }
             addView(diagButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
+            splash = startSplash(this)
         })
         // The debug overlay is Android UI on top of the desktop: it would hide part of the screen and take the mouse there.
         // It stays out of the way until Ctrl+Alt+D (or three fingers are not needed: a key is enough).
         setOverlay(false)
+        // The frame-rate counter is a setting of its own (System Diagnostics > Graphics), shown wherever it was left.
+        fpsView.visibility = if (getSharedPreferences("box", MODE_PRIVATE).getBoolean("fps_overlay", false)) View.VISIBLE else View.GONE
         say("Back is sent to the desktop as Esc; press Back twice quickly to close. Ctrl+Alt+D hides this overlay.")
     }
 
@@ -162,6 +183,10 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         super.onResume()
         hideSystemBars()
         if (PIN_SCREEN) runCatching { startLockTask() } else runCatching { stopLockTask() }   // an older version pinned the screen
+        // The counter may have been switched in System Diagnostics while the desktop was away.
+        fpsView.visibility = if (getSharedPreferences("box", MODE_PRIVATE).getBoolean("fps_overlay", false)) View.VISIBLE else View.GONE
+        window.decorView.removeCallbacks(fpsTick)
+        window.decorView.postDelayed(fpsTick, 500)
     }
 
     // ---- diagnostics: runs /usr/local/bin/box-diag in the guest next to the running desktop (see assets/box/diag.sh) ----
@@ -686,7 +711,33 @@ class WaylandActivity : Activity(), SurfaceHolder.Callback {
         super.onPause()
     }
 
+    /** The start-up splash over the desktop that is starting (see Splash.kt): only for KDE, and only if the guest has Plymouth. */
+    private var splash: SplashView? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun startSplash(root: FrameLayout): SplashView? {
+        val wanted = intent.getBooleanExtra(FULLSCREEN, false) && (intent.getStringExtra(COMMAND) ?: "").contains("start-kde") && Splash.available(this)
+        val g = Splash.geometry(this)
+        val dir = if (wanted) Splash.prepare(this, g) else null
+        if (dir == null) { Splash.dir(this).deleteRecursively(); return null }     // no BOX_FB for this session
+        val v = SplashView(this, g, dir)
+        v.onGone = { (v.parent as? ViewGroup)?.removeView(v); splash = null }
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        val started = android.os.SystemClock.elapsedRealtime()
+        // The desktop says it is up by making a file; if it never does (the session failed), the picture does not stay over the error.
+        handler.post(object : Runnable {
+            override fun run() {
+                val sv = splash ?: return
+                if (sv.readyToLeave(this@WaylandActivity) || android.os.SystemClock.elapsedRealtime() - started > 120_000) sv.fadeOut()
+                else handler.postDelayed(this, 200)
+            }
+        })
+        return v
+    }
+
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        DesktopService.stop(this)
         if (active === this) active = null
         runCatching { stopLockTask() }
         super.onDestroy()

@@ -2,6 +2,12 @@ name: build-apk
 on: [workflow_dispatch]
 
 jobs:
+  # The HAL rule table (tools/hal/box_hal.h): every consumer x question answer against tests/hal/expected.txt.
+  hal-matrix:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tests/hal/run.sh
   # The compositor, run without a screen against real Wayland clients.
   wayland-test:
     runs-on: ubuntu-24.04-arm
@@ -45,6 +51,8 @@ jobs:
         run: cargo run --manifest-path wayland/Cargo.toml --locked --example input
       - name: A client can lock the pointer and gets relative motion
         run: cargo run --manifest-path wayland/Cargo.toml --locked --example lock
+      - name: The compositor loop and its input queue run on the headless platform adapter
+        run: cargo run --manifest-path wayland/Cargo.toml --locked --example replay
       # The app tells users to install these from the same Alpine release.
       - run: |
           docker run --rm arm64v8/alpine:3.22 sh -ec 'apk add -q weston-clients xkeyboard-config; command -v weston-simple-shm weston-flower; test -d /usr/share/X11/xkb'
@@ -275,6 +283,44 @@ jobs:
         with: { name: native-aarch64, path: out/ }
       - run: sh tests/boxld/chromium-test.sh
 
+  # boxld's stand-in GPU (BOX_DRM): libdrm finds a render node, opens it and gets the msm answers, with no preload.
+  boxld-drm:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - run: sh tests/boxld/drm-test.sh
+
+  boxld-fb:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - run: sh tests/boxld/fb-test.sh
+
+  # libboxgbm.so is committed under jniLibs (built in Alpine, like the guest); this builds it from tools/boxgbm so the committed copy can be refreshed from the artifact.
+  boxgbm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/r" arm64v8/alpine:3.22 sh /r/tools/boxgbm/build.sh /r /r/libboxgbm.so
+      - run: sha256sum libboxgbm.so; echo BEGIN-B64; base64 -w 0 libboxgbm.so; echo; echo END-B64
+      - uses: actions/upload-artifact@v4
+        with: { name: libboxgbm, path: libboxgbm.so }
+
+  boxvk:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/r" arm64v8/alpine:3.22 sh /r/tools/boxvk/build.sh /r /r/libboxvk.so
+      - run: sha256sum libboxvk.so; echo BEGIN-B64; base64 -w 0 libboxvk.so; echo; echo END-B64
+      - uses: actions/upload-artifact@v4
+        with: { name: libboxvk, path: libboxvk.so }
+
   build:
     needs: [native, wayland-test, boxd]
     runs-on: ubuntu-latest
@@ -322,7 +368,7 @@ jobs:
           $TOOLS/llvm-readelf -d $SO | grep NEEDED
           $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q libEGL || { echo "libEGL not linked"; exit 1; }
           if $TOOLS/llvm-readelf -d $SO | grep NEEDED | grep -q xkbcommon; then echo "xkbcommon was linked dynamically"; exit 1; fi
-          for f in nativeStart nativeStop nativeRenderer nativeMotion nativeButton nativeAxis nativeKey; do $TOOLS/llvm-nm -D --defined-only $SO | grep -q "Java_dev_box_WaylandActivity_$f$" || { echo "missing JNI export $f"; exit 1; }; done; echo "all JNI exports present"
+          for f in nativeStart nativeStop nativeRenderer nativeFps nativeMotion nativeButton nativeAxis nativeKey nativeRelative nativeTouch nativeTouchFrame nativeLocked nativeSetOutput; do $TOOLS/llvm-nm -D --defined-only $SO | grep -q "Java_dev_box_NativeBridge_$f$" || { echo "missing JNI export $f"; exit 1; }; done; echo "all JNI exports present"
       # The GPU drivers ship inside the APK, so setup needs no browser trip. They come from the turnip-latest
       # release (run build-turnip first); the app can still update them from a file or link.
       - name: Bundle the GPU drivers

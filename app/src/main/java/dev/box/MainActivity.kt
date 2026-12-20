@@ -42,7 +42,7 @@ private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston
 private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus wl-clipboard xclip foot font-dejavu xkeyboard-config coreutils")
 
 /** The everyday KDE programs: System Settings, files, terminal, editor, and so on. One at a time, so a name this Alpine lacks is skipped, not fatal. */
-private const val KDE_APPS = "systemsettings kscreen dolphin konsole kate kdialog kinfocenter plasma-systemmonitor ark gwenview spectacle kcalc xwayland xkbcomp xdpyinfo xeyes"
+private const val KDE_APPS = "systemsettings kscreen dolphin konsole kate kdialog kinfocenter plasma-systemmonitor ark gwenview spectacle kcalc xwayland xkbcomp xdpyinfo xeyes plymouth plymouth-themes"
 private val KDE_APPS_CMD =
     "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
     "apk update >/dev/null 2>&1; for p in $KDE_APPS; do apk info -e \$p >/dev/null 2>&1 || apk add \$p >/dev/null 2>&1 || apk info -e \$p >/dev/null 2>&1 || echo \"skipped \$p\"; done; true"
@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity(), BoxController {
         state.profile = ProfileRules.clean(Profile(
             prefs.getString("hostname", "") ?: "", prefs.getString("username", "") ?: "",
             prefs.getString("timezone", "") ?: "", prefs.getString("keyboard", "") ?: ""))
+        state.fpsOverlay = prefs.getBoolean("fps_overlay", false)
         refreshStatus()
         refreshInfo()
         // Every normal launch plays the start-up screen and boots the desktop. Setup opens only on request,
@@ -334,6 +335,12 @@ class MainActivity : ComponentActivity(), BoxController {
 
     override fun testGpu() = task("Testing the GPU...") { gpuTest() }
 
+    /** The frame-rate counter is a setting, not a session thing: it survives restarts. */
+    override fun toggleFpsOverlay() {
+        state.fpsOverlay = !state.fpsOverlay
+        prefs.edit().putBoolean("fps_overlay", state.fpsOverlay).apply()
+    }
+
     override fun servicesToggle() {
         if (!installed()) { toast("Install a system first"); return }
         if (!File(Guest.proot(this).parentFile, "libboxd.so").exists()) { toast("This build has no service supervisor"); return }
@@ -397,6 +404,7 @@ class MainActivity : ComponentActivity(), BoxController {
         startActivity(Intent(this, WaylandActivity::class.java)
             .putExtra(WaylandActivity.COMMAND, command)
             .putExtra(WaylandActivity.FULLSCREEN, true))
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)     // the logo is in the same place on both screens: no cross-fade between them
         finish()
     }
 

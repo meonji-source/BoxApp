@@ -19,7 +19,36 @@ object Guest {
         "BOX_ROOT=${rootfs(c).path}", "BOX_LD=${boxld(c).path}", "BOX_CWD=/root",
         "BOX_BINDS=/dev:/proc:/sys:/dev/shm=${shm.path}:/nb=${c.applicationInfo.nativeLibraryDir}") +
         // Debugging aid, off by default: create files/box-trace to log failed path calls and execs to /tmp/boxld-trace.txt in the guest.
-        (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList())
+        (if (File(c.filesDir, "box-trace").exists()) listOf("BOX_TRACE=${rootfs(c).path}/tmp/boxld-trace.txt") else emptyList()) +
+        // Stand-in GPU on syscalls (tools/boxroot, BOX_DRM): on unless ~/.box-no-drm exists in the guest.
+        (drmTree(c)?.let { listOf("BOX_DRM=${it.path}") } ?: emptyList()) +
+        // The stand-in framebuffer and firmware logo for Plymouth (see Splash.kt); there only when the desktop's start-up has made them.
+        (Splash.dir(c).takeIf { File(it, "fb0.geom").exists() }?.let { listOf("BOX_FB=${it.path}") } ?: emptyList())
+
+    /**
+     * The sysfs tree boxld serves for its stand-in render node (same content as tools/boxroot/drmtree.sh), made fresh each start.
+     * Unless ~/.box-no-drm exists in the guest; null then, or if it cannot be written.
+     */
+    private fun drmTree(c: Context): File? {
+        if (File(rootfs(c), "root/.box-no-drm").exists()) return null
+        val d = File(c.filesDir, "drmtree")
+        return runCatching {
+            d.deleteRecursively()
+            val g = File(d, "devices/platform/box-gpu"); val n = File(g, "drm/renderD128")
+            listOf(n, File(d, "bus/platform"), File(d, "class/drm"), File(d, "dev/char"), File(d, "dri")).forEach { it.mkdirs() }
+            File(g, "uevent").writeText("DRIVER=msm\nOF_NAME=box-gpu\nOF_FULLNAME=/box-gpu\nOF_COMPATIBLE_0=qcom,adreno\nOF_COMPATIBLE_N=1\nMODALIAS=of:Nbox-gpuT(null)Cqcom,adreno\n")
+            File(n, "dev").writeText("226:128\n")
+            File(n, "uevent").writeText("MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\n")
+            File(d, "dri/renderD128").writeText("")
+            fun link(at: File, to: String) = java.nio.file.Files.createSymbolicLink(at.toPath(), java.nio.file.Paths.get(to))
+            link(File(g, "subsystem"), "../../../bus/platform")
+            link(File(n, "subsystem"), "../../../../../class/drm")
+            link(File(n, "device"), "../..")
+            link(File(d, "class/drm/renderD128"), "../../devices/platform/box-gpu/drm/renderD128")
+            link(File(d, "dev/char/226:128"), "../../devices/platform/box-gpu/drm/renderD128")
+            d
+        }.getOrNull()
+    }
 
     /**
      * Small files a desktop needs and the Alpine image lacks. Idempotent and cheap; runs before every start,
@@ -49,6 +78,13 @@ object Guest {
         // Shows up in the application launcher as "Display (Box)".
         put("usr/share/applications/box-display.desktop",
             "[Desktop Entry]\nType=Application\nName=Display (Box)\nComment=Resolution and refresh rate\nExec=/usr/local/bin/box-display\nIcon=preferences-desktop-display\nTerminal=false\nCategories=Settings;\n", true)
+        // The GPU's DRM identity: a Vulkan layer (libboxvk) makes Turnip report the stand-in render node's device number, so Zink, ANGLE and
+        // KWin find the GPU by the same number every program is shown (tools/boxvk). Installed only when the library is in the APK; `touch /root/.box-no-vkdrm` and restart to go back to the per-program workarounds.
+        File(root, "usr/share/vulkan/implicit_layer.d/box_drm.json").let { manifest ->
+            if (File(c.applicationInfo.nativeLibraryDir, "libboxvk.so").exists() && !File(root, "root/.box-no-vkdrm").exists())
+                runCatching { put("usr/share/vulkan/implicit_layer.d/box_drm.json", c.assets.open("box/box_drm.json").bufferedReader().use { it.readText() }, true) }
+            else runCatching { manifest.delete() }
+        }
         runCatching { put("usr/local/bin/box-diag", c.assets.open("box/diag.sh").bufferedReader().use { it.readText() }, true) }
         // Firefox gets Box's stand-in GPU device (libboxgbm), which it needs to share frames with the compositor,
         // and a GL version without the word "Mesa": Firefox's GfxInfo blocklists DMABUF surface export on every
