@@ -321,6 +321,40 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: libboxvk, path: libboxvk.so }
 
+  # glibc guest (Ubuntu 26.04): the same loader runs a glibc system. Each check reports on its own so one failure does not hide the others.
+  boxld-ubuntu:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out/ }
+      - name: Ubuntu 26.04 under boxld
+        run: |
+          R=$(mktemp -d); docker export "$(docker create arm64v8/ubuntu:26.04)" | tar -x -C "$R"
+          cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
+          export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
+          B="$PWD/out/libboxld.so"; fail=0
+          t() { n=$1; shift; echo "== $n"; if out=$(timeout 300 "$@" 2>&1); then echo "$out" | tail -8; echo "ok: $n"; else echo "$out" | tail -25; echo "::warning::FAILED: $n"; fail=1; fi; }
+          t "shell and identity" $B /bin/sh -c 'echo hello; id -u; pwd; ls -l /bin/sh; grep PRETTY /etc/os-release; readlink /proc/self/exe; sh -c "echo nested"'
+          t "glibc loader" $B /bin/sh -c 'ls -l /lib/ld-linux-aarch64.so.1; /lib/ld-linux-aarch64.so.1 --version | head -1; ldd --version | head -1'
+          t "execve /proc/self/exe" $B /bin/sh -c 'exec /proc/self/exe -c "echo reexec ok"'
+          t "dpkg" $B /bin/sh -c 'dpkg --version | head -1; dpkg -l | wc -l; dpkg -s libc6 | grep Version'
+          t "apt update" $B /bin/sh -c 'apt-get update 2>&1 | tail -3'
+          t "apt install (file, strace)" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file strace 2>&1 | tail -4; file /bin/ls'
+          t "threads and spawn" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev >/dev/null 2>&1; cat > /tmp/t.c <<EOT
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <spawn.h>
+          #include <sys/wait.h>
+          extern char **environ;
+          static void *f(void *a) { puts("thread ok"); return a; }
+          int main(void) { pthread_t t; pthread_create(&t, 0, f, 0); pthread_join(t, 0); pid_t p; char *av[] = {"/bin/echo", "spawn ok", 0}; posix_spawn(&p, "/bin/echo", 0, 0, av, environ); int st; waitpid(p, &st, 0); return st; }
+          EOT
+          gcc -O2 /tmp/t.c -o /tmp/t && /tmp/t'
+          t "file capabilities" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcap2-bin >/dev/null 2>&1; touch /tmp/c; setcap cap_net_bind_service+ep /tmp/c; echo "setcap exit $?"'
+          exit $fail
+
   build:
     needs: [native, wayland-test, boxd]
     runs-on: ubuntu-latest
