@@ -331,6 +331,7 @@ jobs:
         with: { name: native-aarch64, path: out/ }
       - name: Ubuntu 26.04 under boxld
         run: |
+          chmod 755 out/libboxld.so
           R=$(mktemp -d); docker export "$(docker create arm64v8/ubuntu:26.04)" | tar -x -C "$R"
           cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
           export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
