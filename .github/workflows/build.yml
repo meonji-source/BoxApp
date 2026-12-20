@@ -341,7 +341,8 @@ jobs:
           t "glibc loader" $B /bin/sh -c 'ls -l /lib/ld-linux-aarch64.so.1; /lib/ld-linux-aarch64.so.1 --version | head -1; ldd --version | head -1'
           t "execve /proc/self/exe" $B /bin/sh -c 'exec /proc/self/exe -c "echo reexec ok"'
           t "dpkg" $B /bin/sh -c 'dpkg --version | head -1; dpkg -l | wc -l; dpkg -s libc6 | grep Version'
-          t "apt update" $B /bin/sh -c 'apt-get update 2>&1 | tail -3'
+          t "apt update (default sandbox)" $B /bin/sh -c 'apt-get update -o Debug::Acquire::http=true 2>&1 | tail -25; test -s /var/lib/apt/lists/*Packages* '
+          t "apt update (no sandbox)" $B /bin/sh -c 'echo "APT::Sandbox::User \"root\";" > /etc/apt/apt.conf.d/99box; apt-get update 2>&1 | tail -8; ls /var/lib/apt/lists | head -3; test -n "$(ls /var/lib/apt/lists | grep Packages)"'
           t "apt install (file, strace)" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file strace 2>&1 | tail -4; file /bin/ls'
           t "threads and spawn" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev >/dev/null 2>&1; cat > /tmp/t.c <<EOT
           #include <pthread.h>
