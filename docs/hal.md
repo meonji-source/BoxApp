@@ -47,3 +47,14 @@ CI runs the real loop on the headless adapter (`cargo run --example replay`) wit
 
 `app/src/main/java/dev/box/NativeBridge.kt` holds every JNI native for the compositor; the Rust symbols are `Java_dev_box_NativeBridge_*`.
 Add a native in both places and in the `JNI exports` check in `.github/workflows/build.yml`.
+
+## One GPU identity (the Vulkan layer)
+
+Turnip on KGSL has no DRM device, so Vulkan reports no render-node number and Zink/ANGLE/KWin cannot match the GPU to the node they were given.
+`tools/boxvk` is an implicit Vulkan layer (`VK_LAYER_BOX_drm`, installed by the app as `/usr/share/vulkan/implicit_layer.d/box_drm.json` +
+`/nb/libboxvk.so`) that adds `VK_EXT_physical_device_drm` with render node 226:128, the same number boxld shows for the stand-in node. With it,
+every program gets the same answers (table cells marked `auto`), no fake `drmGetDevice2` device, and boxld puts `libboxgbm.so` in every program's
+`LD_PRELOAD` (`inject` cell).
+
+Roll back: `touch /root/.box-no-vkdrm` and restart the session (the layer is not installed, `auto` falls back to the old per-program answers), or
+`BOX_NO_VKDRM=1` for one program, or `echo '*.inject=off' > /etc/box-hal` to stop the preload injection.

@@ -79,9 +79,9 @@ object Guest {
         put("usr/share/applications/box-display.desktop",
             "[Desktop Entry]\nType=Application\nName=Display (Box)\nComment=Resolution and refresh rate\nExec=/usr/local/bin/box-display\nIcon=preferences-desktop-display\nTerminal=false\nCategories=Settings;\n", true)
         // The GPU's DRM identity: a Vulkan layer (libboxvk) makes Turnip report the stand-in render node's device number, so Zink, ANGLE and
-        // KWin find the GPU by the same number every program is shown (tools/boxvk). Installed only when the library is in the APK.
+        // KWin find the GPU by the same number every program is shown (tools/boxvk). Installed only when the library is in the APK; `touch /root/.box-no-vkdrm` and restart to go back to the per-program workarounds.
         File(root, "usr/share/vulkan/implicit_layer.d/box_drm.json").let { manifest ->
-            if (File(c.applicationInfo.nativeLibraryDir, "libboxvk.so").exists())
+            if (File(c.applicationInfo.nativeLibraryDir, "libboxvk.so").exists() && !File(root, "root/.box-no-vkdrm").exists())
                 runCatching { put("usr/share/vulkan/implicit_layer.d/box_drm.json", c.assets.open("box/box_drm.json").bufferedReader().use { it.readText() }, true) }
             else runCatching { manifest.delete() }
         }
