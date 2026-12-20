@@ -78,6 +78,13 @@ object Guest {
         // Shows up in the application launcher as "Display (Box)".
         put("usr/share/applications/box-display.desktop",
             "[Desktop Entry]\nType=Application\nName=Display (Box)\nComment=Resolution and refresh rate\nExec=/usr/local/bin/box-display\nIcon=preferences-desktop-display\nTerminal=false\nCategories=Settings;\n", true)
+        // The GPU's DRM identity: a Vulkan layer (libboxvk) makes Turnip report the stand-in render node's device number, so Zink, ANGLE and
+        // KWin find the GPU by the same number every program is shown (tools/boxvk). Installed only when the library is in the APK.
+        File(root, "usr/share/vulkan/implicit_layer.d/box_drm.json").let { manifest ->
+            if (File(c.applicationInfo.nativeLibraryDir, "libboxvk.so").exists())
+                runCatching { put("usr/share/vulkan/implicit_layer.d/box_drm.json", c.assets.open("box/box_drm.json").bufferedReader().use { it.readText() }, true) }
+            else runCatching { manifest.delete() }
+        }
         runCatching { put("usr/local/bin/box-diag", c.assets.open("box/diag.sh").bufferedReader().use { it.readText() }, true) }
         // Firefox gets Box's stand-in GPU device (libboxgbm), which it needs to share frames with the compositor,
         // and a GL version without the word "Mesa": Firefox's GfxInfo blocklists DMABUF surface export on every

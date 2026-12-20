@@ -263,9 +263,16 @@ static const char *hal_override(void) {
     return file[0] ? file : 0;
 }
 /* The HAL table answer for this process (tools/hal/box_hal.h), logged once. */
+/* The GPU has its DRM identity when the Vulkan layer is installed (the "auto" note in box_hal.h). */
+static int layer_present(void) {
+    static int known = -1;
+    if (known < 0) known = !getenv("BOX_NO_VKDRM") && access("/usr/share/vulkan/implicit_layer.d/box_drm.json", R_OK) == 0;
+    return known;
+}
 static const char *ask(int q) {
-    static char buf[4][24];
+    static char buf[HAL_NQ][24];
     const char *how, *r = hal_ask(consumer(), q, hal_override(), buf[q], sizeof buf[q], &how);
+    if (q == HAL_Q_FAKE_DEV && hal_streq(r, "auto")) { r = layer_present() ? "none" : "zink"; how = layer_present() ? "table: auto, Vulkan layer present" : "table: auto, no Vulkan layer"; }
     hal_log(hal_cname[consumer()], hal_qname[q], r, how);
     return r;
 }

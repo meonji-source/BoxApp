@@ -560,15 +560,47 @@ static void hal_load(char **envp) {
     hal_file[n] = 0;
     if (n) hal_env = hal_file;
 }
-static void hal_decide(const char *path, char **envp) {
+static long open_prog(const char *path);
+/* The GPU has its DRM identity when the Vulkan layer is installed (see the "auto" note in box_hal.h). */
+static int hal_layer(char **envp) {
+    for (char **v = envp; v && *v; v++) if (sncmp(*v, "BOX_NO_VKDRM=", 13) == 0) return 0;
+    if (!ROOTLEN) return 0;
+    char path[440]; scpy(path, ROOT, sizeof path); scpy(path + slen(path), "/usr/share/vulkan/implicit_layer.d/box_drm.json", 60);
+    long fd = s3(N_openat, -100, (long)path, 0);
+    if (fd < 0) return 0;
+    s1(N_close, fd);
+    return 1;
+}
+static char hal_pre[1100]; static char *hal_envbuf[4200];
+/* HAL_Q_INJECT: every program gets /nb/libboxgbm.so in LD_PRELOAD (the shim that gives clients the stand-in GPU's buffers), whatever started it. */
+static char **hal_inject(char **envp) {
+    long f = open_prog("/nb/libboxgbm.so");
+    if (f < 0) return envp;
+    s1(N_close, f);
+    int k = 0, have = -1;
+    for (char **v = envp; v && *v && k < 4190; v++, k++) { hal_envbuf[k] = *v; if (sncmp(*v, "LD_PRELOAD=", 11) == 0) have = k; }
+    if (have >= 0) { for (char *q = hal_envbuf[have] + 11; *q; q++) if (sncmp(q, "libboxgbm.so", 12) == 0) return envp; }
+    const char *old = have >= 0 ? hal_envbuf[have] + 11 : "";
+    if (slen(old) > 900) return envp;
+    memcpy(hal_pre, "LD_PRELOAD=/nb/libboxgbm.so", 27);
+    if (*old) { hal_pre[27] = ' '; scpy(hal_pre + 28, old, 900); }
+    else hal_pre[27] = 0;
+    if (have >= 0) hal_envbuf[have] = hal_pre; else hal_envbuf[k++] = hal_pre;
+    hal_envbuf[k] = 0;
+    return hal_envbuf;
+}
+static char **hal_decide(const char *path, char **envp) {
     hal_load(envp);
     hal_cons = hal_consumer_of(path);
     hal_logged = 0;
     hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
+    if (hal_streq(hal_answer, "auto")) hal_answer = hal_layer(envp) ? "226:128" : "0:0";
     drm_rdev0 = hal_streq(hal_answer, "0:0");
     { char b[24]; const char *h; drm_path0 = hal_streq(hal_ask(hal_cons, HAL_Q_PATH_RDEV, hal_env, b, sizeof b, &h), "0:0"); }
     char pb[24]; const char *ph;
     if (hal_streq(hal_ask(hal_cons, HAL_Q_PRELOAD, hal_env, pb, sizeof pb, &ph), "none")) hal_unpreload(envp);
+    else if (hal_streq(hal_ask(hal_cons, HAL_Q_INJECT, hal_env, pb, sizeof pb, &ph), "on")) envp = hal_inject(envp);
+    return envp;
 }
 static char *hal_pad(char *p, const char *s, unsigned w) { unsigned n = 0; while (*s) { *p++ = *s++; n++; } while (n++ < w) *p++ = ' '; return p; }
 static void hal_fd_rdev(void) {                                       /* same line format as hal_log() in box_hal.h */
@@ -1535,7 +1567,7 @@ static void __attribute__((noreturn)) run(const char *path, char **argv, char **
     int hops = 0;
     long fd;
     for (;;) {
-        hal_decide(path, envp);
+        envp = hal_decide(path, envp);
         fd = open_prog(path);
         if (fd < 0) die("boxld: cannot open program", 127);
         long n = s4(N_pread64, fd, (long)line, sizeof line - 1, 0);

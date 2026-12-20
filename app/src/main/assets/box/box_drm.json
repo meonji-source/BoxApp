@@ -1,0 +1,12 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_BOX_drm",
+    "type": "GLOBAL",
+    "library_path": "/nb/libboxvk.so",
+    "api_version": "1.3.0",
+    "implementation_version": "1",
+    "description": "Box: the GPU reports the stand-in render node's DRM device number (VK_EXT_physical_device_drm)",
+    "disable_environment": { "BOX_NO_VKDRM": "1" }
+  }
+}
