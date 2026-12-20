@@ -594,7 +594,7 @@ static char **hal_decide(const char *path, char **envp) {
     hal_cons = hal_consumer_of(path);
     hal_logged = 0;
     hal_answer = hal_ask(hal_cons, HAL_Q_FD_RDEV, hal_env, hal_rdev, sizeof hal_rdev, &hal_how);
-    if (hal_streq(hal_answer, "auto")) hal_answer = hal_layer(envp) ? "226:128" : "0:0";
+    { static char pk[24]; hal_answer = hal_pick(hal_answer, hal_layer(envp), pk, sizeof pk); }
     drm_rdev0 = hal_streq(hal_answer, "0:0");
     { char b[24]; const char *h; drm_path0 = hal_streq(hal_ask(hal_cons, HAL_Q_PATH_RDEV, hal_env, b, sizeof b, &h), "0:0"); }
     char pb[24]; const char *ph;

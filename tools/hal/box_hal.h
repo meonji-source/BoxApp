@@ -22,9 +22,9 @@
 /* Who is asking: by executable name. */
 enum { HAL_C_DEFAULT, HAL_C_KWIN, HAL_C_CHROMIUM, HAL_NC };
 /* What they ask.
- * "auto" in a cell means: the GPU has its DRM identity (the Vulkan layer VK_LAYER_BOX_drm is installed, so Zink can find Turnip by the node's number)
- * and every program is given the same answer, 226:128, with no fake device; without the layer the old per-program answers apply. The layer is present
- * when /usr/share/vulkan/implicit_layer.d/box_drm.json exists (the app writes it only when libboxvk.so is in the APK) and BOX_NO_VKDRM is unset. */
+ * A value "A|B" means: A when the GPU has its DRM identity, B when it does not. The identity is there when the Vulkan layer VK_LAYER_BOX_drm is
+ * installed (Zink can then find Turnip by the node's number), which is when /usr/share/vulkan/implicit_layer.d/box_drm.json exists (the app writes
+ * it only when libboxvk.so is in the APK) and BOX_NO_VKDRM is unset. B is the older per-program workaround. */
 enum {
     HAL_Q_FD_RDEV,     /* st_rdev of the stand-in render node as seen through an open fd:  226:128 | 0:0 */
     HAL_Q_FAKE_DEV,    /* drmGetDevice2 on the stand-in fd:  zink = fake device for Zink callers only | none = real libdrm answer | all */
@@ -43,16 +43,29 @@ static const char *const hal_qname[HAL_NQ] = { "fd_rdev", "fake_dev", "egl_ext",
  *  chromium.fd_rdev=0:0   ANGLE reads the device number through the fd; 226:128 makes it take a DRM path the stand-in cannot serve.
  *  chromium.fake_dev=none Chromium's libdrm callers must not get the fake device (it would reach ANGLE's EGL); with the layer nobody gets one.
  *  chromium.interpose=off Chromium is not meant to see boxgbm's replacement functions at all.
- *  chromium.fd_rdev=auto  226:128 like everyone once the layer is there; 0:0 (the old workaround) without it.
- *  default/kwin.fake_dev=auto  none once the layer is there; the fake Zink device without it.
+ *  chromium.fd_rdev=226:128|0:0   226:128 like everyone once the layer is there; 0:0 (the old workaround) without it.
+ *  kwin.fd_rdev=0:0|226:128       with the layer KWin sees 0:0 through the fd and Chromium then composes on the GPU (measured: with 226:128 for
+ *                                 KWin too, Chromium falls back to software compositing); everything else keeps 226:128.
+ *  default/kwin.fake_dev=none|zink  no fake device once the layer is there; the fake Zink device without it.
  *  kwin.egl_ext=drm       KWin checks the extension string before asking for the render node. */
 static const char *const hal_table[HAL_NC][HAL_NQ] = {
     /*              fd_rdev    fake_dev  egl_ext  node_stat interpose preload path_rdev inject */
-    /* default  */ { "226:128", "auto",   "real",  "file",   "on",     "full",  "226:128", "on" },
-    /* kwin     */ { "226:128", "auto",   "drm",   "file",   "on",     "full",  "226:128", "on" },
-    /* chromium */ { "auto",    "none",   "real",  "file",   "off",    "full",  "226:128", "on" },
+    /* default  */ { "226:128", "none|zink", "real", "file", "on",   "full",  "226:128", "on" },
+    /* kwin     */ { "0:0|226:128", "none|zink", "drm", "file", "on", "full",  "226:128", "on" },
+    /* chromium */ { "226:128|0:0", "none", "real", "file", "off",    "full",  "226:128", "on" },
 };
 
+/* Resolves "A|B" (see above): A with the identity layer, B without; a value without | is the same either way. buf holds the result. */
+static const char *hal_pick(const char *v, int layer, char *buf, unsigned cap) {
+    const char *bar = v; while (*bar && *bar != '|') bar++;
+    if (!*bar) return v;
+    const char *from = layer ? v : bar + 1, *to = layer ? bar : bar + 1; unsigned n = 0;
+    if (!layer) while (to[n]) n++; else n = (unsigned)(bar - v);
+    if (n + 1 > cap) n = cap - 1;
+    for (unsigned i = 0; i < n; i++) buf[i] = from[i];
+    buf[n] = 0;
+    return buf;
+}
 static int hal_streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static int hal_prefix(const char *s, const char *p) { while (*p) { if (*s++ != *p++) return 0; } return 1; }
 

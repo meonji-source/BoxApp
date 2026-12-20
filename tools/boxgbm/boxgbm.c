@@ -272,7 +272,7 @@ static int layer_present(void) {
 static const char *ask(int q) {
     static char buf[HAL_NQ][24];
     const char *how, *r = hal_ask(consumer(), q, hal_override(), buf[q], sizeof buf[q], &how);
-    if (q == HAL_Q_FAKE_DEV && hal_streq(r, "auto")) { r = layer_present() ? "none" : "zink"; how = layer_present() ? "table: auto, Vulkan layer present" : "table: auto, no Vulkan layer"; }
+    { static char pk[HAL_NQ][24]; const char *picked = hal_pick(r, layer_present(), pk[q], sizeof pk[q]); if (picked != r) { r = picked; how = layer_present() ? "table, Vulkan layer present" : "table, no Vulkan layer"; } }
     hal_log(hal_cname[consumer()], hal_qname[q], r, how);
     return r;
 }

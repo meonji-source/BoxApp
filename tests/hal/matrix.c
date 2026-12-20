@@ -8,9 +8,9 @@
 #include "../../tools/hal/box_hal.h"
 
 static void cell(int c, int q, const char *ovr) {
-    char buf[24]; const char *how;
+    char buf[24], with[24], without[24]; const char *how;
     const char *r = hal_ask(c, q, ovr, buf, sizeof buf, &how);
-    printf("%-8s %-10s = %-8s [%s]%s%s\n", hal_cname[c], hal_qname[q], r, how, ovr ? "  BOX_HAL=" : "", ovr ? ovr : "");
+    printf("%-8s %-10s = layer:%-8s no-layer:%-8s [%s]%s%s\n", hal_cname[c], hal_qname[q], hal_pick(r, 1, with, sizeof with), hal_pick(r, 0, without, sizeof without), how, ovr ? "  BOX_HAL=" : "", ovr ? ovr : "");
 }
 int main(void) {
     for (int c = 0; c < HAL_NC; c++) for (int q = 0; q < HAL_NQ; q++) cell(c, q, 0);

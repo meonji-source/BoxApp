@@ -1,34 +1,34 @@
-default  fd_rdev    = 226:128  [table]
-default  fake_dev   = auto     [table]
-default  egl_ext    = real     [table]
-default  node_stat  = file     [table]
-default  interpose  = on       [table]
-default  preload    = full     [table]
-default  path_rdev  = 226:128  [table]
-default  inject     = on       [table]
-kwin     fd_rdev    = 226:128  [table]
-kwin     fake_dev   = auto     [table]
-kwin     egl_ext    = drm      [table]
-kwin     node_stat  = file     [table]
-kwin     interpose  = on       [table]
-kwin     preload    = full     [table]
-kwin     path_rdev  = 226:128  [table]
-kwin     inject     = on       [table]
-chromium fd_rdev    = auto     [table]
-chromium fake_dev   = none     [table]
-chromium egl_ext    = real     [table]
-chromium node_stat  = file     [table]
-chromium interpose  = off      [table]
-chromium preload    = full     [table]
-chromium path_rdev  = 226:128  [table]
-chromium inject     = on       [table]
+default  fd_rdev    = layer:226:128  no-layer:226:128  [table]
+default  fake_dev   = layer:none     no-layer:zink     [table]
+default  egl_ext    = layer:real     no-layer:real     [table]
+default  node_stat  = layer:file     no-layer:file     [table]
+default  interpose  = layer:on       no-layer:on       [table]
+default  preload    = layer:full     no-layer:full     [table]
+default  path_rdev  = layer:226:128  no-layer:226:128  [table]
+default  inject     = layer:on       no-layer:on       [table]
+kwin     fd_rdev    = layer:0:0      no-layer:226:128  [table]
+kwin     fake_dev   = layer:none     no-layer:zink     [table]
+kwin     egl_ext    = layer:drm      no-layer:drm      [table]
+kwin     node_stat  = layer:file     no-layer:file     [table]
+kwin     interpose  = layer:on       no-layer:on       [table]
+kwin     preload    = layer:full     no-layer:full     [table]
+kwin     path_rdev  = layer:226:128  no-layer:226:128  [table]
+kwin     inject     = layer:on       no-layer:on       [table]
+chromium fd_rdev    = layer:226:128  no-layer:0:0      [table]
+chromium fake_dev   = layer:none     no-layer:none     [table]
+chromium egl_ext    = layer:real     no-layer:real     [table]
+chromium node_stat  = layer:file     no-layer:file     [table]
+chromium interpose  = layer:off      no-layer:off      [table]
+chromium preload    = layer:full     no-layer:full     [table]
+chromium path_rdev  = layer:226:128  no-layer:226:128  [table]
+chromium inject     = layer:on       no-layer:on       [table]
 -- overrides
-chromium fd_rdev    = 226:128  [BOX_HAL override]  BOX_HAL=chromium.fd_rdev=226:128
-kwin     fd_rdev    = 226:128  [table]  BOX_HAL=chromium.fd_rdev=226:128
-kwin     egl_ext    = real     [BOX_HAL override]  BOX_HAL=*.egl_ext=real
-default  fake_dev   = all      [BOX_HAL override]  BOX_HAL=kwin.egl_ext=real,*.fake_dev=all
-chromium node_stat  = file     [BOX_HAL override]  BOX_HAL=chromium.node_stat=real,chromium.node_stat=file
-default  fd_rdev    = 226:128  [table]  BOX_HAL=junk,=,x.=,.y=1
+chromium fd_rdev    = layer:226:128  no-layer:226:128  [BOX_HAL override]  BOX_HAL=chromium.fd_rdev=226:128
+kwin     fd_rdev    = layer:0:0      no-layer:226:128  [table]  BOX_HAL=chromium.fd_rdev=226:128
+kwin     egl_ext    = layer:real     no-layer:real     [BOX_HAL override]  BOX_HAL=*.egl_ext=real
+default  fake_dev   = layer:all      no-layer:all      [BOX_HAL override]  BOX_HAL=kwin.egl_ext=real,*.fake_dev=all
+chromium node_stat  = layer:file     no-layer:file     [BOX_HAL override]  BOX_HAL=chromium.node_stat=real,chromium.node_stat=file
+default  fd_rdev    = layer:226:128  no-layer:226:128  [table]  BOX_HAL=junk,=,x.=,.y=1
 -- consumers by program path
 /usr/bin/chromium            -> chromium
 /usr/lib/chromium/chrome     -> chromium

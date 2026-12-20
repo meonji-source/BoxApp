@@ -12,5 +12,5 @@ for mode in hosted freestanding; do
 done
 cmp -s /tmp/hal-got-hosted.txt /tmp/hal-got-freestanding.txt || { echo "FAIL: hosted and freestanding builds answer differently"; diff /tmp/hal-got-hosted.txt /tmp/hal-got-freestanding.txt; exit 1; }
 if [ "${1:-}" = --update ]; then cp /tmp/hal-got-hosted.txt expected.txt; echo "expected.txt updated"; exit 0; fi
-if diff -u expected.txt /tmp/hal-got-hosted.txt > /tmp/hal-diff.txt; then echo "HAL matrix ok ($(grep -c ' = ' expected.txt) cells)"; else
+if diff -u expected.txt /tmp/hal-got-hosted.txt > /tmp/hal-diff.txt; then echo "HAL matrix ok ($(grep -c ' = layer' expected.txt) cells)"; else
   echo "FAIL: these cells changed (- expected, + got):"; grep '^[-+][a-z*]' /tmp/hal-diff.txt; exit 1; fi
