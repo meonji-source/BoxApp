@@ -64,7 +64,7 @@ enum {
     N_setgroups = 159, N_munmap = 215, N_execve = 221, N_mmap = 222, N_mprotect = 226, N_renameat2 = 276, N_execveat = 281,
     N_statx = 291, N_openat2 = 437, N_faccessat2 = 439, N_fchmodat2 = 452,
     N_ioctl = 29, N_ftruncate = 46, N_memfd_create = 279, N_setxattr = 5, N_lsetxattr = 6, N_fsetxattr = 7, N_getxattr = 8, N_lgetxattr = 9, N_listxattr = 11, N_llistxattr = 12,
-    N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242
+    N_removexattr = 14, N_lremovexattr = 15, N_accept = 202, N_accept4 = 242, N_clone3 = 435
 };
 
 /* ---- raw system calls. Every call goes through box_tramp so it is allowed whatever the filter says. ---- */
@@ -1338,6 +1338,9 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
      * so the plain call never occurs there. musl calls it directly, so every server in the guest (Xwayland: "SocketUNIXAccept: accept() failed",
      * X11 clients then hung forever, ksmserver among them) got SIGSYS and, from here, ENOSYS. accept4 with no flags is the same call. */
     case N_accept: return s4(N_accept4, a[0], a[1], a[2], 0);
+    /* glibc's posix_spawn asks clone3 for CLONE_CLEAR_SIGHAND, which would drop our SIGSYS handler in the child before it runs its first
+     * (trapped) call: the child dies with SIGSYS. ENOSYS sends glibc to the plain clone it falls back to, which keeps the handler (pthread_create too). */
+    case N_clone3: return -ENOSYS;
     case N_getuid: return cr_u[0];
     case N_geteuid: return cr_u[1];
     case N_getgid: return cr_g[0];
@@ -1477,7 +1480,8 @@ static void install(void) {
         N_faccessat, N_chdir, N_fchmodat, N_fchownat, N_fchown, N_openat, N_openat2, N_readlinkat, N_newfstatat, N_fstat, N_utimensat,
         N_setregid, N_setgid, N_setreuid, N_setuid, N_setresuid, N_getresuid, N_setresgid, N_getresgid, N_getuid, N_geteuid,
         N_getgid, N_getegid, N_getsockopt, N_setgroups, N_execve, N_renameat2, N_execveat, N_statx, N_faccessat2, N_fchmodat2,
-        N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr };
+        N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr,
+        N_clone3 };
     enum { NN = sizeof nrs / sizeof nrs[0] };
     static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
     int NC = 1;
