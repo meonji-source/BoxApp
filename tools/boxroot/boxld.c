@@ -106,6 +106,8 @@ static char LD[400]; static char BINDS[1200];
 static char EXE[600];                       /* guest path of the running program, for /proc/self/exe */
 static int rootfd = -1;
 static u32 myuid;
+/* Credentials the guest believes it has: root until it drops them (apt's http method does, to _apt, then checks with getresuid/getresgid and that setuid(0) now fails). Shared by fork, kept across exec, as in the kernel. */
+static u32 cr_u[3], cr_g[3];
 static struct { char g[100]; unsigned gl; char h[400]; unsigned hl; } binds[16];
 static int nbinds;
 static int trace_all;
@@ -303,6 +305,23 @@ static long parent_of(struct pp *o, int dfd, const char *p) {
 static void pp_done(struct pp *o) { if (o->own) s1(N_close, o->fd); }
 
 /* ---- fake root ---- */
+static int cr_has(const u32 *c, u32 v) { return v == c[0] || v == c[1] || v == c[2]; }
+/* setres[ug]id(r, e, s), -1 = keep. Root may set anything; others only values they already hold. */
+static long cr_setres(u32 *c, u32 r, u32 e, u32 s) {
+    const u32 K = 0xffffffffU;
+    if (cr_u[1] != 0) {
+        if ((r != K && !cr_has(c, r)) || (e != K && !cr_has(c, e)) || (s != K && !cr_has(c, s))) return -1;
+    }
+    if (r != K) c[0] = r;
+    if (e != K) c[1] = e;
+    if (s != K) c[2] = s;
+    return 0;
+}
+static long cr_set1(u32 *c, u32 v) {                              /* setuid/setgid */
+    if (cr_u[1] == 0) { c[0] = c[1] = c[2] = v; return 0; }
+    if (!cr_has(c, v)) return -1;
+    c[1] = v; return 0;
+}
 static void fix_stat(long r, void *st) { if (r == 0 && st) { u32 *u = (u32 *)((char *)st + 24); if (u[0] == myuid) u[0] = 0; if (u[1] == myuid) u[1] = 0; } }
 static void fix_statx(long r, void *st) { if (r == 0 && st) { u32 *u = (u32 *)((char *)st + 20); if (u[0] == myuid) u[0] = 0; if (u[1] == myuid) u[1] = 0; } }
 
@@ -1319,7 +1338,10 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
      * so the plain call never occurs there. musl calls it directly, so every server in the guest (Xwayland: "SocketUNIXAccept: accept() failed",
      * X11 clients then hung forever, ksmserver among them) got SIGSYS and, from here, ENOSYS. accept4 with no flags is the same call. */
     case N_accept: return s4(N_accept4, a[0], a[1], a[2], 0);
-    case N_getuid: case N_geteuid: case N_getgid: case N_getegid: return 0;
+    case N_getuid: return cr_u[0];
+    case N_geteuid: return cr_u[1];
+    case N_getgid: return cr_g[0];
+    case N_getegid: return cr_g[1];
     case N_getsockopt: {                                             /* SO_PEERCRED: the peer is root too (plymouthd turns every non-root client away) */
         long r = s5(nr, a[0], a[1], a[2], a[3], a[4]);
         if (r == 0 && a[1] == 1 && a[2] == 17 && a[3] && a[4] && *(u32 *)a[4] >= 12) {
@@ -1327,8 +1349,15 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         }
         return r;
     }
-    case N_getresuid: case N_getresgid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = 0; return 0;
-    case N_setuid: case N_setgid: case N_setreuid: case N_setregid: case N_setresuid: case N_setresgid: case N_setgroups: return 0;
+    case N_getresuid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = cr_u[i]; return 0;
+    case N_getresgid: for (int i = 0; i < 3; i++) *(u32 *)a[i] = cr_g[i]; return 0;
+    case N_setuid: return cr_set1(cr_u, (u32)a[0]) ? -EPERM : 0;
+    case N_setgid: return cr_set1(cr_g, (u32)a[0]) ? -EPERM : 0;
+    case N_setresuid: return cr_setres(cr_u, (u32)a[0], (u32)a[1], (u32)a[2]) ? -EPERM : 0;
+    case N_setresgid: return cr_setres(cr_g, (u32)a[0], (u32)a[1], (u32)a[2]) ? -EPERM : 0;
+    case N_setreuid: return cr_setres(cr_u, (u32)a[0], (u32)a[1], 0xffffffffU) ? -EPERM : 0;
+    case N_setregid: return cr_setres(cr_g, (u32)a[0], (u32)a[1], 0xffffffffU) ? -EPERM : 0;
+    case N_setgroups: return cr_u[1] == 0 ? 0 : -EPERM;
     }
     return -ENOSYS;
 }
