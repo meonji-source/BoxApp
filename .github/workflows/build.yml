@@ -342,7 +342,7 @@ jobs:
           t "execve /proc/self/exe" $B /bin/sh -c 'exec /proc/self/exe -c "echo reexec ok"'
           t "dpkg" $B /bin/sh -c 'dpkg --version | head -1; dpkg -l | wc -l; dpkg -s libc6 | grep Version'
           t "apt update (default sandbox)" $B /bin/sh -c 'apt-get update >/tmp/u 2>&1; rc=$?; tail -6 /tmp/u; exit $rc'
-          t "post-invoke command" $B /bin/sh -c 'sh -c "rm -f /var/cache/apt/*.bin || true"; echo "sh rc=$?"; rm --version | head -1; rm -f /nonexistent; echo "rm rc=$?"; true || true; echo "true rc=$?"'
+          t "post-invoke trace" $B /bin/sh -c 'BOX_TRACE=/tmp/tr apt-get update -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/dev/null >/tmp/u 2>&1; rc=$?; tail -3 /tmp/u; echo "rc=$rc"; grep -v "^$" /tmp/tr | tail -30; exit $rc'
           t "apt install (file, strace)" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file strace 2>&1 | tail -4; file /bin/ls'
           t "threads and spawn" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev >/dev/null 2>&1; cat > /tmp/t.c <<EOT
           #include <pthread.h>
@@ -354,7 +354,7 @@ jobs:
           int main(void) { pthread_t t; pthread_create(&t, 0, f, 0); pthread_join(t, 0); pid_t p; char *av[] = {"/bin/echo", "spawn ok", 0}; posix_spawn(&p, "/bin/echo", 0, 0, av, environ); int st; waitpid(p, &st, 0); return st; }
           EOT
           gcc -O2 /tmp/t.c -o /tmp/t && /tmp/t'
-          t "cc1 trace" $B /bin/sh -c 'echo "int main(void){return 0;}" > /tmp/a.c; C=$(ls /usr/libexec/gcc/aarch64-linux-gnu/*/cc1); BOX_TRACE=/tmp/tr BOX_TRACE_ALL=1 $C -quiet /tmp/a.c -o /tmp/a.s; rc=$?; echo "cc1 rc=$rc"; tail -25 /tmp/tr; exit $rc'
+          t "gcc trace" $B /bin/sh -c 'echo "int main(void){return 0;}" > /tmp/a.c; BOX_TRACE=/tmp/tr gcc -c /tmp/a.c -o /tmp/a.o; rc=$?; echo "gcc rc=$rc"; tail -30 /tmp/tr; gcc -### -c /tmp/a.c -o /tmp/a.o 2>&1 | tail -3; exit $rc'
           t "file capabilities" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcap2-bin >/dev/null 2>&1; touch /tmp/c; setcap cap_net_bind_service+ep /tmp/c; echo "setcap exit $?"'
           exit $fail
 
