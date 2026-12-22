@@ -353,6 +353,11 @@ jobs:
           int main(void) { pthread_t t; pthread_create(&t, 0, f, 0); pthread_join(t, 0); pid_t p; char *av[] = {"/bin/echo", "spawn ok", 0}; posix_spawn(&p, "/bin/echo", 0, 0, av, environ); int st; waitpid(p, &st, 0); return st; }
           EOT
           gcc -O2 /tmp/t.c -o /tmp/t && /tmp/t'
+          gcc -O1 -o "$R/tmp/spawn" tests/boxld/spawn.c
+          t "spawn variants" $B /tmp/spawn || true
+          rm -f "$R/tmp/tr"
+          t "gcc trace all" env BOX_TRACE="$R/tmp/tr" BOX_TRACE_ALL=1 $B /bin/sh -c 'echo "int main(void){return 0;}" > /tmp/a.c; gcc -c /tmp/a.c -o /tmp/a.o' || true
+          echo "-- last calls"; tail -40 "$R/tmp/tr"
           rm -f "$R/tmp/tr"
           t "post-invoke trace" env BOX_TRACE="$R/tmp/tr" $B /bin/sh -c 'apt-get update >/tmp/u 2>&1; rc=$?; tail -3 /tmp/u; exit $rc' || true
           echo "-- trace tail"; grep -a "" "$R/tmp/tr" | tail -25
