@@ -105,6 +105,7 @@ static char ROOTCAN[400]; static unsigned long ROOTCANLEN;
 static char LD[400]; static char BINDS[1200];
 static char EXE[600];                       /* guest path of the running program, for /proc/self/exe */
 static int rootfd = -1;
+static int g_glibc;                                              /* the guest is a glibc system: /nb/lib<name>.so is then the glibc build, lib<name>_g.so */
 static u32 myuid;
 /* Credentials the guest believes it has: root until it drops them (apt's http method does, to _apt, then checks with getresuid/getresgid and that setuid(0) now fails). Shared by fork, kept across exec, as in the kernel. */
 static u32 cr_u[3], cr_g[3];
@@ -137,6 +138,8 @@ static void open_root(void) {
     long hi = s3(N_fcntl, fd, 1030 /* F_DUPFD_CLOEXEC */, 900);
     if (hi >= 0) { s1(N_close, fd); fd = hi; }
     rootfd = (int)fd;
+    g_glibc = s3(N_faccessat, rootfd, (long)"usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", 0) == 0
+           || s3(N_faccessat, rootfd, (long)"lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", 0) == 0;
 }
 
 struct open_how { u64 flags, mode, resolve; };
@@ -214,7 +217,7 @@ static int guest_abs(char *out, unsigned long cap, int dfd, const char *p) {
 /* What a guest path means to the kernel. kind 0: use (dfd,path) as given (host path or relative); kind 1: inside the root.
  * Relative paths are first made absolute in the guest namespace (see guest_abs), so ".." cannot leave the root no matter
  * which descriptor or cwd it is evaluated against. */
-struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; };
+struct tp { int kind; int dfd; const char *path; char gbuf[512]; char buf[512]; char nbuf[48]; };
 static int drm_overlay(struct tp *t, const char *p);
 static int fb_overlay(struct tp *t, const char *p);
 /* ---- device modules (HAL) ----
@@ -247,6 +250,17 @@ static void classify(struct tp *t, int dfd, const char *p) {
         p = t->gbuf;
     }
     for (int i = 0; i < hal_ndev; i++) if (hal_dev[i].overlay(t, p)) return;
+    if (g_glibc && sncmp(p, "/nb/libbox", 10) == 0) {              /* the musl builds cannot load into a glibc program: hand out the _g builds under the same names */
+        static const char *const nm[] = { "gbm", "fs", "alsa", "vk" };
+        for (int i = 0; i < 4; i++) {
+            unsigned long l = slen(nm[i]);
+            if (sncmp(p + 10, nm[i], l) == 0 && seq(p + 10 + l, ".so")) {
+                char *w = t->nbuf;
+                unsigned long k = 10 + l; memcpy(w, p, k); memcpy(w + k, "_g.so", 6);
+                p = w; break;
+            }
+        }
+    }
     int best = -1; unsigned bl = 0;
     for (int i = 0; i < nbinds; i++) {
         unsigned gl = binds[i].gl;

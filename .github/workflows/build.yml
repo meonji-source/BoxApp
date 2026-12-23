@@ -376,6 +376,8 @@ jobs:
           rm -f "$R/tmp/tr"
           t "gcc trace" env BOX_TRACE="$R/tmp/tr" $B /bin/sh -c 'echo "int main(void){return 0;}" > /tmp/a.c; gcc -c /tmp/a.c -o /tmp/a.o; rc=$?; echo "gcc rc=$rc"; gcc -### -c /tmp/a.c -o /tmp/a.o 2>&1 | tail -3; exit $rc' || true
           echo "-- trace tail"; tail -25 "$R/tmp/tr"
+          mkdir -p "$R/nb"; cp app/src/main/jniLibs/arm64-v8a/lib*_g.so "$R/nb/"
+          t "glibc libs load under the /nb names" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libwayland-client0 libasound2t64 >/dev/null 2>&1; for l in boxgbm boxfs boxalsa boxvk; do echo "-- $l"; LD_PRELOAD=/nb/lib$l.so grep -c "lib${l}_g" /proc/self/maps; done; ldd /nb/libboxgbm.so | head -8'
           t "file capabilities" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcap2-bin >/dev/null 2>&1; touch /tmp/c; setcap cap_net_bind_service+ep /tmp/c; echo "setcap exit $?"'
           exit $fail
 
