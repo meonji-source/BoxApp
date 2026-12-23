@@ -610,6 +610,8 @@ static char **hal_inject(char **envp) {
     long f = open_prog("/nb/libboxgbm.so");
     if (f < 0) return envp;
     s1(N_close, f);
+    /* the shim links libwayland-client: a glibc guest that has not installed it yet (apt must still run to install it) is left alone */
+    if (g_glibc && s3(N_faccessat, rootfd, (long)"usr/lib/aarch64-linux-gnu/libwayland-client.so.0", 0) != 0) return envp;
     int k = 0, have = -1;
     for (char **v = envp; v && *v && k < 4190; v++, k++) { hal_envbuf[k] = *v; if (sncmp(*v, "LD_PRELOAD=", 11) == 0) have = k; }
     if (have >= 0) { for (char *q = hal_envbuf[have] + 11; *q; q++) if (sncmp(q, "libboxgbm.so", 12) == 0) return envp; }
