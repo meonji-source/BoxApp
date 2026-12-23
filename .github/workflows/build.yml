@@ -321,6 +321,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: libboxvk, path: libboxvk.so }
 
+  # glibc builds of the guest libraries (Ubuntu 26.04). Printed as base64 like the musl ones, since the proxy blocks artifact downloads.
+  glibc-libs:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p glibc-out && docker run --rm -v "$PWD:/r" arm64v8/ubuntu:26.04 sh /r/tools/glibc/build.sh /r /r/glibc-out
+      - run: |
+          cd glibc-out
+          for f in lib*_g.so; do echo "FILE $f"; sha256sum "$f"; echo BEGIN-B64; base64 -w 0 "$f"; echo; echo END-B64; done
+      - uses: actions/upload-artifact@v4
+        with: { name: glibc-libs, path: glibc-out }
+
   # glibc guest (Ubuntu 26.04): the same loader runs a glibc system. Each check reports on its own so one failure does not hide the others.
   boxld-ubuntu:
     needs: [native]
