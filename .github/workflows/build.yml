@@ -382,6 +382,12 @@ jobs:
           gh release download turnip-latest --repo "$GITHUB_REPOSITORY" --dir "$R/tmp" --pattern turnip-glibc-aarch64.tar.gz --pattern mesa-zink-glibc-aarch64.tar.gz
           tar xzf "$R/tmp/turnip-glibc-aarch64.tar.gz" -C "$R"; tar xzf "$R/tmp/mesa-zink-glibc-aarch64.tar.gz" -C "$R"
           t "glibc Turnip and Zink resolve their libraries" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libdrm2 libexpat1 libzstd1 zlib1g libwayland-server0 libvulkan1 libstdc++6 >/dev/null 2>&1; L=$(sed -n "s/.*\"library_path\"[^\"]*\"\([^\"]*\)\".*/\1/p" /opt/turnip/icd.json); echo "icd: $L"; export LD_LIBRARY_PATH=/opt/mesa/lib; ldd "$L" | tail -3; ldd /opt/mesa/lib/libEGL.so.1 | tail -3; ldd /opt/mesa/lib/libEGL.so.1 /opt/mesa/lib/libgallium*.so "$L" | grep -c "not found" | grep -qx 0'
+          ls -l "$R/usr/bin/env" "$R/usr/bin/ls" "$R/usr/lib/cargo/bin/coreutils/" 2>&1 | head -8
+          t "uutils applet as the top-level program" $B /usr/bin/env -i HOME=/root /bin/sh -c 'echo env-ok'
+          t "uutils ls as the top-level program" $B /usr/bin/ls /etc/hostname
+          rm -f "$R/tmp/tr"
+          t "uutils env trace" env BOX_TRACE="$R/tmp/tr" BOX_TRACE_ALL=1 $B /usr/bin/env true || true
+          tail -12 "$R/tmp/tr" 2>/dev/null
           t "file capabilities" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcap2-bin >/dev/null 2>&1; touch /tmp/c; setcap cap_net_bind_service+ep /tmp/c; echo "setcap exit $?"'
           exit $fail
 
