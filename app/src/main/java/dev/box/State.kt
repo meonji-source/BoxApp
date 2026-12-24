@@ -46,7 +46,7 @@ data class SysInfo(
 enum class Screen { LAUNCH, SETUP, INSTALLER, DIAGNOSTICS, PROMPT }
 
 /** Where the installer gets the Linux system from. */
-enum class InstallSource { ALPINE, FILE, LINK }
+enum class InstallSource { ALPINE, UBUNTU, FILE, LINK }
 
 /** The desktop the installer sets up. Minimal is always installed; KDE comes on top of it and is what starts when chosen. */
 enum class DesktopKind { LABWC, KDE }

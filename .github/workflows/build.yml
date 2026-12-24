@@ -441,6 +441,7 @@ jobs:
           D=app/src/main/assets/drivers; mkdir -p $D
           gh release download turnip-latest --repo "$GITHUB_REPOSITORY" --dir $D \
             --pattern turnip-musl-aarch64.tar.gz --pattern mesa-zink-musl-aarch64.tar.gz \
+            --pattern turnip-glibc-aarch64.tar.gz --pattern mesa-zink-glibc-aarch64.tar.gz \
             || echo "::warning::no turnip-latest release found; building without bundled drivers"
           if ls $D/*.tar.gz >/dev/null 2>&1; then python3 tools/drivers/manifest.py $D; ls -l $D; fi
       - uses: gradle/actions/setup-gradle@v4

@@ -19,34 +19,11 @@ import java.net.URL
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
-private const val ALPINE_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.2-aarch64.tar.gz"
 private const val DEBIAN_URL = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/slim/oci/blobs/rootfs.tar.gz"
 private const val DRIVER_PAGE = "https://github.com/meonji-source/BoxApp/releases/tag/turnip-latest"
 private const val PICK_ADDON = 1
 private const val PICK_SYSTEM = 2
 private const val PICK_MEDIA = 3
-/** Alpine mirrors answer "temporary error" now and then; refresh the index and retry a few times. */
-private fun apkAdd(pkgs: String) =
-    // fc-cache cannot write its cache here; apk records the failed trigger and then ends every later run
-    // with "1 error" (exit 1). So: stub fc-cache, and count the
-    // job as done when every requested package is installed (the leftover error is only that trigger).
-    "have() { m=; for p in $pkgs; do apk info -e \$p >/dev/null 2>&1 || m=1; done; [ -z \"\$m\" ]; }; " +
-    "for i in 1 2 3 4 5; do " +
-    "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
-    "apk update >/dev/null 2>&1; apk add $pkgs && exit 0; " +
-    "if have; then echo 'packages installed (ignoring the font-cache trigger error)'; exit 0; fi; " +
-    "echo \"apk failed, retry \$i/5\"; sleep 3; done; exit 1"
-
-private val DESKTOP_CMD = apkAdd("labwc foot xkeyboard-config font-dejavu weston-clients coreutils")
-/** KDE Plasma 6. Big (well over a gigabyte), and drawn in software. */
-private val KDE_CMD = apkAdd("kwin plasma-workspace plasma-desktop plasma-workspace-wallpapers breeze breeze-icons dbus wl-clipboard xclip foot font-dejavu xkeyboard-config coreutils")
-
-/** The everyday KDE programs: System Settings, files, terminal, editor, and so on. One at a time, so a name this Alpine lacks is skipped, not fatal. */
-private const val KDE_APPS = "systemsettings kscreen dolphin konsole kate kdialog kinfocenter plasma-systemmonitor ark gwenview spectacle kcalc xwayland xkbcomp xdpyinfo xeyes plymouth plymouth-themes"
-private val KDE_APPS_CMD =
-    "if [ -f /usr/bin/fc-cache ] && ! grep -q BOX_STUB /usr/bin/fc-cache; then printf '#!/bin/sh\\n# BOX_STUB\\nexit 0\\n' > /usr/bin/fc-cache; chmod 755 /usr/bin/fc-cache; fi; " +
-    "apk update >/dev/null 2>&1; for p in $KDE_APPS; do apk info -e \$p >/dev/null 2>&1 || apk add \$p >/dev/null 2>&1 || apk info -e \$p >/dev/null 2>&1 || echo \"skipped \$p\"; done; true"
-
 /** The screens live in Bios.kt; this class holds the work (install, run, Wayland) and the state they show. */
 class MainActivity : ComponentActivity(), BoxController {
     external fun probe(): String
@@ -105,7 +82,10 @@ class MainActivity : ComponentActivity(), BoxController {
     }
 
     private fun installed() = listOf("bin", "usr").any { Files.exists(File(rootfs, it).toPath(), LinkOption.NOFOLLOW_LINKS) }
-    private fun alpine() = File(rootfs, "etc/alpine-release").exists()
+    /** Which system is installed (null: none, or one Box has no package support for). */
+    private fun distro() = Distro.of(rootfs)
+    private fun supported() = distro() != null
+    private fun pkgs() = distro() ?: Distro.ALPINE
 
     private fun part(d: Driver) = DriverStore.read(rootfs, d)
 
@@ -115,7 +95,7 @@ class MainActivity : ComponentActivity(), BoxController {
             File(rootfs, "etc/os-release").readLines().first { it.startsWith("PRETTY_NAME=") }.substringAfter('=').trim('"')
         }.getOrDefault("Linux")
         state.health = Health(
-            system = ok, name = name, alpine = ok && alpine(),
+            system = ok, name = name, alpine = ok && supported(),
             desktop = File(rootfs, "usr/bin/labwc").exists(),
             turnip = part(Driver.TURNIP), zink = part(Driver.ZINK),
             bundledTurnip = DriverStore.bundled(this, Driver.TURNIP)?.version,
@@ -169,10 +149,10 @@ class MainActivity : ComponentActivity(), BoxController {
     override val reduceMotion: Boolean
         get() = android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
-    override fun usePreset(alpine: Boolean) { state.url = if (alpine) ALPINE_URL else DEBIAN_URL }
+    override fun usePreset(alpine: Boolean) { state.url = if (alpine) Distro.ALPINE.url else DEBIAN_URL }
 
     override fun installSystem() {
-        val u = state.url.trim().ifEmpty { ALPINE_URL }
+        val u = state.url.trim().ifEmpty { Distro.ALPINE.url }
         val go = { task("Installing system...") { install(u) } }
         if (!installed()) go()
         else AlertDialog.Builder(this).setTitle("Replace the current system?")
@@ -180,7 +160,7 @@ class MainActivity : ComponentActivity(), BoxController {
             .setPositiveButton("Replace") { _, _ -> go() }.setNegativeButton("Cancel", null).show()
     }
 
-    override fun installDesktop() = task("Installing desktop...") { requireSystem(); requireAlpine(); run(DESKTOP_CMD) }
+    override fun installDesktop() = task("Installing desktop...") { requireSystem(); requireSupported(); run(Pkgs.desktop(pkgs())) }
 
     override fun installBundled(d: Driver) = task("Installing ${d.title}...") { installDriver(d) }
 
@@ -194,16 +174,15 @@ class MainActivity : ComponentActivity(), BoxController {
     override fun installEverything() = everything(null)
 
     private fun everything(system: (() -> InputStream)?) = task("Setting up Box...") {
-        if (system == null && installed() && !alpine()) throw IOException("Install everything works with the Alpine system. Use Tools > Advanced for another one.")
+        if (system == null && installed() && !supported()) throw IOException("Install everything works with the Alpine and Ubuntu systems. Use Tools > Advanced for another one.")
         val fresh = system != null || !installed()   // a new system starts empty, so everything after it is needed
         val plan = ArrayList<Pair<String, () -> Unit>>()
-        if (fresh) plan.add("Linux system" to { if (system != null) installFrom(system) else install(state.url.trim().ifEmpty { ALPINE_URL }) })
+        if (fresh) plan.add("Linux system" to { if (system != null) installFrom(system) else install(state.url.trim().ifEmpty { Distro.ALPINE.url }) })
         if (fresh) plan.add("Account" to { applyProfile() })
-        if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { run(DESKTOP_CMD) })
+        if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { run(Pkgs.desktop(pkgs())) })
         for (d in Driver.values()) {
             if (!fresh && File(rootfs, d.marker).exists()) continue
-            if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; add it from its page."); continue }
-            plan.add(d.title to { installDriver(d) })
+            plan.add(d.title to { installBundledIfAny(d) })
         }
         if (plan.isEmpty()) { say("Everything is already installed."); return@task }
         plan.forEachIndexed { i, (label, work) ->
@@ -256,7 +235,7 @@ class MainActivity : ComponentActivity(), BoxController {
             if (uri == null) { toast("Choose an image file first"); return }
             fileOpen = { contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the chosen file") }
         }
-        val link = if (source == InstallSource.LINK) state.url.trim() else ALPINE_URL
+        val link = when (source) { InstallSource.LINK -> state.url.trim(); InstallSource.UBUNTU -> Distro.UBUNTU.url; else -> Distro.ALPINE.url }
         if (link.isEmpty()) { toast("Paste a link first"); return }
         val open = fileOpen
         state.log = ""
@@ -267,18 +246,17 @@ class MainActivity : ComponentActivity(), BoxController {
             plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
             plan.add("Account" to { applyProfile() })
             plan.add("Desktop" to {
-                run(DESKTOP_CMD)
+                run(Pkgs.desktop(pkgs()))
                 writeDesktopChoice(DesktopKind.LABWC)
             })
             if (desktop == DesktopKind.KDE) plan.add("KDE Plasma" to {
-                run(KDE_CMD)
+                run(Pkgs.kde(pkgs()))
                 writeDesktopChoice(DesktopKind.KDE)   // only once the packages are in; otherwise the minimal desktop still starts
             })
-            if (desktop == DesktopKind.KDE) plan.add("KDE apps (Settings, Files, Terminal, Editor)" to { run(KDE_APPS_CMD) })
+            if (desktop == DesktopKind.KDE) plan.add("KDE apps (Settings, Files, Terminal, Editor)" to { run(Pkgs.kdeApps(pkgs())) })
             for (d in Driver.values()) {
                 if (d !in drivers) continue
-                if (DriverStore.bundled(this, d) == null) { say("This build has no bundled ${d.title}; skipped."); continue }
-                plan.add(d.title to { installDriver(d) })
+                plan.add(d.title to { installBundledIfAny(d) })
             }
             plan.forEachIndexed { i, (label, work) ->
                 runOnUiThread { state.step = "Step ${i + 1} of ${plan.size}: $label"; state.progress = i / plan.size.toFloat() }
@@ -310,9 +288,10 @@ class MainActivity : ComponentActivity(), BoxController {
      */
     private fun applyProfile() {
         val p = state.profile
-        if (!alpine()) { say("Account setup works with the Alpine system; skipped."); return }
+        val dist = distro()
+        if (dist == null) { say("Account setup works with the Alpine and Ubuntu systems; skipped."); return }
         say("Setting up ${p.username.ifEmpty { "root" }}@${p.hostname}")
-        if (p.timezone != "UTC" && !File(rootfs, "usr/share/zoneinfo/${p.timezone}").exists()) run(apkAdd("tzdata"), quiet = true)
+        if (p.timezone != "UTC" && !File(rootfs, "usr/share/zoneinfo/${p.timezone}").exists()) run(Pkgs.timezone(dist), quiet = true)
         val pw = password
         val file = File(rootfs, ProfileRules.PASSWORD_FILE.trimStart('/'))
         try {
@@ -321,7 +300,7 @@ class MainActivity : ComponentActivity(), BoxController {
                 file.writeText("${ProfileRules.passwordTarget(p)}:$pw\n")
                 file.setReadable(false, false); file.setReadable(true, true)
             }
-            for (c in ProfileRules.setupCommands(p, pw.isNotEmpty())) run(c, quiet = false)
+            for (c in ProfileRules.setupCommands(p, pw.isNotEmpty(), dist.glibc)) run(c, quiet = false)
             if (pw.isNotEmpty()) runOnUiThread { password = ""; state.passwordSet = false }
         } finally { file.delete() }
     }
@@ -375,7 +354,7 @@ class MainActivity : ComponentActivity(), BoxController {
     }
 
     override fun show(command: String, fullscreen: Boolean) {
-        if (!installed() || !alpine()) toast("Install the Alpine system first")
+        if (!installed() || !supported()) toast("Install the Alpine or Ubuntu system first")
         else if (busy) toast("Still working, please wait")
         else startActivity(Intent(this, WaylandActivity::class.java).putExtra(WaylandActivity.COMMAND, command).putExtra(WaylandActivity.FULLSCREEN, fullscreen))
     }
@@ -397,7 +376,7 @@ class MainActivity : ComponentActivity(), BoxController {
     }
 
     override fun startDesktop() {
-        if (!installed() || !alpine()) { toast("Install the Alpine system first"); return }
+        if (!installed() || !supported()) { toast("Install the Alpine or Ubuntu system first"); return }
         if (busy) { toast("Still working, please wait"); return }
         val command = if (desktopKind() == DesktopKind.KDE) "${keyboardEnv()}TZ=${state.profile.timezone} sh /usr/local/bin/start-kde"
             else "${keyboardEnv()}WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBSEAT_BACKEND=noop labwc -s foot"
@@ -454,13 +433,13 @@ class MainActivity : ComponentActivity(), BoxController {
         if (!ld.exists()) { say("libboxld.so missing from this build"); return }
         val shm = File(cacheDir, "shm").apply { mkdirs() }
         val script = """
-            echo "uid: `id -u` (0 is the fake root)"; pwd; ls -l /bin/sh; cat /etc/alpine-release
+            echo "uid: `id -u` (0 is the fake root)"; pwd; ls -l /bin/sh; cat /etc/alpine-release 2>/dev/null || head -2 /etc/os-release
             echo "exe: `readlink /proc/self/exe`"
             sh -c 'echo nested sh: ok'
             printf '#!/bin/sh
 echo script: ok
 ' > /tmp/boxld-s.sh; chmod +x /tmp/boxld-s.sh; /tmp/boxld-s.sh
-            apk --version; ls /nb | head -3; ls /dev/shm | head -2
+            (apk --version 2>/dev/null || dpkg --version | head -1); ls /nb | head -3; ls /dev/shm | head -2
             t0=${'$'}(date +%s)
             i=0; while [ ${'$'}i -lt 1000 ]; do /bin/true; i=${'$'}((i+1)); done
             t1=${'$'}(date +%s)
@@ -588,13 +567,15 @@ echo script: ok
      */
     private fun installDriver(d: Driver, source: String = "bundled", open: (() -> InputStream)? = null) {
         requireSystem()
+        val dist = distro()
         val version: String
         val input: InputStream
         if (open != null) {
             version = ""
             input = open()
         } else {
-            val b = DriverStore.bundled(this, d) ?: throw IOException("This build of Box has no bundled ${d.title}.")
+            val b = DriverStore.bundled(this, d, dist?.glibc == true)
+                ?: throw IOException("This build of Box has no bundled ${d.title}" + (if (dist?.glibc == true) " for ${dist.title}." else "."))
             version = b.version
             input = DriverStore.open(this, b)
         }
@@ -603,18 +584,30 @@ echo script: ok
         say("Unpacked $n entries.")
         if (!File(rootfs, d.marker).exists()) throw IOException("That is not a ${d.title} build (${d.marker} is missing).")
         DriverStore.write(rootfs, d, version, source)
-        if (alpine()) { say("Installing the libraries ${d.title} needs"); run(apkAdd(DriverStore.ALPINE_PACKAGES)) }
+        if (dist != null) { say("Installing the libraries ${d.title} needs"); run(Pkgs.driverLibs(dist)) }
     }
 
-    private fun requireAlpine() {
-        if (!alpine()) throw IOException("This needs the Alpine system.")
+    /** The copy inside the app, for the system that is installed by now; a build without one says so and goes on. */
+    private fun installBundledIfAny(d: Driver) {
+        if (DriverStore.bundled(this, d, distro()?.glibc == true) == null) { say("This build has no bundled ${d.title} for this system; add it from its page."); return }
+        installDriver(d)
     }
 
-    /** Runs the bundled test programs inside the system. They are built for Alpine (musl). */
+    private fun requireSupported() {
+        if (!supported()) throw IOException("This needs the Alpine or Ubuntu system.")
+    }
+
+    /** Runs the bundled test programs inside the system. They are built for Alpine (musl); on a glibc system the Vulkan tools do the job. */
     private fun gpuTest() {
         requireSystem()
-        if (!alpine()) throw IOException("The GPU tests need the Alpine system.")
+        val dist = distro() ?: throw IOException("The GPU tests need the Alpine or Ubuntu system.")
         if (!File(rootfs, "opt/turnip/icd.json").exists()) throw IOException("Install Turnip first (Home).")
+        if (dist.glibc) {
+            say("--- Vulkan devices (vulkaninfo) ---")
+            run("LD_LIBRARY_PATH=/opt/mesa/lib vulkaninfo --summary 2>&1 | head -40")
+            say("The Box test programs are musl builds; on ${dist.title} start a Vulkan or GL program from the terminal instead.")
+            return
+        }
         say("--- Vulkan compute ---")
         run("/nb/libgputest_vk.so")
         say("--- OpenGL through Zink ---")

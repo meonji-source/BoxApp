@@ -86,7 +86,7 @@ private val Zones = listOf(
     "Europe/Paris", "America/New_York", "America/Chicago", "America/Los_Angeles", "Australia/Sydney",
 )
 
-private val Sources = listOf(InstallSource.ALPINE, InstallSource.FILE, InstallSource.LINK)
+private val Sources = InstallSource.values().toList()   // the index is the enum's ordinal (BoxState.bootSource)
 
 @Composable
 fun InstallerScreen(c: BoxController) {
@@ -115,7 +115,7 @@ fun InstallerScreen(c: BoxController) {
         Step.WELCOME -> when (source) {
             InstallSource.FILE -> s.mediaName.isNotEmpty()
             InstallSource.LINK -> s.url.isNotBlank()
-            InstallSource.ALPINE -> true
+            InstallSource.ALPINE, InstallSource.UBUNTU -> true
         }
         Step.ACCOUNT -> !mismatch
         else -> true
@@ -223,6 +223,7 @@ private fun WelcomeStep(c: BoxController, sourceIx: Int, onSource: (Int) -> Unit
     if (s.health.system) Notice("A system is already installed. Installing replaces everything in it.")
     val from = when (Sources[sourceIx]) {
         InstallSource.ALPINE -> "Alpine Linux 3.22 minimal, downloaded when the install starts."
+        InstallSource.UBUNTU -> "Ubuntu 26.04 minimal (glibc), downloaded when the install starts."
         InstallSource.FILE -> s.mediaName.ifEmpty { "an image file" }
         InstallSource.LINK -> s.url.ifBlank { "an image link" }
     }
@@ -295,6 +296,7 @@ private fun SummaryStep(s: BoxState, source: InstallSource, desktop: DesktopKind
     val rows = listOf(
         "System" to when (source) {
             InstallSource.ALPINE -> "Alpine Linux 3.22, downloaded"
+            InstallSource.UBUNTU -> "Ubuntu 26.04, downloaded"
             InstallSource.FILE -> "Image file: ${s.mediaName}"
             InstallSource.LINK -> "Image link: ${s.url.trim()}"
         },

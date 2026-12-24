@@ -2,7 +2,7 @@
 """Writes drivers.json next to the bundled driver archives: file name and Mesa version of each.
 The archives are renamed to <name>.bin (see below).
 
-usage: manifest.py <dir containing turnip-musl-aarch64.tar.gz and mesa-zink-musl-aarch64.tar.gz>
+usage: manifest.py <dir containing the turnip-*/mesa-zink-* archives for musl and glibc (any that exist)>
 The version is read from the shared libraries inside the archive; if none is found it is left empty.
 """
 import json, os, re, sys, tarfile
@@ -10,6 +10,8 @@ import json, os, re, sys, tarfile
 DRIVERS = {
     "turnip": ("turnip-musl-aarch64.tar.gz", ("vulkan_freedreno", "libvulkan")),
     "zink": ("mesa-zink-musl-aarch64.tar.gz", ("libgallium", "libEGL", "zink_dri")),
+    "turnip-glibc": ("turnip-glibc-aarch64.tar.gz", ("vulkan_freedreno", "libvulkan")),
+    "zink-glibc": ("mesa-zink-glibc-aarch64.tar.gz", ("libgallium", "libEGL", "zink_dri")),
 }
 PAT = re.compile(rb"Mesa (\d+\.\d+\.\d+[-A-Za-z0-9.]*)")
 

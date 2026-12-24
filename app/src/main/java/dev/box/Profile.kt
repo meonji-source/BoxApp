@@ -43,7 +43,7 @@ object ProfileRules {
     fun passwordTarget(p: Profile) = p.username.ifEmpty { "root" }
 
     /** Commands for the guest shell, in order. [hasPassword] adds the `chpasswd` step (the file is written separately). */
-    fun setupCommands(p: Profile, hasPassword: Boolean): List<String> {
+    fun setupCommands(p: Profile, hasPassword: Boolean, glibc: Boolean = false): List<String> {
         val h = shQuote(p.hostname)
         val out = ArrayList<String>()
         out.add("echo $h > /etc/hostname; (hostname $h 2>/dev/null || true); sed -i '/^127\\.0\\.1\\.1 /d' /etc/hosts 2>/dev/null; echo \"127.0.1.1 \$(cat /etc/hostname)\" >> /etc/hosts")
@@ -53,7 +53,8 @@ object ProfileRules {
         }
         if (p.username.isNotEmpty()) {
             val u = p.username
-            out.add("id $u >/dev/null 2>&1 || adduser -D -s /bin/sh $u; for g in wheel video audio input; do addgroup $u \$g 2>/dev/null; done; id $u")
+            if (glibc) out.add("id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u; for g in sudo video audio input render; do getent group \$g >/dev/null && usermod -aG \$g $u; done; id $u")
+            else out.add("id $u >/dev/null 2>&1 || adduser -D -s /bin/sh $u; for g in wheel video audio input; do addgroup $u \$g 2>/dev/null; done; id $u")
         }
         if (hasPassword) out.add("chpasswd < $PASSWORD_FILE; rm -f $PASSWORD_FILE; echo 'password set for ${passwordTarget(p)}'")
         return out

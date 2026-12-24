@@ -26,10 +26,15 @@ object DriverStore {
     const val ALPINE_PACKAGES = "vulkan-loader vulkan-tools wayland-libs-client wayland-libs-egl libdrm " +
         "mesa-egl mesa-gles mesa-dri-gallium libstdc++ zstd-libs expat zlib spirv-tools"
 
-    fun bundled(c: Context, d: Driver): Bundled? {
+    /** The same libraries inside the Ubuntu system (the drivers' own are in the archives). */
+    const val UBUNTU_PACKAGES = "libvulkan1 vulkan-tools libwayland-client0 libwayland-server0 libwayland-egl1 libdrm2 " +
+        "libstdc++6 libgcc-s1 libzstd1 libexpat1 zlib1g libffi8 libelf1t64 spirv-tools"
+
+    /** [glibc]: the build for a glibc system (Ubuntu); the default is the musl one (Alpine). Both are in the APK when CI had them. */
+    fun bundled(c: Context, d: Driver, glibc: Boolean = false): Bundled? {
         return try {
             val text = c.assets.open("drivers/drivers.json").bufferedReader().use { it.readText() }
-            val o = JSONObject(text).optJSONObject(d.key) ?: return null
+            val o = JSONObject(text).optJSONObject(d.key + if (glibc) "-glibc" else "") ?: return null
             val file = o.getString("file")
             c.assets.open("drivers/$file").close()
             Bundled(o.optString("version", ""), file)

@@ -530,6 +530,8 @@ private fun buildItems(tab: String, c: BoxController, ui: Nav): List<BiosItem> {
             if (h.system) out.add(Line("Booting from an image replaces the installed system.", Kind.Warn))
             out.add(Entry("Alpine Linux 3.22 minimal", "download · needs Wi-Fi", Kind.Plain,
                 "Downloads the Alpine Linux base system and boots into the installer, like starting from a USB stick. The installer sets up the account, desktop and GPU drivers, then asks you to restart.", !s.busy) { c.bootFromImage(InstallSource.ALPINE) })
+            out.add(Entry("Ubuntu 26.04 minimal", "download · needs Wi-Fi", Kind.Plain,
+                "Downloads the Ubuntu base system (glibc, apt) and boots into the installer. Programs built for ordinary Linux distributions run on it; the GPU drivers come in their glibc builds.", !s.busy) { c.bootFromImage(InstallSource.UBUNTU) })
             out.add(Entry("Image file...", "pick .tar.gz or .tar.xz", Kind.Plain,
                 "Boots the installer from an arm64 root file system image on this device.", !s.busy) { c.bootFromImage(InstallSource.FILE) })
             out.add(Entry("Image link...", "paste a URL", Kind.Plain,

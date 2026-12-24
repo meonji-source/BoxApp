@@ -91,7 +91,7 @@ object Guest {
         // Mesa driver as a broken driver (2022 Zink bugs), which would copy widget frames through wl_shm. The
         // spoof keeps the blocklist from matching, so frames are exported as dma-bufs instead (Zink renders
         // them, KWin imports them); the version still parses as GL 3.2 with driver version 25.1.9.
-        put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed (apk add firefox)' >&2; exit 127; }\n" +
+        put("usr/local/bin/firefox", "#!/bin/sh\n[ -x /usr/bin/firefox ] || { echo 'firefox is not installed' >&2; exit 127; }\n" +
             "[ -f /nb/libboxgbm.so ] && [ ! -e \"\$HOME/.box-no-gpu-apps\" ] && export LD_PRELOAD=\"/nb/libboxgbm.so\${LD_PRELOAD:+ \$LD_PRELOAD}\" MOZ_DRM_DEVICE=\"\${MOZ_DRM_DEVICE:-/dev/null}\" MOZ_GFX_SPOOF_GL_VERSION=\"\${MOZ_GFX_SPOOF_GL_VERSION:-OpenGL ES 3.2 (zink Vulkan) 25.1.9}\"\nexec /usr/bin/firefox \"\$@\"\n", true)
         // Sound: ALSA's default device is libboxalsa, which hands raw PCM to a pipe that AudioBridge plays (see AudioBridge.kt).
         // It keeps its own time: a write only copies into a ring and the position it reports is what has really been delivered.
