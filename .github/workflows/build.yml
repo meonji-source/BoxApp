@@ -333,6 +333,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: glibc-libs, path: glibc-out }
 
+  # The same Ubuntu, but the image the app really downloads (ubuntu-base tarball), driven the way the app drives it: env -i ... /bin/sh -c <command>.
+  boxld-ubuntu-base:
+    needs: [native]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-aarch64, path: out }
+      - name: Install steps from the app, on the ubuntu-base tarball
+        run: |
+          chmod 755 out/libboxld.so
+          R=$(mktemp -d)
+          curl -fsSL https://cdimage.ubuntu.com/ubuntu-base/resolute/daily/current/resolute-base-arm64.tar.gz | sudo tar -xz -C "$R" --numeric-owner 2>&1 | tail -3
+          sudo chown -R "$(id -u):$(id -g)" "$R"
+          rm -f "$R/etc/resolv.conf"; cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
+          ls -l "$R/usr/bin/env" "$R/usr/bin/mkdir" "$R/usr/bin/chmod" "$R/bin/sh" 2>&1 | head
+          export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
+          B="$PWD/out/libboxld.so"; fail=0
+          app() { echo "== $1"; if $B /usr/bin/env -i HOME=/root SHELL=/bin/sh TERM=xterm PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "$2" 2>&1 | tail -${3:-6}; then :; fi; }
+          app "mkdir" 'mkdir -p /usr/sbin; echo rc=$?'
+          app "chmod" 'touch /tmp/x; chmod 755 /tmp/x; echo rc=$?'
+          app "printf redirect" "printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d; echo rc=\$?"
+          app "apt prelude and install" 'export DEBIAN_FRONTEND=noninteractive; mkdir -p /usr/sbin; chmod 755 /usr/sbin; apt-get update -qq >/dev/null 2>&1; apt-get install -y --no-install-recommends file 2>&1 | tail -3; echo rc=$?' 12
+
   # glibc guest (Ubuntu 26.04): the same loader runs a glibc system. Each check reports on its own so one failure does not hide the others.
   boxld-ubuntu:
     needs: [native]
