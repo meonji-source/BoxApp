@@ -349,9 +349,27 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$R"
           rm -f "$R/etc/resolv.conf"; cp /etc/resolv.conf "$R/etc/resolv.conf"; mkdir -p "$R/tmp"
           ls -l "$R/usr/bin/env" "$R/usr/bin/mkdir" "$R/usr/bin/chmod" "$R/bin/sh" 2>&1 | head
+          # The app unpacks hard links as separate copies (Android may refuse link(2)); do the same.
+          python3 - "$R" <<'PY'
+          import os, sys, shutil
+          seen = {}
+          n = 0
+          for d, _, fs in os.walk(sys.argv[1]):
+              for f in fs:
+                  p = os.path.join(d, f)
+                  if os.path.islink(p): continue
+                  st = os.lstat(p)
+                  if st.st_nlink > 1:
+                      if (st.st_dev, st.st_ino) in seen:
+                          os.unlink(p); shutil.copy2(seen[(st.st_dev, st.st_ino)], p); n += 1
+                      else:
+                          seen[(st.st_dev, st.st_ino)] = p
+          print("hard links turned into copies:", n)
+          PY
           export BOX_ROOT="$R" BOX_LD="$PWD/out/libboxld.so" BOX_BINDS=/dev:/proc:/sys BOX_CWD=/root
           B="$PWD/out/libboxld.so"; fail=0
           app() { echo "== $1"; if $B /usr/bin/env -i HOME=/root SHELL=/bin/sh TERM=xterm PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "$2" 2>&1 | tail -${3:-6}; then :; fi; }
+          app "env as top-level" 'echo top-ok'
           app "mkdir" 'mkdir -p /usr/sbin; echo rc=$?'
           app "chmod" 'touch /tmp/x; chmod 755 /tmp/x; echo rc=$?'
           app "printf redirect" "printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d; echo rc=\$?"
