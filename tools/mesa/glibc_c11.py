@@ -4,7 +4,7 @@ Usage: python3 glibc_c11.py /path/to/mesa-source"""
 import sys, os
 
 root = sys.argv[1] + "/src/c11"
-pre = "#include <features.h>\n#if __GLIBC_PREREQ(2, 42)\n#include_next <threads.h>\n#else\n"
+pre = "#include <features.h>\n#if __GLIBC_PREREQ(2, 42)\n#include <pthread.h>\n#include <time.h>\n#include <errno.h>\n#include_next <threads.h>\n#else\n"
 pre_c = "#include <features.h>\n#if !__GLIBC_PREREQ(2, 42)\n"
 for path, head in ((root + "/threads.h", pre), (root + "/impl/threads_posix.c", pre_c)):
     if not os.path.exists(path):
