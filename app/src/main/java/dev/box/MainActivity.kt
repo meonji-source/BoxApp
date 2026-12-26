@@ -160,7 +160,7 @@ class MainActivity : ComponentActivity(), BoxController {
             .setPositiveButton("Replace") { _, _ -> go() }.setNegativeButton("Cancel", null).show()
     }
 
-    override fun installDesktop() = task("Installing desktop...") { requireSystem(); requireSupported(); run(Pkgs.desktop(pkgs())) }
+    override fun installDesktop() = task("Installing desktop...") { requireSystem(); requireSupported(); runPkg(Pkgs.desktop(pkgs()), "Installing the desktop") }
 
     override fun installBundled(d: Driver) = task("Installing ${d.title}...") { installDriver(d) }
 
@@ -179,7 +179,7 @@ class MainActivity : ComponentActivity(), BoxController {
         val plan = ArrayList<Pair<String, () -> Unit>>()
         if (fresh) plan.add("Linux system" to { if (system != null) installFrom(system) else install(state.url.trim().ifEmpty { Distro.ALPINE.url }) })
         if (fresh) plan.add("Account" to { applyProfile() })
-        if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { run(Pkgs.desktop(pkgs())) })
+        if (fresh || !File(rootfs, "usr/bin/labwc").exists()) plan.add("Desktop" to { runPkg(Pkgs.desktop(pkgs()), "Installing the desktop") })
         for (d in Driver.values()) {
             if (!fresh && File(rootfs, d.marker).exists()) continue
             plan.add(d.title to { installBundledIfAny(d) })
@@ -246,11 +246,11 @@ class MainActivity : ComponentActivity(), BoxController {
             plan.add("Linux system" to { if (open != null) installFrom(open) else install(link) })
             plan.add("Account" to { applyProfile() })
             plan.add("Desktop" to {
-                run(Pkgs.desktop(pkgs()))
+                runPkg(Pkgs.desktop(pkgs()), "Installing the desktop")
                 writeDesktopChoice(DesktopKind.LABWC)
             })
             if (desktop == DesktopKind.KDE) plan.add("KDE Plasma" to {
-                run(Pkgs.kde(pkgs()))
+                runPkg(Pkgs.kde(pkgs()), "Installing KDE Plasma")
                 writeDesktopChoice(DesktopKind.KDE)   // only once the packages are in; otherwise the minimal desktop still starts
             })
             if (desktop == DesktopKind.KDE) plan.add("KDE apps (Settings, Files, Terminal, Editor)" to { run(Pkgs.kdeApps(pkgs())) })
@@ -584,7 +584,7 @@ echo script: ok
         say("Unpacked $n entries.")
         if (!File(rootfs, d.marker).exists()) throw IOException("That is not a ${d.title} build (${d.marker} is missing).")
         DriverStore.write(rootfs, d, version, source)
-        if (dist != null) { say("Installing the libraries ${d.title} needs"); run(Pkgs.driverLibs(dist)) }
+        if (dist != null) { say("Installing the libraries ${d.title} needs"); runPkg(Pkgs.driverLibs(dist), "Installing the driver libraries") }
     }
 
     /** The copy inside the app, for the system that is installed by now; a build without one says so and goes on. */
@@ -702,10 +702,10 @@ echo script: ok
         if (!h.exists()) h.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost\n")
     }
 
-    private fun run(c: String, quiet: Boolean = false) {
+    private fun run(c: String, quiet: Boolean = false): Int {
         val proot = Guest.proot(this)
-        if (!proot.exists()) { say("libproot.so missing from APK"); return }
-        if (!File(rootfs, "bin").exists() && !File(rootfs, "usr").exists()) { say("Install an image first"); return }
+        if (!proot.exists()) { say("libproot.so missing from APK"); return -1 }
+        if (!File(rootfs, "bin").exists() && !File(rootfs, "usr").exists()) { say("Install an image first"); return -1 }
         val vArgs = if (state.verbose) listOf("-v", "1") else emptyList()
         val pb = Guest.process(this, c, vArgs)
         val p = pb.start()
@@ -713,6 +713,13 @@ echo script: ok
         p.inputStream.bufferedReader().forEachLine { if (!quiet) say(it) }
         val code = p.waitFor()
         if (!quiet) say("exit $code")
+        return code
+    }
+
+    /** A package step. On Ubuntu a failed one stops the install (apt leaves nothing usable half-done); Alpine's steps keep their older, tolerant behaviour. */
+    private fun runPkg(c: String, what: String) {
+        val code = run(c)
+        if (code != 0 && distro()?.glibc == true) throw IOException("$what failed (exit $code). The lines above say why.")
     }
 
     private fun bench() {
