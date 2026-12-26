@@ -148,6 +148,14 @@ fi
         val gpu = if (File(root, "opt/turnip/icd.json").exists()) listOf("VK_ICD_FILENAMES=/opt/turnip/icd.json") else emptyList()
         val inner = listOf("/usr/bin/env", "-i", "HOME=/root", "SHELL=/bin/sh", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + env + listOf("/bin/sh", "-c", command)
+        if (useBoxld(c) && Distro.of(root)?.glibc == true) {
+            // No /usr/bin/env -i here: Ubuntu's env is the uutils multicall binary, and the clean environment is easy to build ourselves.
+            val clean = listOf("HOME=/root", "SHELL=/bin/sh", "TERM=xterm", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") + gpu + env + boxEnv(c, shm)
+            return ProcessBuilder(listOf(boxld(c).path, "/bin/sh", "-c", command)).redirectErrorStream(true).apply {
+                environment().clear()
+                clean.forEach { val (k, v) = it.split("=", limit = 2); environment()[k] = v }
+            }
+        }
         if (useBoxld(c)) return ProcessBuilder(listOf(boxld(c).path) + inner).redirectErrorStream(true).apply {
             boxEnv(c, shm).forEach { val (k, v) = it.split("=", limit = 2); environment()[k] = v }
         }
@@ -174,6 +182,11 @@ fi
         val inner = listOf("/usr/bin/env", "-i", "HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8",
             "SHELL=/bin/sh", "ENV=/etc/box/env.sh", "PS1=\\u@box:\\w# ", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") +
             gpu + listOf("/bin/sh")
+        if (useBoxld(c) && Distro.of(root)?.glibc == true) {
+            val clean = listOf("HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8", "SHELL=/bin/sh", "ENV=/etc/box/env.sh",
+                "PS1=\\u@box:\\w# ", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin") + gpu
+            return listOf(boxld(c).path, "/bin/sh") to (clean + boxEnv(c, shm))
+        }
         if (useBoxld(c)) return (listOf(boxld(c).path) + inner) to (boxEnv(c, shm) + "PATH=/system/bin")
         val argv = listOf(proot(c).path, "--link2symlink", "-0", "-r", root.path, "-w", "/root",
             "-b", "/dev", "-b", "$shm:/dev/shm", "-b", "/proc", "-b", "/sys", "-b", "$libs:/nb") + inner
