@@ -67,6 +67,12 @@ exit 0
 HOOK
 chmod 755 /etc/apk/commit_hooks.d/box-chromium
 /etc/apk/commit_hooks.d/box-chromium post-commit
+# Debian/Ubuntu: the chromium package (not the snap stub) sources /etc/chromium.d/* at start, so the same flags go there
+# (a file of ours, so it survives package upgrades and needs no hook).
+if [ -d /etc/chromium.d ] || [ -f /etc/debian_version ]; then
+  mkdir -p /etc/chromium.d
+  printf '%s\n' 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --ozone-platform=wayland --use-gl=angle --use-angle=gles"; [ -e /dev/dri/renderD128 ] || export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu-compositing"' > /etc/chromium.d/box-flags
+fi
 
 # KWin gives its privileged Wayland interfaces (the task manager's window list, the lock screen overlay, key state, fake input) only to
 # programs whose executable is on a list, and here every program's executable is the loader (libboxld.so), so none of them match:
@@ -140,7 +146,7 @@ FS=""
 # Box's stand-in GPU (libboxgbm) for every program of the session, not only KWin and Firefox: a render node for programs that look
 # for one (Chromium, ...), and frames allocated by Box so they can be shown. Everything started from here inherits it.
 GP=""
-[ -f /nb/libboxgbm.so ] && [ -e /usr/lib/libwayland-client.so.0 ] && [ ! -e "$HOME/.box-no-gpu-apps" ] && GP=/nb/libboxgbm.so
+[ -f /nb/libboxgbm.so ] && { [ -e /usr/lib/libwayland-client.so.0 ] || [ -e /usr/lib/aarch64-linux-gnu/libwayland-client.so.0 ]; } && [ ! -e "$HOME/.box-no-gpu-apps" ] && GP=/nb/libboxgbm.so
 PRE="$GP${FS:+ $FS}"
 # X11 programs: KWin starts a rootless Xwayland when asked (it takes display :0 here) and Plasma hands DISPLAY to what it starts.
 XW=""
