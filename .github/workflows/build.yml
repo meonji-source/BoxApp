@@ -409,6 +409,8 @@ jobs:
           EOT
           gcc -O2 /tmp/t.c -o /tmp/t && /tmp/t'
           gcc -O1 -o "$R/tmp/spawn" tests/boxld/spawn.c
+          gcc -O1 -o "$R/tmp/ptytest" tests/boxld/pty.c
+          t "pty attributes (TCGETS2 on glibc 2.42+)" $B /tmp/ptytest
           t "spawn variants" $B /tmp/spawn || true
           rm -f "$R/tmp/tr"
           t "gcc trace all" env BOX_TRACE="$R/tmp/tr" BOX_TRACE_ALL=1 $B /bin/sh -c 'echo "int main(void){return 0;}" > /tmp/a.c; gcc -c /tmp/a.c -o /tmp/a.o' || true

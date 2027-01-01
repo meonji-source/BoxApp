@@ -1085,6 +1085,28 @@ static int hal_ioctl_filter(u32 *mask, u32 *val) {
     return 1;
 }
 
+/* glibc 2.42+ reads and sets terminal attributes with TCGETS2/TCSETS2 (struct termios2); Android's SELinux policy allows only the older
+ * TCGETS/TCSETS on a pty and answers EACCES (foot: "failed to get terminal attributes"). termios2 is termios plus two speed words.
+ * Returns 1 and sets *res when it handled the request. */
+static int termios2_ioctl(long *a, long *res) {
+    u32 cmd = (u32)a[1];
+    if (cmd == 0x802c542a) {                                         /* TCGETS2 */
+        u32 kt[9]; long r = s3(N_ioctl, a[0], 0x5401, (long)kt);
+        if (r < 0) { *res = r; return 1; }
+        static const u32 hz[16] = { 0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400 };
+        static const u32 hz2[16] = { 0, 57600, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, 4000000 };
+        u32 cf = kt[2], c = cf & 0xf, sp = (cf & 0x1000) ? hz2[c] : hz[c];
+        memcpy((void *)a[2], kt, 36);
+        ((u32 *)a[2])[9] = sp; ((u32 *)a[2])[10] = sp;               /* c_ispeed, c_ospeed */
+        *res = 0; return 1;
+    }
+    if (cmd == 0x402c542b || cmd == 0x402c542c || cmd == 0x402c542d) {   /* TCSETS2, TCSETSW2, TCSETSF2 */
+        u32 kt[9]; memcpy(kt, (void *)a[2], 36);
+        *res = s3(N_ioctl, a[0], 0x5402 + (long)(cmd - 0x402c542b), (long)kt); return 1;
+    }
+    return 0;
+}
+
 /* ---- the syscall switcher ---- */
 static long h_syscall(long nr, long *a, void *ctx, long slot) {
     struct tp t; char pb[64];
@@ -1162,7 +1184,8 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
         return r;
     }
     case N_fstat: { long r = s2(nr, a[0], a[1]); for (int i = 0; i < hal_ndev; i++) hal_dev[i].fix_stat(a[0], r, (void *)a[1], 1); tty_fix_stat(a[0], r, (void *)a[1]); fix_stat(r, (void *)a[1]); return r; }
-    case N_ioctl: {                                                  /* trapped: DRM requests (type 'd') with BOX_DRM, fbdev ones ('F') with BOX_FB; with both the filter also lets 'D' and 'f' in, which pass through */
+    case N_ioctl: {
+        { long tr; if (termios2_ioctl(a, &tr)) return tr; }                                        /* trapped: DRM requests (type 'd') with BOX_DRM, fbdev ones ('F') with BOX_FB; with both the filter also lets 'D' and 'f' in, which pass through */
         unsigned ty = (unsigned)(a[1] >> 8) & 0xff;
         for (int i = 0; i < hal_ndev; i++) if (ty == hal_dev[i].ty && hal_dev[i].fd_is(a[0])) return hal_dev[i].ioctl((unsigned long)a[1], (void *)a[2]);
         return s3(nr, a[0], a[1], a[2]);
@@ -1499,9 +1522,10 @@ static void install(void) {
         N_setxattr, N_lsetxattr, N_fsetxattr, N_getxattr, N_lgetxattr, N_listxattr, N_llistxattr, N_removexattr, N_lremovexattr,
         N_clone3 };
     enum { NN = sizeof nrs / sizeof nrs[0] };
-    static struct { u32 nr, arg, mask, val; } cond[2] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
+    static struct { u32 nr, arg, mask, val; } cond[3] = { { 0x7fff, 0, 0, 0 } };   /* none: ppoll/epoll_pwait are hot in event loops; sigprocmask/sigsuspend must stay trapped so SIGSYS is never blocked (a blocked SIGSYS kills the process) */
     int NC = 1;
     { u32 m, v; if (hal_ioctl_filter(&m, &v)) cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, m, v }; }   /* ioctl: only the types a device module owns (see hal_ioctl_filter) */
+    cond[NC++] = (typeof(cond[0])){ N_ioctl, 1, 0xffe0, 0x5420 };   /* ioctl 0x5420-0x543f: TCGETS2 and TCSETS*2 (see termios2_ioctl); the rest of them pass through */
     static struct sf f[200]; int n = 0;
     u64 lo = (u64)(void *)box_tramp, hi = (u64)(void *)box_tramp_end;
     const u16 LD_ = 0x20, JEQ = 0x15, JGE = 0x35, RET = 0x06;
@@ -1519,13 +1543,13 @@ static void install(void) {
     f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };                   /* nothing matched: allow */
     int bbase = n;
     int l_allow = bbase + 5 * NC, l_trap = l_allow + 1;              /* allow/trap come last so every jump goes forward */
-    int blk[2];
+    int blk[3];
     for (int i = 0; i < NC; i++) {                                   /* trap if the 64-bit argument is not zero */
         blk[i] = n;
         if (cond[i].mask) {
             f[n++] = (struct sf){ LD_, 0, 0, 16 + 8 * cond[i].arg };
             f[n++] = (struct sf){ 0x54 /* AND */, 0, 0, cond[i].mask };
-            f[n] = (struct sf){ JEQ, (u8)(l_trap - n - 1), 0, cond[i].val }; n++;
+            f[n] = (struct sf){ JEQ, (u8)(l_trap - n - 1), 2, cond[i].val }; n++;   /* no match: on to the next block (a second ioctl condition), or allow at the end */
             f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
             f[n++] = (struct sf){ RET, 0, 0, 0x7fff0000 };
             continue;
