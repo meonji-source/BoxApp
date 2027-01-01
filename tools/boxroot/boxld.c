@@ -1262,6 +1262,8 @@ static long h_syscall(long nr, long *a, void *ctx, long slot) {
     }
     case N_fchmodat: case N_fchmodat2: {
         long flags = nr == N_fchmodat2 ? a[3] : 0;
+        if ((flags & AT_EMPTY_PATH) && a[1] && !*(const char *)a[1] && (int)a[0] >= 0)   /* fchmodat2(fd, "", AT_EMPTY_PATH): the descriptor itself (systemd-sysusers) */
+            return s4(N_fchmodat, AT_FDCWD, (long)procpath(pb, a[0]), a[2], 0);
         if (!(flags & AT_SYMLINK_NOFOLLOW)) {
             long fd = path_fd((int)a[0], (const char *)a[1], 1, 0); if (fd < 0) return fd;
             long r = s4(N_fchmodat, AT_FDCWD, (long)procpath(pb, fd), a[2], 0);
