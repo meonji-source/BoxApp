@@ -50,7 +50,7 @@ object Pkgs {
     fun aptAdd(pkgs: String) = APT_PRELUDE +
         "for i in 1 2 3 4 5; do " +
         "apt-get update -qq >/dev/null 2>&1; apt-get install -y $pkgs && exit 0; " +
-        "echo \"apt failed, retry \$i/5\"; sleep 3; dpkg --configure -a >/dev/null 2>&1; done; exit 1"
+        "echo \"apt failed, retry \$i/5\"; sleep 3; dpkg --configure -a 2>&1 | grep -v \"Reading database\" | tail -12; done; exit 1"
 
     /** One package at a time, so a name this release lacks is skipped, not fatal. */
     private fun addEach(d: Distro, pkgs: String) = when (d) {

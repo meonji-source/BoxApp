@@ -434,6 +434,7 @@ jobs:
           tail -12 "$R/tmp/tr" 2>/dev/null
           t "file capabilities" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcap2-bin >/dev/null 2>&1; touch /tmp/c; setcap cap_net_bind_service+ep /tmp/c; echo "setcap exit $?"'
           t "geoclue install (KDE dependency)" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends geoclue-2.0 2>&1 | tail -25; dpkg -s geoclue-2.0 | grep ^Status' || true
+          t "plasma-workspace install (the KDE set)" $B /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends plasma-workspace 2>&1 | grep -v "Reading database\|^Selecting\|^Preparing\|^Unpacking" | tail -30; dpkg -s plasma-workspace | grep ^Status; dpkg --audit' || true
           exit $fail
 
   build:
